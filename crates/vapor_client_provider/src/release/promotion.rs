@@ -34,6 +34,7 @@ pub fn promote_for_targets(
         target_triples,
         "dev",
         paths.installation().root(),
+        BuildOutputLayout::HostDefault,
         true,
     )
 }
@@ -51,6 +52,7 @@ pub fn promote_release_for_targets(
         target_triples,
         "release",
         paths.installation().root(),
+        BuildOutputLayout::HostDefault,
         true,
     )
 }
@@ -74,6 +76,7 @@ pub fn stage_release_for_targets(
         target_triples,
         "release",
         staged_root,
+        BuildOutputLayout::ExplicitTarget,
         false,
     )
 }
@@ -85,6 +88,7 @@ fn promote_for_targets_in_profile(
     target_triples: &[String],
     profile: &str,
     destination_root: &Path,
+    build_output_layout: BuildOutputLayout,
     remove_legacy: bool,
 ) -> Result<usize, String> {
     let targets = RuntimeTarget::many(target_triples)?;
@@ -95,7 +99,7 @@ fn promote_for_targets_in_profile(
             for target in &targets {
                 let filename = target.binary_file_name(binary);
                 let source = target
-                    .build_output_root(output_root, project.name(), profile)
+                    .build_output_root(output_root, project.name(), profile, build_output_layout)
                     .join(&filename);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
@@ -129,7 +133,7 @@ fn promote_for_targets_in_profile(
         for target in &targets {
             for library in project.libraries(target.triple()) {
                 let source = target
-                    .build_output_root(output_root, project.name(), profile)
+                    .build_output_root(output_root, project.name(), profile, build_output_layout)
                     .join(library);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
@@ -171,6 +175,15 @@ fn promote_for_targets_in_profile(
     Ok(promoted)
 }
 
+/// Cargo omits the target directory only when it builds the host implicitly.
+/// Managed root builds pass `--target` for every selected runtime, including
+/// the host, so standalone staging must always resolve the explicit layout.
+#[derive(Debug, Clone, Copy)]
+enum BuildOutputLayout {
+    HostDefault,
+    ExplicitTarget,
+}
+
 #[derive(Debug, Clone)]
 struct RuntimeTarget {
     triple: String,
@@ -202,13 +215,22 @@ impl RuntimeTarget {
         &self.triple
     }
 
-    fn build_output_root(&self, output: &Path, project: &str, profile: &str) -> PathBuf {
+    fn build_output_root(
+        &self,
+        output: &Path,
+        project: &str,
+        profile: &str,
+        layout: BuildOutputLayout,
+    ) -> PathBuf {
         let cargo_profile = if profile == "dev" { "debug" } else { profile };
         let root = output.join(profile).join(project);
-        if self.triple() == host_runtime_target() {
-            root.join(cargo_profile)
-        } else {
-            root.join(self.triple()).join(cargo_profile)
+        match layout {
+            BuildOutputLayout::HostDefault if self.triple() == host_runtime_target() => {
+                root.join(cargo_profile)
+            }
+            BuildOutputLayout::HostDefault | BuildOutputLayout::ExplicitTarget => {
+                root.join(self.triple()).join(cargo_profile)
+            }
         }
     }
 
@@ -320,11 +342,21 @@ mod tests {
         };
         let output = Path::new("/vapor/user/output");
         assert_eq!(
-            target.build_output_root(output, "vapor", "dev"),
+            target.build_output_root(
+                output,
+                "vapor",
+                "dev",
+                super::BuildOutputLayout::HostDefault,
+            ),
             Path::new("/vapor/user/output/dev/vapor/x86_64-pc-windows-gnullvm/debug")
         );
         assert_eq!(
-            target.build_output_root(output, "vapor", "release"),
+            target.build_output_root(
+                output,
+                "vapor",
+                "release",
+                super::BuildOutputLayout::HostDefault,
+            ),
             Path::new("/vapor/user/output/release/vapor/x86_64-pc-windows-gnullvm/release")
         );
     }
@@ -335,7 +367,12 @@ mod tests {
             .expect("host target")
             .remove(0);
         assert_eq!(
-            target.build_output_root(Path::new("/vapor/user/output"), "vapor", "dev"),
+            target.build_output_root(
+                Path::new("/vapor/user/output"),
+                "vapor",
+                "dev",
+                super::BuildOutputLayout::HostDefault,
+            ),
             Path::new("/vapor/user/output/dev/vapor/debug")
         );
     }
