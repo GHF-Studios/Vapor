@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod archive_extract;
 pub mod authored_manifest;
 pub mod build_snapshot;
 pub mod cargo;

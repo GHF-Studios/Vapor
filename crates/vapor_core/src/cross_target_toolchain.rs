@@ -722,43 +722,47 @@ fn promote_staged_bundle(
 
 fn extract_archive(archive: &Path, destination: &Path) -> Result<(), CrossTargetToolchainError> {
     #[cfg(target_os = "linux")]
-    let output = crate::managed_process::background_command("tar")
-        .args(["-xJf"])
-        .arg(archive)
-        .arg("-C")
-        .arg(destination)
-        .arg("--strip-components=1")
-        .output();
+    {
+        return crate::archive_extract::extract_tar_xz(
+            archive,
+            destination,
+            crate::archive_extract::TarExtractionPolicy::toolchain(1),
+        )
+        .map_err(|error| CrossTargetToolchainError::Extract {
+            archive: archive.to_path_buf(),
+            message: error.to_string(),
+        });
+    }
 
     #[cfg(target_os = "windows")]
-    let output = {
+    {
         let command = format!(
             "Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::ExtractToDirectory('{}', '{}')",
             powershell_quote(&archive.to_string_lossy()),
             powershell_quote(&destination.to_string_lossy()),
         );
-        crate::managed_process::background_command("powershell")
+        let output = crate::managed_process::background_command("powershell")
             .args(["-NoProfile", "-Command"])
             .arg(command)
             .output()
-    };
+            .map_err(|error| CrossTargetToolchainError::Extract {
+                archive: archive.to_path_buf(),
+                message: error.to_string(),
+            })?;
+        if !output.status.success() {
+            return Err(CrossTargetToolchainError::Extract {
+                archive: archive.to_path_buf(),
+                message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+            });
+        }
+        return Ok(());
+    }
 
     #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let output: Result<std::process::Output, std::io::Error> = Err(std::io::Error::other(
-        "Windows GNU linker installation is unsupported on this host",
-    ));
-
-    let output = output.map_err(|error| CrossTargetToolchainError::Extract {
+    Err(CrossTargetToolchainError::Extract {
         archive: archive.to_path_buf(),
-        message: error.to_string(),
-    })?;
-    if !output.status.success() {
-        return Err(CrossTargetToolchainError::Extract {
-            archive: archive.to_path_buf(),
-            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        });
-    }
-    Ok(())
+        message: "Windows GNU linker installation is unsupported on this host".to_owned(),
+    })
 }
 
 fn flatten_single_root(staging: &Path) -> Result<(), CrossTargetToolchainError> {

@@ -15,7 +15,7 @@ use crate::{
 use reqwest::blocking::Client;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -24,6 +24,7 @@ pub const TRACY_PROFILER_VERSION: &str = "0.14.0";
 const TRACY_UPSTREAM_COMMIT: &str = "099df3de3dc37eca4712c06b8320fb9c53596edd";
 const TRACY_SOURCE_ARCHIVE: &str =
     "https://github.com/wolfpld/tracy/archive/099df3de3dc37eca4712c06b8320fb9c53596edd.tar.gz";
+const MAX_TRACY_SOURCE_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
 
 const MANAGED_RELEASE_REPOSITORY: &str = "GHF-Studios/Vapor";
 const MANAGED_RELEASE_TAG_PREFIX: &str = "managed-tracy-v";
@@ -203,7 +204,6 @@ fn install_managed_tracy_csvexport(
 
     let client = github_release_client().map_err(TracyError::managed)?;
     let result = (|| {
-        ensure_command_available("tar")?;
         ensure_command_available("cmake")?;
 
         let archive_path = staging_root.join("tracy-source.tar.gz");
@@ -212,25 +212,15 @@ fn install_managed_tracy_csvexport(
         fs::create_dir_all(&unpack_root)
             .map_err(|source| TracyError::io(unpack_root.clone(), source))?;
 
-        let bytes = client
-            .get(TRACY_SOURCE_ARCHIVE)
-            .send()
-            .map_err(TracyError::http)?
-            .error_for_status()
-            .map_err(TracyError::http)?
-            .bytes()
-            .map_err(TracyError::http)?;
-        fs::write(&archive_path, &bytes)
-            .map_err(|source| TracyError::io(archive_path.clone(), source))?;
-
-        run_command(
-            crate::managed_process::background_command("tar")
-                .arg("-xzf")
-                .arg(&archive_path)
-                .arg("-C")
-                .arg(&unpack_root),
-            "extract Tracy source archive",
-        )?;
+        download_bounded_tracy_source(&client, &archive_path)?;
+        crate::archive_extract::extract_tar_gz(
+            &archive_path,
+            &unpack_root,
+            crate::archive_extract::TarExtractionPolicy::source_tree(),
+        )
+        .map_err(|error| {
+            TracyError::message(format!("could not extract Tracy source archive: {error}"))
+        })?;
 
         let source_root = fs::read_dir(&unpack_root)
             .map_err(|source| TracyError::io(unpack_root.clone(), source))?
@@ -514,7 +504,6 @@ fn build_tracy_from_source(
         .map_err(|source| TracyError::io(staging_root.clone(), source))?;
 
     let result = (|| {
-        ensure_command_available("tar")?;
         ensure_command_available("cmake")?;
 
         let archive_path = staging_root.join("tracy-source.tar.gz");
@@ -524,26 +513,15 @@ fn build_tracy_from_source(
         fs::create_dir_all(&unpack_root)
             .map_err(|source| TracyError::io(unpack_root.clone(), source))?;
 
-        let bytes = client
-            .get(TRACY_SOURCE_ARCHIVE)
-            .send()
-            .map_err(TracyError::http)?
-            .error_for_status()
-            .map_err(TracyError::http)?
-            .bytes()
-            .map_err(TracyError::http)?;
-
-        fs::write(&archive_path, &bytes)
-            .map_err(|source| TracyError::io(archive_path.clone(), source))?;
-
-        run_command(
-            crate::managed_process::background_command("tar")
-                .arg("-xzf")
-                .arg(&archive_path)
-                .arg("-C")
-                .arg(&unpack_root),
-            "extract Tracy source archive",
-        )?;
+        download_bounded_tracy_source(client, &archive_path)?;
+        crate::archive_extract::extract_tar_gz(
+            &archive_path,
+            &unpack_root,
+            crate::archive_extract::TarExtractionPolicy::source_tree(),
+        )
+        .map_err(|error| {
+            TracyError::message(format!("could not extract Tracy source archive: {error}"))
+        })?;
 
         let source_root = fs::read_dir(&unpack_root)
             .map_err(|source| TracyError::io(unpack_root.clone(), source))?
@@ -641,6 +619,39 @@ fn ensure_command_available(command: &'static str) -> Result<(), TracyError> {
                 "managed Tracy source fallback needs `{command}` but it could not be started: {source}"
             ))
         })
+}
+
+fn download_bounded_tracy_source(client: &Client, archive_path: &Path) -> Result<(), TracyError> {
+    let mut response = client
+        .get(TRACY_SOURCE_ARCHIVE)
+        .send()
+        .map_err(TracyError::http)?
+        .error_for_status()
+        .map_err(TracyError::http)?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_TRACY_SOURCE_ARCHIVE_BYTES)
+    {
+        return Err(TracyError::message(format!(
+            "Tracy source archive exceeds the {} MiB download limit",
+            MAX_TRACY_SOURCE_ARCHIVE_BYTES / (1024 * 1024)
+        )));
+    }
+    let mut file = fs::File::create(archive_path)
+        .map_err(|source| TracyError::io(archive_path.to_path_buf(), source))?;
+    let copied = io::copy(
+        &mut response.by_ref().take(MAX_TRACY_SOURCE_ARCHIVE_BYTES + 1),
+        &mut file,
+    )
+    .map_err(|source| TracyError::io(archive_path.to_path_buf(), source))?;
+    if copied > MAX_TRACY_SOURCE_ARCHIVE_BYTES {
+        return Err(TracyError::message(format!(
+            "Tracy source archive exceeds the {} MiB download limit",
+            MAX_TRACY_SOURCE_ARCHIVE_BYTES / (1024 * 1024)
+        )));
+    }
+    file.sync_all()
+        .map_err(|source| TracyError::io(archive_path.to_path_buf(), source))
 }
 
 fn run_command(command: &mut Command, description: &'static str) -> Result<(), TracyError> {
