@@ -120,6 +120,7 @@ fn extract_tar<R: Read>(
         ArchiveExtractError::new(format!("could not read tar entries: {error}"))
     })?;
     let mut seen = HashSet::new();
+    let mut symlinks = Vec::new();
     let mut root_component: Option<String> = None;
     let mut unpacked_bytes = 0_u64;
     let mut entry_count = 0_usize;
@@ -202,6 +203,7 @@ fn extract_tar<R: Read>(
                     ));
                 }
                 create_symlink(&link_target, &target)?;
+                symlinks.push(target);
             }
             _ => {
                 return Err(ArchiveExtractError::new(
@@ -213,6 +215,24 @@ fn extract_tar<R: Read>(
 
     if entry_count == 0 {
         return Err(ArchiveExtractError::new("archive is empty"));
+    }
+    // Validate symlinks after every entry exists. Lexical `..` checks alone
+    // are insufficient when a target traverses an earlier or later symlink.
+    // Canonicalization follows the complete chain and rejects dangling links,
+    // loops, and any target that resolves beyond the extraction root.
+    for link in symlinks {
+        let resolved = fs::canonicalize(&link).map_err(|error| {
+            ArchiveExtractError::new(format!(
+                "archive symlink `{}` does not resolve inside its extraction root: {error}",
+                link.display()
+            ))
+        })?;
+        if !resolved.starts_with(&root) {
+            return Err(ArchiveExtractError::new(format!(
+                "archive symlink `{}` resolves outside its extraction root",
+                link.display()
+            )));
+        }
     }
     // Drain trailing tar padding/data too: entry iteration stops at the tar
     // terminator, which otherwise would leave a decompression bomb after it
@@ -549,6 +569,35 @@ mod tests {
             .is_err()
         );
         assert!(!temp.path().join("outside").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_chains_that_escape_the_extraction_root() {
+        let archive = xz_bytes(&tar_bytes(&[
+            ("llvm-root/dir", EntryType::Directory, b"", None),
+            ("llvm-root/dir/a", EntryType::Symlink, b"", Some("..")),
+            (
+                "llvm-root/dir/x",
+                EntryType::Symlink,
+                b"",
+                Some("a/../../outside"),
+            ),
+        ]));
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("tools.tar.xz");
+        let destination = temp.path().join("unpacked");
+        fs::write(&archive_path, archive).unwrap();
+        fs::create_dir(&destination).unwrap();
+        fs::write(temp.path().join("outside"), b"outside sentinel").unwrap();
+
+        assert!(extract_tar_xz(
+            &archive_path,
+            &destination,
+            TarExtractionPolicy::toolchain(1),
+        )
+        .is_err());
+        assert_eq!(fs::read(temp.path().join("outside")).unwrap(), b"outside sentinel");
     }
 
     #[test]
