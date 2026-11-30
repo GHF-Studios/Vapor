@@ -400,7 +400,7 @@ impl ClientAction {
                 | CatalogAction::Inspect { .. } => ActionProfile::new(WorkflowTier::Player),
                 CatalogAction::DiscoverContentProjects
                 | CatalogAction::AdoptWorkspaceProject { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer)
+                    ActionProfile::developer()
                 }
             },
             Self::Composition(action) => match action {
@@ -414,8 +414,8 @@ impl ClientAction {
                 | CompositionAction::SetLaunchArguments { .. }
                 | CompositionAction::AdoptVerifiedGraph { .. }
                 | CompositionAction::InvalidateContent { .. }
-                | CompositionAction::Preview { .. } => ActionProfile::new(WorkflowTier::Developer),
-                CompositionAction::RunSource { .. } => ActionProfile::new(WorkflowTier::Developer),
+                | CompositionAction::Preview { .. } => ActionProfile::developer(),
+                CompositionAction::RunSource { .. } => ActionProfile::developer(),
                 CompositionAction::Select { .. }
                 | CompositionAction::Install { .. }
                 | CompositionAction::Verify { .. }
@@ -425,8 +425,13 @@ impl ClientAction {
             },
             Self::Library(_) => ActionProfile::new(WorkflowTier::Player),
             Self::Workspace(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
+                    WorkspaceAction::RunTool {
+                        operation: WorkspaceToolOperation::BuildRelease,
+                        ..
+                    } => ActionProfile::new(WorkflowTier::Developer)
+                        .with_local_capabilities(RUST),
                     WorkspaceAction::RunTool { .. }
                     | WorkspaceAction::BuildDocumentation
                     | WorkspaceAction::RunConfiguration { .. }
@@ -437,7 +442,7 @@ impl ClientAction {
                 }
             }
             Self::LanguageServer(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
                     LanguageServerAction::Start { .. } => {
                         profile.with_local_capabilities(RUST_ANALYZER)
@@ -448,15 +453,15 @@ impl ClientAction {
             Self::Authoring(action) => match action {
                 AuthoringAction::LoadComposition { .. }
                 | AuthoringAction::SaveComposition { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer)
+                    ActionProfile::developer()
                 }
                 AuthoringAction::PackageContent { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
                 AuthoringAction::ValidateContent { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
-                _ => ActionProfile::new(WorkflowTier::Developer),
+                _ => ActionProfile::developer(),
             },
             Self::Workshop(action) => match action {
                 WorkshopAction::Search { .. }
@@ -465,27 +470,27 @@ impl ClientAction {
                 | WorkshopAction::Unsubscribe { .. }
                 | WorkshopAction::Acquire { .. } => ActionProfile::new(WorkflowTier::Player),
                 WorkshopAction::Stage { .. } | WorkshopAction::StageBatch { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
                 WorkshopAction::Publish { .. } | WorkshopAction::PublishBatch { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_authority(WORKSHOP_PUBLISHER)
+                    ActionProfile::developer().with_authority(WORKSHOP_PUBLISHER)
                 }
-                WorkshopAction::DiscardReview => ActionProfile::new(WorkflowTier::Developer),
+                WorkshopAction::DiscardReview => ActionProfile::developer(),
             },
             Self::Publishing(action) => match action {
                 PublishingAction::StageApplication { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer)
+                    ActionProfile::developer()
                 }
                 PublishingAction::PublishApplication { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer)
+                    ActionProfile::developer()
                         .with_authority(APPLICATION_PUBLISHER)
                 }
                 PublishingAction::DiscardApplicationReview => {
-                    ActionProfile::new(WorkflowTier::Developer)
+                    ActionProfile::developer()
                 }
             },
             Self::Developer(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
                     DeveloperAction::OpenProfiler => profile.with_local_capabilities(TRACY),
                     _ => profile,
@@ -715,5 +720,30 @@ mod workflow_tests {
             .authority,
             &[AuthorityRequirement::WorkshopPublisher]
         );
+    }
+
+    #[test]
+    fn release_build_uses_build_toolchain_without_requiring_developer_role() {
+        let profile = ClientAction::Workspace(WorkspaceAction::RunTool {
+            operation: super::WorkspaceToolOperation::BuildRelease,
+            project_selection: Default::default(),
+            target_triples: Vec::new(),
+        })
+        .profile();
+
+        assert_eq!(profile.workflow_tier, WorkflowTier::Developer);
+        assert!(!profile.requires_developer_role);
+        assert_eq!(
+            profile.local_capabilities,
+            &[LocalCapability::ManagedRustToolchain]
+        );
+
+        let full_developer_profile = ClientAction::Workspace(WorkspaceAction::RunConfiguration {
+            workspace_root: "/workspace".to_owned(),
+            configuration: "default".to_owned(),
+            profiling: false,
+        })
+        .profile();
+        assert!(full_developer_profile.requires_developer_role);
     }
 }

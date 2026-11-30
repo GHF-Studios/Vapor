@@ -10,8 +10,7 @@ use super::{
 use vapor_client_protocol::{
     ActionProfile, AvailableAction, CatalogAction, ClientAction, ClientSnapshot, CompositionAction,
     DurableStateSnapshot, HostSummary, InstallationRoleSnapshot, InstallationState,
-    LocalCapability, SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkflowTier,
-    WorkspaceAction,
+    LocalCapability, SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkspaceAction,
 };
 
 impl ClientSession {
@@ -270,7 +269,7 @@ impl ClientSession {
                 "composition.build-and-launch",
                 build_reason.is_none(),
                 build_reason,
-                ActionProfile::new(WorkflowTier::Developer)
+                ActionProfile::developer()
                     .with_local_capabilities(&[LocalCapability::ManagedRustToolchain]),
             )
             .with_queueable(

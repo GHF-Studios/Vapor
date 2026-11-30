@@ -1023,6 +1023,7 @@ mod tests {
 
         assert_eq!(action.id, "workshop.publish");
         assert_eq!(action.profile.workflow_tier, WorkflowTier::Developer);
+        assert!(action.profile.requires_developer_role);
         assert_eq!(
             action.profile.authority_requirements,
             vec![AuthorityRequirement::WorkshopPublisher]
@@ -1031,5 +1032,18 @@ mod tests {
             action.reason.as_deref(),
             Some("Publisher access is unavailable.")
         );
+    }
+
+    #[test]
+    fn action_profile_snapshot_defaults_role_requirement_for_older_payloads() {
+        let legacy = serde_json::json!({
+            "workflow_tier": "developer",
+            "local_capabilities": [],
+            "authority_requirements": []
+        });
+        let profile: ActionProfileSnapshot =
+            serde_json::from_value(legacy).expect("older profile payload remains readable");
+
+        assert!(!profile.requires_developer_role);
     }
 }

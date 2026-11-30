@@ -43,6 +43,9 @@ pub enum AuthorityRequirement {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionProfile {
     pub workflow_tier: WorkflowTier,
+    /// Whether this action consumes the complete, installed Developer role.
+    /// Workflow tier is a product classification and does not imply this gate.
+    pub requires_developer_role: bool,
     pub local_capabilities: &'static [LocalCapability],
     pub authority: &'static [AuthorityRequirement],
 }
@@ -51,9 +54,20 @@ impl ActionProfile {
     pub const fn new(workflow_tier: WorkflowTier) -> Self {
         Self {
             workflow_tier,
+            requires_developer_role: false,
             local_capabilities: &[],
             authority: &[],
         }
+    }
+
+    /// Classify an action that requires the complete installed Developer role.
+    pub const fn developer() -> Self {
+        Self::new(WorkflowTier::Developer).with_developer_role()
+    }
+
+    pub const fn with_developer_role(mut self) -> Self {
+        self.requires_developer_role = true;
+        self
     }
 
     pub const fn with_local_capabilities(

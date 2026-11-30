@@ -73,6 +73,8 @@ impl AvailableAction {
 pub struct ActionProfileSnapshot {
     pub workflow_tier: vapor_client_domain::WorkflowTier,
     #[serde(default)]
+    pub requires_developer_role: bool,
+    #[serde(default)]
     pub local_capabilities: Vec<vapor_client_domain::LocalCapability>,
     #[serde(default)]
     pub authority_requirements: Vec<vapor_client_domain::AuthorityRequirement>,
@@ -82,6 +84,7 @@ impl From<ActionProfile> for ActionProfileSnapshot {
     fn from(profile: ActionProfile) -> Self {
         Self {
             workflow_tier: profile.workflow_tier,
+            requires_developer_role: profile.requires_developer_role,
             local_capabilities: profile.local_capabilities.to_vec(),
             authority_requirements: profile.authority.to_vec(),
         }

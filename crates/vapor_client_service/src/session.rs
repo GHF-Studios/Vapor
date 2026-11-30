@@ -778,7 +778,7 @@ impl ClientSession {
             .unwrap_or_else(application::installation_role_snapshot);
         #[cfg(not(test))]
         let readiness = application::installation_role_snapshot();
-        if profile.workflow_tier != WorkflowTier::Player && !role_transition {
+        if profile.requires_developer_role && !role_transition {
             let installed_role = readiness.role.parse::<vapor_core::VaporRole>().ok();
             if installed_role != Some(vapor_core::VaporRole::Developer) {
                 return Err(ServiceError {
@@ -2294,6 +2294,42 @@ mod tests {
 
         readiness.rust_ready = true;
         assert!(action_capability_error(action.profile(), &readiness).is_none());
+    }
+
+    #[test]
+    fn release_build_accepts_build_toolchain_without_promoting_role() {
+        let mut session = ClientSession::new(ClientHostConfig {
+            application_executable: PathBuf::from("/app/bin/vapor-gui"),
+            workshop_app_id: None,
+            workspace_root: Some(PathBuf::from("/workspace")),
+            active_composition_id: Some("default".to_owned()),
+            fixture_mode: false,
+            legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
+            state_directory: None,
+        });
+        session.test_installation_role = Some(InstallationRoleSnapshot {
+            role: "player".to_owned(),
+            rust_ready: true,
+            ..Default::default()
+        });
+        let release_build = ClientAction::Workspace(WorkspaceAction::RunTool {
+            operation: vapor_client_domain::WorkspaceToolOperation::BuildRelease,
+            project_selection: Default::default(),
+            target_triples: Vec::new(),
+        });
+
+        assert!(session
+            .validate_action_capabilities(&release_build)
+            .is_ok());
+
+        session.test_installation_role = Some(InstallationRoleSnapshot {
+            role: "player".to_owned(),
+            ..Default::default()
+        });
+        let missing_toolchain = session
+            .validate_action_capabilities(&release_build)
+            .expect_err("release builds still require the managed build toolchain");
+        assert!(missing_toolchain.message.contains("Rust/Cargo"));
     }
 
     #[test]

@@ -51,6 +51,13 @@ without changing the installed role or acquiring Git, SteamCMD, or Tracy.
 Rustup's shared installation command also installs Rust Analyzer, but
 build-toolchain readiness does not depend on it; the Developer role does.
 
+Action workflow tier does not itself grant or require the full Developer role.
+Release-build actions declare the managed build toolchain as their prerequisite,
+so release builders can use Vapor's build-only reconciliation while remaining
+in the Player role. Source authoring, workspace configuration, and other
+Developer features continue to require the complete Developer role and its
+separately reconciled tools.
+
 `DeveloperEnvironment::reconcile` composes the build toolchain with managed
 Git, SteamCMD, and Tracy. Role promotion and broad `vapor installation repair`
 use this complete operation, and persist the higher role only after the full
