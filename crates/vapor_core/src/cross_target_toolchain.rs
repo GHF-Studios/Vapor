@@ -15,14 +15,16 @@ pub const WINDOWS_GNU_LINKER_VERSION: &str = "20260616";
 pub const LINUX_GNU_LINKER_VERSION: &str = "0.16.0";
 pub const LINUX_GNU_LINKER_SHA256: &str =
     "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00";
-const LINUX_WRAPPER_CONTRACT: &str = "x86_64-linux-gnu-v1";
+/// The wrapper pins the GNU ABI floor to Ubuntu 22.04's glibc 2.35 so binaries
+/// built on newer hosts remain runnable on the declared minimum Linux baseline.
+const LINUX_WRAPPER_CONTRACT: &str = "x86_64-linux-gnu-glibc-2.35-v2";
 pub const LINUX_SNAPSHOT_PROVIDER_IDENTITY: &str = concat!(
     "zig-",
     "0.16.0",
     "-linux-x86_64-sha256-",
     "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
-    "-wrapper-",
-    "x86_64-linux-gnu-v1"
+    "-glibc-2.35-wrapper-",
+    "x86_64-linux-gnu-glibc-2.35-v2"
 );
 
 const ZIG_LINUX_ARCHIVE_URL: &str =
@@ -448,7 +450,7 @@ for arg in "$@"; do
   esac
 done
 script_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
-exec "$script_dir/../../zig/zig" cc -target x86_64-linux-gnu "${args[@]}"
+exec "$script_dir/../../zig/zig" cc -target x86_64-linux-gnu.2.35 "${args[@]}"
 "##;
 
 #[cfg(windows)]
@@ -481,7 +483,7 @@ foreach ($argument in $args) {
     $filtered.Add($argument)
 }
 $zig = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..\zig\zig.exe'))
-$arguments = @('cc', '-target', 'x86_64-linux-gnu') + @($filtered | ForEach-Object { Quote-Argument $_ })
+$arguments = @('cc', '-target', 'x86_64-linux-gnu.2.35') + @($filtered | ForEach-Object { Quote-Argument $_ })
 $start = New-Object System.Diagnostics.ProcessStartInfo
 $start.FileName = $zig
 $start.Arguments = $arguments -join ' '

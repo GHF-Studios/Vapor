@@ -283,14 +283,14 @@ mod tests {
             concat!(
                 "schema = 1\nversion = \"0.16.0\"\ntarget = \"x86_64-unknown-linux-gnu\"\n",
                 "sha256 = \"70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00\"\n",
-                "wrapper_contract = \"x86_64-linux-gnu-v1\"\n"
+                "wrapper_contract = \"x86_64-linux-gnu-glibc-2.35-v2\"\n"
             ),
         )
         .unwrap();
         let compiler = root.executable("tools/cross/bin/x86_64-unknown-linux-gnu-zig-cc");
         fs::write(
             compiler,
-            "#!/usr/bin/env bash\nset -e\nargs=()\nskip=0\nfor arg in \"$@\"; do\n  if (( skip )); then skip=0; continue; fi\n  case \"$arg\" in\n    --target=*) ;;\n    --target) skip=1 ;;\n    *) args+=(\"$arg\") ;;\n  esac\ndone\nscript_dir=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" cc -target x86_64-linux-gnu \"${args[@]}\"\n",
+            "#!/usr/bin/env bash\nset -e\nargs=()\nskip=0\nfor arg in \"$@\"; do\n  if (( skip )); then skip=0; continue; fi\n  case \"$arg\" in\n    --target=*) ;;\n    --target) skip=1 ;;\n    *) args+=(\"$arg\") ;;\n  esac\ndone\nscript_dir=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" cc -target x86_64-linux-gnu.2.35 \"${args[@]}\"\n",
         )
         .unwrap();
         let archiver = root.executable("tools/cross/bin/zig-ar");
