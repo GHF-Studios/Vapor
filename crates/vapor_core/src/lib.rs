@@ -4,6 +4,7 @@
 
 pub(crate) mod archive_extract;
 pub mod authored_manifest;
+pub mod build_toolchain;
 pub mod build_snapshot;
 pub mod cargo;
 pub mod cargo_reconciliation;
@@ -82,6 +83,10 @@ pub use development::{
 pub use developer_environment::{
     DeveloperEnvironment, DeveloperEnvironmentError, DeveloperEnvironmentRepair,
     DeveloperEnvironmentStatus,
+};
+
+pub use build_toolchain::{
+    BuildToolchain, BuildToolchainError, BuildToolchainRepair, BuildToolchainStatus,
 };
 
 pub use managed_git::{ManagedGitError, ManagedGitReport};

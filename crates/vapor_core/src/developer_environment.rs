@@ -4,9 +4,9 @@
 //! those capabilities; they do not invent tool-specific setup flows.
 
 use crate::{
-    CrossTargetToolchainError, InstallationError, ManagedGitError, ManagedToolchain,
-    ManagedSteamCmd, ManagedTracyToolset, OperationContext, OperationOutput, OperationPhase,
-    Progress, SteamCmdError, ToolchainError, TracyError, VaporInstallation,
+    BuildToolchain, CrossTargetToolchainError, InstallationError, ManagedGitError,
+    ManagedSteamCmd, ManagedTracyToolset, OperationContext, OperationPhase, Progress,
+    SteamCmdError, ToolchainError, TracyError, VaporInstallation,
 };
 use std::fmt;
 
@@ -72,22 +72,21 @@ impl DeveloperEnvironmentRepair {
 #[derive(Debug, Clone)]
 pub struct DeveloperEnvironment {
     pub installation: VaporInstallation,
-    pub rust: ManagedToolchain,
+    pub build_toolchain: BuildToolchain,
     pub steamcmd: ManagedSteamCmd,
     pub tracy: ManagedTracyToolset,
 }
 
 impl DeveloperEnvironment {
     pub fn discover() -> Result<Self, DeveloperEnvironmentError> {
-        let installation =
-            VaporInstallation::discover().map_err(DeveloperEnvironmentError::Installation)?;
-        let rust = ManagedToolchain::discover().map_err(DeveloperEnvironmentError::Toolchain)?;
+        let build_toolchain = BuildToolchain::discover().map_err(map_build_toolchain_error)?;
+        let installation = build_toolchain.installation.clone();
         let steamcmd = ManagedSteamCmd::discover(&installation);
         let tracy = ManagedTracyToolset::discover(&installation.root)
             .map_err(DeveloperEnvironmentError::Tracy)?;
         Ok(Self {
             installation,
-            rust,
+            build_toolchain,
             steamcmd,
             tracy,
         })
@@ -97,36 +96,33 @@ impl DeveloperEnvironment {
     pub fn discover_for_installation(
         installation: &VaporInstallation,
     ) -> Result<Self, DeveloperEnvironmentError> {
-        let rust = ManagedToolchain::discover_for_installation(installation)
-            .map_err(DeveloperEnvironmentError::Toolchain)?;
+        let build_toolchain = BuildToolchain::discover_for_installation(installation)
+            .map_err(map_build_toolchain_error)?;
         let steamcmd = ManagedSteamCmd::discover(installation);
         let tracy = ManagedTracyToolset::discover(&installation.root)
             .map_err(DeveloperEnvironmentError::Tracy)?;
         Ok(Self {
             installation: installation.clone(),
-            rust,
+            build_toolchain,
             steamcmd,
             tracy,
         })
     }
 
     pub fn status(&self) -> DeveloperEnvironmentStatus {
+        let toolchain = self.build_toolchain.status();
         DeveloperEnvironmentStatus {
             git_installed: crate::git_provider::resolve_managed(
                 &self.installation.user_data_root(),
             )
             .is_ok(),
             steamcmd_installed: self.steamcmd.is_installed(),
-            rust_installed: self.rust.is_installed(),
-            rust_analyzer_installed: self.rust.rust_analyzer_path.is_file(),
-            linux_gnu_target_installed: self
-                .rust
-                .target_is_installed(crate::toolchain::LINUX_GNU_TARGET),
-            linux_gnu_linker_installed: crate::linux_gnu_linker_installed(&self.installation),
-            windows_gnu_target_installed: self
-                .rust
-                .target_is_installed(crate::toolchain::WINDOWS_GNU_TARGET),
-            windows_gnu_linker_installed: crate::windows_gnu_linker_installed(&self.installation),
+            rust_installed: toolchain.rust_installed,
+            rust_analyzer_installed: toolchain.rust_analyzer_installed,
+            linux_gnu_target_installed: toolchain.linux_gnu_target_installed,
+            linux_gnu_linker_installed: toolchain.linux_gnu_linker_installed,
+            windows_gnu_target_installed: toolchain.windows_gnu_target_installed,
+            windows_gnu_linker_installed: toolchain.windows_gnu_linker_installed,
             tracy_profiler_installed: self.tracy.profiler_installed(),
             tracy_analysis_installed: self.tracy.analysis_installed(),
         }
@@ -134,8 +130,9 @@ impl DeveloperEnvironment {
 
     /// Reconcile every tool required by a Vapor developer role.
     ///
-    /// Role promotion, toolchain install/repair and broad installation repair all
-    /// converge on this operation. Runtime/Devtools commands never install pieces.
+    /// Role promotion and broad installation repair converge on this operation.
+    /// Build-only toolchain preparation uses `BuildToolchain` without changing role.
+    /// Runtime/Devtools commands never install pieces.
     pub fn reconcile(&mut self) -> Result<DeveloperEnvironmentRepair, DeveloperEnvironmentError> {
         self.reconcile_inner(None)
     }
@@ -166,59 +163,19 @@ impl DeveloperEnvironment {
             .steamcmd
             .install_missing()
             .map_err(DeveloperEnvironmentError::SteamCmd)?;
-        let rust_installed = !self.rust.is_installed();
-        let rust_analyzer_installed = !self.rust.rust_analyzer_path.is_file();
-        let linux_gnu_target_installed = !self
-            .rust
-            .target_is_installed(crate::toolchain::LINUX_GNU_TARGET);
-        let linux_gnu_linker_installed = !crate::linux_gnu_linker_installed(&self.installation);
-        let windows_gnu_target_installed = !self
-            .rust
-            .target_is_installed(crate::toolchain::WINDOWS_GNU_TARGET);
-        let windows_gnu_linker_installed = !crate::windows_gnu_linker_installed(&self.installation);
-        if rust_installed
-            || rust_analyzer_installed
-            || linux_gnu_target_installed
-            || windows_gnu_target_installed
-        {
-            report_stage(
-                context,
-                2,
-                6,
-                "Installing pinned Rust toolchain and components",
-            );
-            self.rust
-                .install_with_output(|stream, process, text| {
-                    if let Some(context) = context {
-                        context.report_output(OperationOutput {
-                            stream,
-                            level: crate::ConsoleLevel::Info,
-                            process: Some(process.to_owned()),
-                            diagnostic: None,
-                            raw_payload: None,
-                            text: text.to_owned(),
-                        });
-                    }
-                })
-                .map_err(DeveloperEnvironmentError::Toolchain)?;
+        let toolchain_repair = match context {
+            Some(context) => self
+                .build_toolchain
+                .reconcile_with_context_range(context, 2, 6),
+            None => self.build_toolchain.reconcile(),
         }
-
-        if windows_gnu_linker_installed {
-            report_stage(context, 3, 6, "Installing Windows GNU linker");
-            crate::install_windows_gnu_linker(&self.installation)
-                .map_err(DeveloperEnvironmentError::CrossTargetToolchain)?;
-        }
-
-        if linux_gnu_linker_installed {
-            report_stage(
-                context,
-                4,
-                6,
-                "Installing Vapor-managed Linux GNU compiler and linker",
-            );
-            crate::install_linux_gnu_linker(&self.installation)
-                .map_err(DeveloperEnvironmentError::CrossTargetToolchain)?;
-        }
+        .map_err(map_build_toolchain_error)?;
+        let rust_installed = toolchain_repair.rust_installed;
+        let linux_gnu_target_installed = toolchain_repair.linux_gnu_target_installed;
+        let linux_gnu_linker_installed = toolchain_repair.linux_gnu_linker_installed;
+        let windows_gnu_target_installed = toolchain_repair.windows_gnu_target_installed;
+        let windows_gnu_linker_installed = toolchain_repair.windows_gnu_linker_installed;
+        let rust_analyzer_installed = toolchain_repair.rust_analyzer_installed;
 
         report_stage(context, 5, 6, "Installing Tracy tools");
         let tracy = self
@@ -246,6 +203,20 @@ impl DeveloperEnvironment {
         self.tracy
             .launch()
             .map_err(DeveloperEnvironmentError::Tracy)
+    }
+}
+
+fn map_build_toolchain_error(error: crate::BuildToolchainError) -> DeveloperEnvironmentError {
+    match error {
+        crate::BuildToolchainError::Installation(error) => {
+            DeveloperEnvironmentError::Installation(error)
+        }
+        crate::BuildToolchainError::CrossTargetToolchain(error) => {
+            DeveloperEnvironmentError::CrossTargetToolchain(error)
+        }
+        crate::BuildToolchainError::Toolchain(error) => {
+            DeveloperEnvironmentError::Toolchain(error)
+        }
     }
 }
 

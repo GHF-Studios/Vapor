@@ -44,16 +44,20 @@ Demotion is non-destructive and preserves installed tooling.
 
 ## Reconciliation ownership
 
-`DeveloperEnvironment::reconcile` owns Core's declared developer capability set.
-Role promotion, `vapor toolchain install`, `vapor toolchain repair`, and broad
-`vapor installation repair` use that operation.
+`BuildToolchain::reconcile` owns the build-only capabilities: the pinned,
+Vapor-managed Rust/Cargo toolchain, its declared targets, and both managed
+cross-linker toolsets. `vapor-installer toolchain install` uses this operation
+without changing the installed role or acquiring Git, SteamCMD, or Tracy.
+Rustup's shared installation command also installs Rust Analyzer, but
+build-toolchain readiness does not depend on it; the Developer role does.
 
-The standalone Installer's `dev-env install` still uses its precompiled
-maintenance setup sequence for SteamCMD, Rust, and cross-build tools. It calls
-the same Core `managed_git::ensure_installed` operation for Git and writes its
-ready receipt only after that succeeds. Git acquisition and trust are shared;
-the remaining Developer provisioning sequence has not yet converged on one
-reconciler.
+`DeveloperEnvironment::reconcile` composes the build toolchain with managed
+Git, SteamCMD, and Tracy. Role promotion and broad `vapor installation repair`
+use this complete operation, and persist the higher role only after the full
+capability set is ready. The standalone Installer's `dev-env install` reaches
+the same Core reconciler after preparing Player prerequisites; it writes its
+ready receipt only after reconciliation succeeds. Thus source and installed
+Installer entry points share capability ownership and readiness rules.
 
 ## Consumption
 
