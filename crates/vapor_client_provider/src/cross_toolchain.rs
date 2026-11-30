@@ -1,4 +1,4 @@
-use crate::target::{host_runtime_target, validate_runtime_target};
+use crate::target::validate_runtime_target;
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -23,8 +23,11 @@ pub struct CrossToolchainStatus {
 pub fn inspect(root: &Path) -> CrossToolchainStatus {
     let zig = zig_executable(root);
     let mut missing = Vec::new();
-    if !is_executable(&zig) {
-        missing.push(format!("zig (expected at {})", zig.display()));
+    if !vapor_core::cross_target_toolchain::linux_gnu_linker_installed_in(root) {
+        missing.push(format!(
+            "pinned Zig Linux compiler, wrappers, or archive identity is incomplete under {}",
+            root.join("tools").display()
+        ));
     }
     let clang = llvm_mingw_clang(root);
     if !is_executable(&clang) {
@@ -47,33 +50,12 @@ pub fn inspect(root: &Path) -> CrossToolchainStatus {
             ));
         }
     }
-    let linker = zig_linker_path(root, LINUX_GNU_TARGET);
-    let archiver = zig_archiver_path(root);
-    if !is_executable(&linker) {
-        missing.push(format!(
-            "LLVM archiver for {LINUX_GNU_TARGET} (expected at {})",
-            archiver.display()
-        ));
-    }
-    let compiler = root.join("bin").join(executable("vapor-linux-cc"));
-    if !is_executable(&compiler) {
-        missing.push(format!(
-            "Vapor Zig C compiler adapter for {LINUX_GNU_TARGET} (expected at {})",
-            compiler.display()
-        ));
-    }
     if !llvm_mingw_bin(root).parent().is_some_and(|bundle| {
         bundle
             .join("x86_64-w64-mingw32/bin/libunwind.dll")
             .is_file()
     }) {
         missing.push("llvm-mingw runtime DLL (libunwind.dll)".to_owned());
-    }
-    if !is_executable(&archiver) {
-        missing.push(format!(
-            "Linux target archiver (expected at {})",
-            archiver.display()
-        ));
     }
     CrossToolchainStatus {
         installed: missing.is_empty(),
@@ -116,26 +98,15 @@ pub fn configure_linker_env(
             .env(cargo_compiler_env(target), &compiler)
             .env(cargo_archiver_env(target), archiver)
             .env("PATH", path);
-    } else if target == LINUX_GNU_TARGET && target != host_runtime_target() {
-        if cfg!(windows) {
-            // Core owns the Windows-hosted Zig wrapper contract and installs
-            // these as .cmd/.ps1 files. Keep provider builds on that same
-            // resolver instead of reconstructing Windows paths as .exe files.
-            vapor_core::cross_target_toolchain::configure_runtime_target_linker_env(
-                command,
-                vapor_home,
-                target,
-            )
-            .map_err(|error| error.to_string())?;
-        } else {
-            let linker = zig_linker_path(vapor_home, target);
-            let archiver = zig_archiver_path(vapor_home);
-            require_target_tools(target, &[&zig_executable(vapor_home), &linker, &archiver])?;
-            command
-                .env(cargo_linker_env(target), &linker)
-                .env(cargo_compiler_env(target), linker)
-                .env(cargo_archiver_env(target), archiver);
-        }
+    } else if target == LINUX_GNU_TARGET {
+        // Core owns the Linux Zig provider contract for both native Linux and
+        // Windows-hosted cross builds. Keep the Client provider on that same
+        // path so Cargo fingerprints, compiler selection, and snapshot output
+        // do not diverge between these build entry points.
+        vapor_core::cross_target_toolchain::configure_runtime_target_linker_env(
+            command, vapor_home, target,
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -213,22 +184,6 @@ fn llvm_mingw_clang(vapor_home: &Path) -> PathBuf {
     llvm_mingw_bin(vapor_home).join(executable("x86_64-w64-mingw32-clang"))
 }
 
-fn zig_linker_path(vapor_home: &Path, target: &str) -> PathBuf {
-    vapor_home
-        .join("tools/cross/bin")
-        .join(format!("{target}-zig-cc{}", cross_wrapper_suffix()))
-}
-
-fn zig_archiver_path(vapor_home: &Path) -> PathBuf {
-    vapor_home
-        .join("tools/cross/bin")
-        .join(format!("zig-ar{}", cross_wrapper_suffix()))
-}
-
-fn cross_wrapper_suffix() -> &'static str {
-    if cfg!(windows) { ".cmd" } else { "" }
-}
-
 fn cargo_linker_env(target: &str) -> String {
     format!(
         "CARGO_TARGET_{}_LINKER",
@@ -265,7 +220,7 @@ fn is_executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{WINDOWS_GNU_TARGET, configure_linker_env};
+    use super::{LINUX_GNU_TARGET, WINDOWS_GNU_TARGET, configure_linker_env};
     use std::{
         fs,
         path::{Path, PathBuf},
@@ -299,6 +254,7 @@ mod tests {
 
         fn executable(&self, relative: &str) -> PathBuf {
             let path = self.0.join(relative);
+            fs::create_dir_all(path.parent().expect("test executable has a parent")).unwrap();
             fs::write(&path, b"test tool").unwrap();
             #[cfg(unix)]
             {
@@ -315,6 +271,63 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn native_linux_build_uses_core_managed_provider_with_path_stable_commands() {
+        let root = TestRoot::new();
+        root.executable("tools/zig/zig");
+        fs::write(
+            root.0.join("tools/zig/vapor-toolchain.toml"),
+            concat!(
+                "schema = 1\nversion = \"0.16.0\"\ntarget = \"x86_64-unknown-linux-gnu\"\n",
+                "sha256 = \"70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00\"\n",
+                "wrapper_contract = \"x86_64-linux-gnu-v1\"\n"
+            ),
+        )
+        .unwrap();
+        let compiler = root.executable("tools/cross/bin/x86_64-unknown-linux-gnu-zig-cc");
+        fs::write(
+            compiler,
+            "#!/usr/bin/env bash\nset -e\nargs=()\nskip=0\nfor arg in \"$@\"; do\n  if (( skip )); then skip=0; continue; fi\n  case \"$arg\" in\n    --target=*) ;;\n    --target) skip=1 ;;\n    *) args+=(\"$arg\") ;;\n  esac\ndone\nscript_dir=\"$(cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" cc -target x86_64-linux-gnu \"${args[@]}\"\n",
+        )
+        .unwrap();
+        let archiver = root.executable("tools/cross/bin/zig-ar");
+        fs::write(
+            archiver,
+            "#!/usr/bin/env sh\nscript_dir=\"$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" ar \"$@\"\n",
+        )
+        .unwrap();
+        let mut command = vapor_core::managed_process::background_command("cargo");
+
+        configure_linker_env(&mut command, &root.0, LINUX_GNU_TARGET).unwrap();
+
+        let environment = command
+            .get_envs()
+            .filter_map(|(name, value)| {
+                Some((
+                    name.to_string_lossy().into_owned(),
+                    value?.to_string_lossy().into_owned(),
+                ))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            environment.get("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER"),
+            Some(&"x86_64-unknown-linux-gnu-zig-cc".to_owned())
+        );
+        assert_eq!(
+            environment.get("CC_x86_64_unknown_linux_gnu"),
+            Some(&"x86_64-unknown-linux-gnu-zig-cc".to_owned())
+        );
+        assert_eq!(
+            environment.get("AR_x86_64_unknown_linux_gnu"),
+            Some(&"zig-ar".to_owned())
+        );
+        assert_eq!(
+            std::env::split_paths(environment.get("PATH").unwrap()).next(),
+            Some(root.0.join("tools/cross/bin"))
+        );
     }
 
     #[test]

@@ -1,13 +1,16 @@
+use super::link_evidence::{LinkEvidence, ResolvedStaticArchive};
 use super::{
     BUILD_FEATURES, GIT_TARGET, GIT_VERSION, GitNativeBuildError, MAX_NOTICE_FILE_BYTES,
-    RECIPE_REVISION, SOURCE_BUNDLE_NAME, command_failed, io_error, remove_path, run_output,
-    package_tar_gz, sha256_bytes, sha256_file, validate_archive_paths,
+    RECIPE_REVISION, SOURCE_BUNDLE_NAME, command_failed, io_error, package_tar_gz, remove_path,
+    run_output, sha256_bytes, sha256_file, validate_archive_paths,
 };
-use super::link_evidence::LinkEvidence;
 use serde::Serialize;
-use std::{fs::{self, Metadata}, path::{Path, PathBuf}};
 #[cfg(unix)]
 use std::collections::BTreeMap;
+use std::{
+    fs::{self, Metadata},
+    path::{Path, PathBuf},
+};
 
 const RECIPE_FILES: &[(&str, &[u8])] = &[
     (
@@ -57,6 +60,8 @@ struct PayloadFile {
     components: Vec<&'static str>,
     link_invocation_sha256: Option<String>,
     requested_static_libraries: Option<Vec<String>>,
+    unresolved_explicit_search_libraries: Option<Vec<String>>,
+    resolved_static_archives: Option<Vec<ResolvedStaticArchive>>,
 }
 
 struct ScannedPayloadFile {
@@ -123,18 +128,27 @@ pub(super) fn write_source_bundle(
         let sources_directory = staging.join("sources");
         let notices_directory = staging.join("notices");
         let recipe_directory = staging.join("recipe");
-        fs::create_dir_all(&sources_directory)
-            .map_err(|source| {
-                io_error("create Git source bundle archives", &sources_directory, source)
-            })?;
-        fs::create_dir_all(&notices_directory)
-            .map_err(|source| {
-                io_error("create Git source bundle notices", &notices_directory, source)
-            })?;
-        fs::create_dir_all(&recipe_directory)
-            .map_err(|source| {
-                io_error("create Git build recipe directory", &recipe_directory, source)
-            })?;
+        fs::create_dir_all(&sources_directory).map_err(|source| {
+            io_error(
+                "create Git source bundle archives",
+                &sources_directory,
+                source,
+            )
+        })?;
+        fs::create_dir_all(&notices_directory).map_err(|source| {
+            io_error(
+                "create Git source bundle notices",
+                &notices_directory,
+                source,
+            )
+        })?;
+        fs::create_dir_all(&recipe_directory).map_err(|source| {
+            io_error(
+                "create Git build recipe directory",
+                &recipe_directory,
+                source,
+            )
+        })?;
 
         let mut components = Vec::with_capacity(sources.len());
         let mut notice_files = Vec::new();
@@ -161,14 +175,13 @@ pub(super) fn write_source_bundle(
                 ))
             })?;
             let bundled_archive = sources_directory.join(archive_name);
-            fs::copy(source.archive, &bundled_archive)
-                .map_err(|error| {
-                    io_error(
-                        "copy verified source archive into bundle",
-                        &bundled_archive,
-                        error,
-                    )
-                })?;
+            fs::copy(source.archive, &bundled_archive).map_err(|error| {
+                io_error(
+                    "copy verified source archive into bundle",
+                    &bundled_archive,
+                    error,
+                )
+            })?;
 
             validate_archive_paths(source.archive, source.top_level, source.extension == "xz")?;
             let list_option = if source.extension == "xz" {
@@ -185,7 +198,10 @@ pub(super) fn write_source_bundle(
                 &[],
             )?;
             if !listing.status.success() {
-                return Err(command_failed("list upstream license and notice files", listing));
+                return Err(command_failed(
+                    "list upstream license and notice files",
+                    listing,
+                ));
             }
 
             let component_slug = source.component.to_ascii_lowercase().replace(' ', "-");
@@ -213,7 +229,10 @@ pub(super) fn write_source_bundle(
                     &[],
                 )?;
                 if !notice.status.success() {
-                    return Err(command_failed("read upstream license and notice text", notice));
+                    return Err(command_failed(
+                        "read upstream license and notice text",
+                        notice,
+                    ));
                 }
                 total_notice_bytes = total_notice_bytes.saturating_add(notice.stdout.len());
                 if notice.stdout.len() > MAX_NOTICE_FILE_BYTES
@@ -229,15 +248,13 @@ pub(super) fn write_source_bundle(
                     .join(&relative_path);
                 let destination = staging.join(&bundle_relative);
                 if let Some(parent) = destination.parent() {
-                    fs::create_dir_all(parent)
-                        .map_err(|error| {
-                            io_error("create bundled notice directory", parent, error)
-                        })?;
-                }
-                fs::write(&destination, &notice.stdout)
-                    .map_err(|error| {
-                        io_error("write bundled upstream notice", &destination, error)
+                    fs::create_dir_all(parent).map_err(|error| {
+                        io_error("create bundled notice directory", parent, error)
                     })?;
+                }
+                fs::write(&destination, &notice.stdout).map_err(|error| {
+                    io_error("write bundled upstream notice", &destination, error)
+                })?;
                 let bundle_path = bundle_relative.to_string_lossy().replace('\\', "/");
                 notice_files.push(SourceBundleNotice {
                     component: source.component.to_owned(),
@@ -276,10 +293,9 @@ pub(super) fn write_source_bundle(
             })?;
             fs::create_dir_all(parent)
                 .map_err(|error| io_error("create build recipe directory", parent, error))?;
-            fs::write(&destination, contents)
-                .map_err(|error| {
-                    io_error("write bundled build recipe source", &destination, error)
-                })?;
+            fs::write(&destination, contents).map_err(|error| {
+                io_error("write bundled build recipe source", &destination, error)
+            })?;
             recipe_files.push(SourceBundleRecipeFile {
                 path: format!(
                     "recipe/{}",
@@ -307,36 +323,33 @@ pub(super) fn write_source_bundle(
                 .iter()
                 .map(|feature| (*feature).to_owned())
                 .collect(),
-            redistribution_review: "incomplete: installed paths are attributed to Git; per-ELF compiler-requested libraries are recorded but actual static archive-member inclusion is unknown; license scope, notices, corresponding-source sufficiency, and redistribution terms still require review".to_owned(),
+            redistribution_review: "incomplete: installed paths are attributed to Git; per-ELF compiler-requested libraries and exact archive files found through explicit -L paths are recorded with digests; implicit compiler-sysroot inputs and selected archive members are not mapped; license scope, notices, corresponding-source sufficiency, and redistribution terms still require review".to_owned(),
             components,
             payload_files,
             link_invocations: link_evidence.to_vec(),
             notice_files,
             recipe_files,
         };
-        let manifest_bytes = serde_json::to_vec_pretty(&manifest)
-            .map_err(|error| {
-                GitNativeBuildError::Metadata(format!("could not encode Git source inventory: {error}"))
-            })?;
-        fs::write(staging.join("components.json"), manifest_bytes)
-            .map_err(|error| {
-                io_error(
-                    "write Git source inventory",
-                    &staging.join("components.json"),
-                    error,
-                )
-            })?;
-        fs::write(staging.join("THIRD_PARTY_NOTICES.txt"), notice_document)
-            .map_err(|error| {
-                io_error(
-                    "write combined Git notices",
-                    &staging.join("THIRD_PARTY_NOTICES.txt"),
-                    error,
-                )
-            })?;
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| {
+            GitNativeBuildError::Metadata(format!("could not encode Git source inventory: {error}"))
+        })?;
+        fs::write(staging.join("components.json"), manifest_bytes).map_err(|error| {
+            io_error(
+                "write Git source inventory",
+                &staging.join("components.json"),
+                error,
+            )
+        })?;
+        fs::write(staging.join("THIRD_PARTY_NOTICES.txt"), notice_document).map_err(|error| {
+            io_error(
+                "write combined Git notices",
+                &staging.join("THIRD_PARTY_NOTICES.txt"),
+                error,
+            )
+        })?;
         fs::write(
             staging.join("README.txt"),
-            "This archive contains the exact hash-pinned upstream source archives used by the matching Vapor-managed Linux Git build, extracted upstream license/notice texts, the exact Vapor Core build-recipe source files, and a machine-readable component inventory. Recipe-file, notice, and compiler-invocation digests are recorded in components.json. The inventory maps installed paths to the Git source and records compiler-requested static library selectors for each ELF image. It does not establish which archive members were linked into each image. License scope, notices, corresponding-source sufficiency, and redistribution terms remain subject to review. It is not a release approval.\n",
+            "This archive contains the exact hash-pinned upstream source archives used by the matching Vapor-managed Linux Git build, extracted upstream license/notice texts, the exact Vapor Core build-recipe source files, and a machine-readable component inventory. Recipe-file, notice, compiler-invocation, and resolved static archive digests are recorded in components.json. The inventory maps installed paths to the Git source and records each compiler-requested static library; for libraries found in explicit -L paths it records the resolved archive path class, byte length, and digest. It does not map implicit compiler-sysroot inputs or establish which archive members were linked into each image. License scope, notices, corresponding-source sufficiency, and redistribution terms remain subject to review. It is not a release approval.\n",
         )
         .map_err(|error| io_error("write Git source bundle README", &staging.join("README.txt"), error))?;
 
@@ -414,6 +427,9 @@ fn payload_inventory(
         })?;
         record.link_invocation_sha256 = Some(evidence.invocation_sha256.clone());
         record.requested_static_libraries = Some(evidence.requested_static_libraries.clone());
+        record.unresolved_explicit_search_libraries =
+            Some(evidence.unresolved_explicit_search_libraries.clone());
+        record.resolved_static_archives = Some(evidence.resolved_static_archives.clone());
     }
     Ok(records)
 }
@@ -458,6 +474,8 @@ fn scan_payload_directory(
                     components: vec!["Git"],
                     link_invocation_sha256: None,
                     requested_static_libraries: None,
+                    unresolved_explicit_search_libraries: None,
+                    resolved_static_archives: None,
                 },
                 #[cfg(unix)]
                 hardlink_key: None,
@@ -476,8 +494,8 @@ fn payload_file_record(
     relative: String,
     metadata: &Metadata,
 ) -> Result<ScannedPayloadFile, GitNativeBuildError> {
-    let digest = sha256_file(&path)
-        .map_err(|error| io_error("hash Git payload file", &path, error))?;
+    let digest =
+        sha256_file(&path).map_err(|error| io_error("hash Git payload file", &path, error))?;
     let mut magic = [0u8; 4];
     use std::io::Read as _;
     let read = fs::File::open(&path)
@@ -510,6 +528,8 @@ fn payload_file_record(
             components: vec!["Git"],
             link_invocation_sha256: None,
             requested_static_libraries: None,
+            unresolved_explicit_search_libraries: None,
+            resolved_static_archives: None,
         },
         #[cfg(unix)]
         hardlink_key,

@@ -4,12 +4,12 @@
 //! Vapor Core, keeping the depot bootstrap small while resolving the same
 //! OS-owned user-data root and active standalone application.
 
+use semver::Version;
 use std::{
     env, fmt, fs, io,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
-use semver::Version;
 
 pub const APPLICATION_DIRECTORY: &str = "apps/vapor";
 pub const RELEASES_DIRECTORY: &str = "releases";
@@ -82,8 +82,7 @@ pub fn user_data_root() -> Option<PathBuf> {
         "windows" => env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .or_else(|| {
-                env::var_os("USERPROFILE")
-                    .map(|home| PathBuf::from(home).join("AppData/Local"))
+                env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Local"))
             })
             .map(|root| root.join("Vapor")),
         "macos" => env::var_os("HOME")
@@ -193,9 +192,8 @@ impl StandaloneProductLayout {
     /// Resolve the platform-specific entrypoint in one immutable release.
     pub fn entrypoint_path(&self, version: &str) -> Result<PathBuf, ProductLayoutError> {
         let release_root = self.release_root(version)?;
-        let target = current_target_triple().ok_or_else(|| {
-            ProductLayoutError::ActiveEntrypointMissing(release_root.join("bin"))
-        })?;
+        let target = current_target_triple()
+            .ok_or_else(|| ProductLayoutError::ActiveEntrypointMissing(release_root.join("bin")))?;
         Ok(release_root
             .join("bin")
             .join(target)
@@ -205,13 +203,16 @@ impl StandaloneProductLayout {
     /// Read the active release key, validating it as a single safe directory
     /// segment before returning it.
     pub fn active_version(&self) -> Result<Option<String>, ProductLayoutError> {
-        let apps_root = self.root.parent().ok_or_else(|| {
-            ProductLayoutError::InvalidProductPath(self.root.clone())
-        })?;
+        let apps_root = self
+            .root
+            .parent()
+            .ok_or_else(|| ProductLayoutError::InvalidProductPath(self.root.clone()))?;
         for directory in [apps_root, self.root.as_path()] {
             match fs::symlink_metadata(directory) {
                 Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                    return Err(ProductLayoutError::InvalidProductPath(directory.to_path_buf()));
+                    return Err(ProductLayoutError::InvalidProductPath(
+                        directory.to_path_buf(),
+                    ));
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -257,10 +258,13 @@ impl StandaloneProductLayout {
     /// The pointer is replaced only after its new contents have been flushed.
     pub fn activate_version(&self, version: &str) -> Result<(), ProductLayoutError> {
         self.validated_entrypoint_path(version)?;
-        let apps_root = self.root.parent().ok_or_else(|| ProductLayoutError::CreateDirectory {
-            path: self.root.clone(),
-            source: io::Error::new(io::ErrorKind::InvalidInput, "product root has no parent"),
-        })?;
+        let apps_root = self
+            .root
+            .parent()
+            .ok_or_else(|| ProductLayoutError::CreateDirectory {
+                path: self.root.clone(),
+                source: io::Error::new(io::ErrorKind::InvalidInput, "product root has no parent"),
+            })?;
         for directory in [apps_root, self.root.as_path()] {
             let metadata = fs::symlink_metadata(directory).map_err(|source| {
                 ProductLayoutError::CreateDirectory {
@@ -372,12 +376,15 @@ impl StandaloneProductLayout {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if !valid_version_segment(name) || !entry.file_type().map_err(|source| {
-                ProductLayoutError::ListReleases {
-                    path: entry.path(),
-                    source,
-                }
-            })?.is_dir() {
+            if !valid_version_segment(name)
+                || !entry
+                    .file_type()
+                    .map_err(|source| ProductLayoutError::ListReleases {
+                        path: entry.path(),
+                        source,
+                    })?
+                    .is_dir()
+            {
                 continue;
             }
             if self.validated_entrypoint_path(name).is_ok() {
@@ -404,9 +411,10 @@ impl StandaloneProductLayout {
 
     fn validated_entrypoint_path(&self, version: &str) -> Result<PathBuf, ProductLayoutError> {
         let path = self.entrypoint_path(version)?;
-        let apps_root = self.root.parent().ok_or_else(|| {
-            ProductLayoutError::ActiveEntrypointMissing(path.clone())
-        })?;
+        let apps_root = self
+            .root
+            .parent()
+            .ok_or_else(|| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
         let releases_root = self.releases_root();
         for directory in [apps_root, self.root.as_path(), releases_root.as_path()] {
             let metadata = fs::symlink_metadata(directory)
@@ -415,11 +423,16 @@ impl StandaloneProductLayout {
                 return Err(ProductLayoutError::ActiveEntrypointMissing(path));
             }
         }
-        let version_root = self.release_root(version)
+        let version_root = self
+            .release_root(version)
             .map_err(|_| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
         let bin_root = version_root.join("bin");
         let target_root = bin_root.join(current_target_triple().unwrap_or_default());
-        for directory in [version_root.as_path(), bin_root.as_path(), target_root.as_path()] {
+        for directory in [
+            version_root.as_path(),
+            bin_root.as_path(),
+            target_root.as_path(),
+        ] {
             let metadata = fs::symlink_metadata(directory)
                 .map_err(|_| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
             if metadata.file_type().is_symlink() || !metadata.is_dir() {
@@ -430,7 +443,8 @@ impl StandaloneProductLayout {
             .canonicalize()
             .map_err(|_| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
         let canonical_release = version_root
-            .canonicalize().ok()
+            .canonicalize()
+            .ok()
             .filter(|root| root.starts_with(&canonical_releases))
             .ok_or_else(|| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
         let metadata = fs::symlink_metadata(&path)
@@ -438,7 +452,8 @@ impl StandaloneProductLayout {
         let canonical_entrypoint = path
             .canonicalize()
             .map_err(|_| ProductLayoutError::ActiveEntrypointMissing(path.clone()))?;
-        if metadata.file_type().is_symlink() || !metadata.is_file()
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
             || !canonical_entrypoint.starts_with(&canonical_release)
         {
             return Err(ProductLayoutError::ActiveEntrypointMissing(path));
@@ -482,10 +497,18 @@ fn replace_pointer(temporary: &Path, pointer: &Path) -> io::Result<()> {
     {
         use std::os::windows::ffi::OsStrExt;
         use windows_sys::Win32::Storage::FileSystem::{
-            MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
         };
-        let temporary = temporary.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
-        let pointer = pointer.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
+        let temporary = temporary
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
+        let pointer = pointer
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>();
         let result = unsafe {
             MoveFileExW(
                 temporary.as_ptr(),
@@ -527,9 +550,7 @@ fn compare_release_versions(left: &str, right: &str) -> std::cmp::Ordering {
     }
 
     match (key(left), key(right)) {
-        (Some(left_key), Some(right_key)) => right_key
-            .cmp(&left_key)
-            .then_with(|| right.cmp(left)),
+        (Some(left_key), Some(right_key)) => right_key.cmp(&left_key).then_with(|| right.cmp(left)),
         _ => right.cmp(left),
     }
 }

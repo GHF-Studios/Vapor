@@ -18,7 +18,7 @@ pub(super) fn describe(command: &ToolchainCommand) -> CommandSpec {
             StateSurface::Toolchain,
             &[
                 "toolchain pin is known",
-                "Rustup is available from Vapor User Data/tools/rustup/bin or PATH",
+                "Vapor-managed Rustup is available from Vapor User Data/tools/rustup/bin",
             ],
             &[
                 "invoke Rustup with Vapor-owned RUSTUP_HOME and CARGO_HOME",

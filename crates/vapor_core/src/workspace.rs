@@ -97,6 +97,9 @@ pub struct VaporProject {
     pub name: String,
     pub root: PathBuf,
     pub cargo_manifest_path: PathBuf,
+    /// Stable opaque ID for this project's Cargo target root; independent of
+    /// checkout location and user-facing project name.
+    pub cargo_target_id: String,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +157,10 @@ impl VaporWorkspace {
         let mut names = BTreeSet::new();
         let mut projects = Vec::with_capacity(manifest.projects.len());
         let mut run_names = BTreeSet::new();
+        let workspace_identity = format!(
+            "{}/{}",
+            manifest.workspace.organization, manifest.workspace.name
+        );
 
         for run in &manifest.run_configurations {
             if !valid_project_name(&run.name) {
@@ -213,10 +220,26 @@ impl VaporWorkspace {
                 });
             }
 
+            let relative_manifest_path = cargo_manifest_path.strip_prefix(&root).map_err(|_| {
+                WorkspaceError::ProjectOutsideWorkspace {
+                    name: project.name.clone(),
+                    path: cargo_manifest_path.clone(),
+                }
+            })?;
+            let cargo_target_id = crate::cargo::stable_workspace_project_id(
+                &workspace_identity,
+                relative_manifest_path,
+            )
+            .map_err(|error| WorkspaceError::InvalidCargoTargetIdentity {
+                name: project.name.clone(),
+                message: error.to_string(),
+            })?;
+
             projects.push(VaporProject {
                 name: project.name.clone(),
                 root: project_root,
                 cargo_manifest_path,
+                cargo_target_id,
             });
         }
 
@@ -337,6 +360,8 @@ pub enum WorkspaceError {
     ProjectOutsideWorkspace { name: String, path: PathBuf },
 
     CargoManifestMissing { name: String, path: PathBuf },
+
+    InvalidCargoTargetIdentity { name: String, message: String },
 }
 
 impl fmt::Display for WorkspaceError {
@@ -428,6 +453,11 @@ impl fmt::Display for WorkspaceError {
                     path.display()
                 )
             }
+
+            Self::InvalidCargoTargetIdentity { name, message } => write!(
+                formatter,
+                "cannot assign a safe Cargo build-cache identity to Vapor Project `{name}`: {message}"
+            ),
         }
     }
 }

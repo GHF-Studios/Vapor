@@ -761,6 +761,10 @@ mod depot_tests {
         let command = root.join("bin").join(target).join("vapor");
         write(&command, "runtime");
         write(
+            &root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        );
+        write(
             &root.join("App.vapor.toml"),
             "schema = 1\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"1.0.0\"\n[[root.content]]\nid = \"ghf-studios/loo-cast/pack\"\nkind = \"packagepack\"\napp-id = 1\nworkshop-id = \"1\"\ndefault-launch = \"default\"\n",
         );

@@ -161,9 +161,7 @@ fn install_managed_tracy_csvexport(
 
     if environment.target.operating_system == HostOperatingSystem::Windows {
         let asset_target = tracy_release_target(environment)?;
-        let asset = format!(
-            "tracy-csvexport-{TRACY_PROFILER_VERSION}-{asset_target}.exe"
-        );
+        let asset = format!("tracy-csvexport-{TRACY_PROFILER_VERSION}-{asset_target}.exe");
         let client = github_release_client().map_err(TracyError::managed)?;
         return match download_verified_github_release_asset(
             &client,
@@ -346,15 +344,12 @@ fn profiler_executable_name(environment: &HostEnvironment) -> &'static str {
 /// host toolchain ABI rather than Vapor's application ABI. Windows gnullvm and
 /// MSVC Vapor installations both run the published native MSVC Tracy tools.
 fn tracy_release_target(environment: &HostEnvironment) -> Result<&'static str, TracyError> {
-    environment
-        .target
-        .rustup_host_triple()
-        .ok_or_else(|| {
-            TracyError::message(format!(
-                "no native Tracy release target is defined for {}",
-                environment.target.triple(),
-            ))
-        })
+    environment.target.rustup_host_triple().ok_or_else(|| {
+        TracyError::message(format!(
+            "no native Tracy release target is defined for {}",
+            environment.target.triple(),
+        ))
+    })
 }
 
 fn resolved(executable: PathBuf) -> ResolvedTracyProfiler {

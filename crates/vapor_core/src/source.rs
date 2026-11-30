@@ -1,8 +1,8 @@
-//! App-local registration and resolution of Vapor source roots.
+//! Vapor User Data registration and resolution of source roots.
 //!
-//! Authored source may live in the managed `VAPOR_HOME/sources` area or at an
-//! external path. The Installation remembers known source roots and one active
-//! source context.
+//! Authored source lives in the canonical Superworkspace, outside the active
+//! App Instance and Vapor User Data. User Data remembers the selected
+//! Superworkspace, known source roots, and one active source context.
 //!
 //! One-shot CLI context resolution follows:
 //!
@@ -95,12 +95,7 @@ pub(crate) fn merge_legacy_source_state_files(
         .active
         .clone()
         .filter(|path| known.contains(path))
-        .or_else(|| {
-            legacy
-                .active
-                .clone()
-                .filter(|path| known.contains(path))
-        });
+        .or_else(|| legacy.active.clone().filter(|path| known.contains(path)));
     let merged = PersistedSourceState {
         superworkspace: canonical
             .superworkspace
@@ -114,9 +109,8 @@ pub(crate) fn merge_legacy_source_state_files(
         return Ok(true);
     }
 
-    let encoded = toml::to_string_pretty(&merged).map_err(|error| {
-        io::Error::new(io::ErrorKind::InvalidData, error.to_string())
-    })?;
+    let encoded = toml::to_string_pretty(&merged)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))?;
     let temporary_path = canonical_path.with_file_name(format!(
         ".{SOURCE_STATE_FILE_NAME}.migration-{}.tmp",
         std::process::id()
@@ -144,7 +138,9 @@ pub(crate) fn merge_legacy_source_state_files(
                 Ok(()) => error,
                 Err(restore_error) => io::Error::new(
                     restore_error.kind(),
-                    format!("{error}; failed to restore the previous source index: {restore_error}"),
+                    format!(
+                        "{error}; failed to restore the previous source index: {restore_error}"
+                    ),
                 ),
             });
         }
@@ -193,28 +189,13 @@ fn source_state_from_persisted(
 
 /// Configure the one canonical Superworkspace without changing the active
 /// authoring source. The supplied directory is initialized or adopted using
-/// Vapor's Superworkspace rules, then persisted in installation source state.
+/// Vapor's Superworkspace rules, then persisted in shared User Data state.
 pub fn configure_superworkspace(
     installation: &VaporInstallation,
     root: &Path,
 ) -> Result<VaporSuperworkspace, SourceError> {
-    let installation_root =
-        fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-    let data = installation.user_data_root();
-    let data_root = fs::canonicalize(&data).unwrap_or(data);
-    let user_data_root = data_root.clone();
     let candidate = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let managed_sources_root = installation.sources_root();
-    let is_managed_sources_root = candidate == managed_sources_root;
-    if (roots_overlap(&candidate, &installation_root) || roots_overlap(&candidate, &user_data_root))
-        && !is_managed_sources_root
-    {
-        return Err(SourceError::UnsafeSuperworkspace {
-            path: candidate,
-            installation: installation_root,
-            user_data: data_root,
-        });
-    }
+    validate_superworkspace_location(installation, &candidate)?;
 
     let superworkspace = VaporSuperworkspace::setup(root)
         .map_err(|error| SourceError::Superworkspace(error.to_string()))?;
@@ -272,16 +253,7 @@ pub fn remember_source(
         return Err(SourceError::NotDirectory { path: source });
     }
 
-    let installation_root =
-        fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-    if roots_overlap(&source, &installation_root)
-        && !source.starts_with(installation_root.join("sources"))
-    {
-        return Err(SourceError::OverlapsInstallation {
-            source,
-            installation: installation_root,
-        });
-    }
+    validate_source_location(installation, &source)?;
 
     crate::VaporWorkspace::load(&source).map_err(|error| SourceError::InvalidWorkspace {
         path: source.clone(),
@@ -312,17 +284,7 @@ pub fn open_source(
         return Err(SourceError::NotDirectory { path: source });
     }
 
-    let installation_root =
-        fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-
-    if roots_overlap(&source, &installation_root)
-        && !source.starts_with(installation_root.join("sources"))
-    {
-        return Err(SourceError::OverlapsInstallation {
-            source,
-            installation: installation_root,
-        });
-    }
+    validate_source_location(installation, &source)?;
 
     let state_root = installation
         .ensure_state_root()
@@ -342,27 +304,18 @@ pub fn open_source(
     source_state(installation)
 }
 
-/// Validate that an authored source root does not overlap Vapor Home, except
-/// when the source is a proper descendant of Vapor Home's managed `sources/`
-/// directory. This keeps the app/runtime directories out of the source graph
-/// while allowing the canonical Vapor-owned superworkspace layout.
+/// Validate that an authored source root is outside the installed App Instance
+/// and Vapor User Data. Sources under the canonical Superworkspace are already
+/// separate from both roots and remain available across app version changes.
 pub fn validate_source_location(
     installation: &VaporInstallation,
     source: &Path,
 ) -> Result<(), SourceError> {
     let installation_root =
         fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-    if !roots_overlap(source, &installation_root) {
-        return Ok(());
-    }
-
-    let sources_root = installation.sources_root();
-    let sources_root = fs::canonicalize(&sources_root).unwrap_or(sources_root);
-    if sources_root.starts_with(&installation_root)
-        && sources_root != installation_root
-        && source != sources_root
-        && source.starts_with(&sources_root)
-    {
+    let data_root = installation.user_data_root();
+    let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
+    if source_location_is_allowed(source, &installation_root, &user_data_root) {
         return Ok(());
     }
 
@@ -370,6 +323,35 @@ pub fn validate_source_location(
         source: source.to_path_buf(),
         installation: installation_root,
     })
+}
+
+fn source_location_is_allowed(
+    source: &Path,
+    installation_root: &Path,
+    user_data_root: &Path,
+) -> bool {
+    !roots_overlap(source, installation_root) && !roots_overlap(source, user_data_root)
+}
+
+/// Ensure a registered or requested Superworkspace cannot be erased as part
+/// of the replaceable App Instance or Vapor User Data.
+pub fn validate_superworkspace_location(
+    installation: &VaporInstallation,
+    root: &Path,
+) -> Result<(), SourceError> {
+    let installation_root =
+        fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
+    let data_root = installation.user_data_root();
+    let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
+    let candidate = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if roots_overlap(&candidate, &installation_root) || roots_overlap(&candidate, &user_data_root) {
+        return Err(SourceError::UnsafeSuperworkspace {
+            path: candidate,
+            installation: installation_root,
+            user_data: user_data_root,
+        });
+    }
+    Ok(())
 }
 
 /// Clear the active authoring source without unregistering it.
@@ -563,8 +545,7 @@ impl fmt::Display for SourceError {
             } => {
                 write!(
                     formatter,
-                    "Vapor source must be outside runtime-owned paths or inside \
-                     the managed sources directory; source `{}` overlaps installation `{}`",
+                    "Vapor source must be outside the active App Instance and User Data; source `{}` overlaps installation `{}`",
                     source.display(),
                     installation.display()
                 )
@@ -576,7 +557,7 @@ impl fmt::Display for SourceError {
                 user_data,
             } => write!(
                 formatter,
-                "Superworkspace `{}` must not overlap the Vapor Installation `{}` or user data `{}`; only the managed `sources` directory may live inside Vapor home",
+                "Superworkspace `{}` must be separate from the active App Instance `{}` and User Data `{}`",
                 path.display(),
                 installation.display(),
                 user_data.display()
@@ -666,5 +647,46 @@ mod tests {
         let state = state(None, &[]);
 
         assert!(select_source_context(&state, Path::new("somewhere"),).is_none());
+    }
+
+    #[test]
+    fn source_under_canonical_superworkspace_is_allowed_outside_release_instance() {
+        let home = Path::new("/users/tester");
+        let installation = home.join(".local/share/vapor/apps/vapor/releases/current");
+        let user_data = home.join(".local/share/vapor");
+        let sources = home.join("Vapor/sources");
+        let checkout = sources.join("Vapor-Client");
+
+        assert!(source_location_is_allowed(
+            &checkout,
+            &installation,
+            &user_data,
+        ));
+        assert!(!source_location_is_allowed(
+            &installation.join("sources/embedded-checkout"),
+            &installation,
+            &user_data,
+        ));
+        assert!(!source_location_is_allowed(
+            &user_data.join("apps/vapor/releases/old/sources/Vapor-Client"),
+            &installation,
+            &user_data,
+        ));
+    }
+
+    #[test]
+    fn registered_superworkspace_inside_a_versioned_app_is_rejected() {
+        let installation_root =
+            Path::new("/simulated-user/.local/share/vapor/apps/vapor/releases/old");
+        let installation = VaporInstallation {
+            root: installation_root.to_path_buf(),
+            root_source: crate::InstallationRootSource::Explicit,
+        };
+        let old_registered_root = installation_root.join("sources");
+
+        assert!(matches!(
+            validate_superworkspace_location(&installation, &old_registered_root),
+            Err(SourceError::UnsafeSuperworkspace { .. })
+        ));
     }
 }

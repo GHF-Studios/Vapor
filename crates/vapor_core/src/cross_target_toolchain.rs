@@ -3,7 +3,9 @@
 use crate::{ManagedToolError, VaporInstallation, managed_tool::verify_sha256_file};
 use reqwest::blocking::Client;
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     process::Command,
@@ -11,11 +13,21 @@ use std::{
 
 pub const WINDOWS_GNU_LINKER_VERSION: &str = "20260616";
 pub const LINUX_GNU_LINKER_VERSION: &str = "0.16.0";
+pub const LINUX_GNU_LINKER_SHA256: &str =
+    "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00";
+const LINUX_WRAPPER_CONTRACT: &str = "x86_64-linux-gnu-v1";
+pub const LINUX_SNAPSHOT_PROVIDER_IDENTITY: &str = concat!(
+    "zig-",
+    "0.16.0",
+    "-linux-x86_64-sha256-",
+    "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+    "-wrapper-",
+    "x86_64-linux-gnu-v1"
+);
 
 const ZIG_LINUX_ARCHIVE_URL: &str =
     "https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz";
-const ZIG_LINUX_ARCHIVE_SHA256: &str =
-    "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00";
+const ZIG_LINUX_ARCHIVE_SHA256: &str = LINUX_GNU_LINKER_SHA256;
 const ZIG_WINDOWS_ARCHIVE_URL: &str =
     "https://ziglang.org/download/0.16.0/zig-x86_64-windows-0.16.0.zip";
 const ZIG_WINDOWS_ARCHIVE_SHA256: &str =
@@ -29,17 +41,35 @@ const WINDOWS_ARCHIVE_SHA256: &str =
     "b9b68a4d276e16fa25802aaba458e4638f64b3884c290aaccdc2d87083b6ca35";
 const MAX_TOOLCHAIN_ARCHIVE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const TOOLCHAIN_MARKER: &str = "vapor-toolchain.toml";
+const LINUX_ZIG_AR_WRAPPER: &str = "#!/usr/bin/env sh\nscript_dir=\"$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" ar \"$@\"\n";
 
-/// Configure only Vapor-managed native tools for runtime targets whose host
-/// ABI differs from the current host defaults. Native Linux builds keep Cargo's
-/// standard linker selection; Windows GNU and Windows-hosted Linux builds use
-/// the pinned tools stored in Vapor User Data.
+/// Configure the pinned Vapor-managed native compiler, archiver, and linker
+/// for runtime targets supported by the managed providers. Linux GNU uses Zig
+/// on both Linux and Windows hosts so native builds and Linux snapshot builds
+/// share the same Cargo provider contract.
 pub fn configure_runtime_target_linker_env(
     command: &mut Command,
     user_data_root: &Path,
     target: &str,
 ) -> Result<(), CrossTargetToolchainError> {
     let tools = user_data_root.join("tools");
+    if target == "x86_64-unknown-linux-gnu" && cfg!(target_os = "linux") {
+        if !cfg!(target_arch = "x86_64") || !linux_gnu_linker_installed_in(user_data_root) {
+            return Err(CrossTargetToolchainError::IncompleteArchive {
+                tool: "Vapor-managed Zig Linux compiler",
+                path: tools.join("zig"),
+            });
+        }
+        let bin = tools.join("cross/bin");
+        let linker = "x86_64-unknown-linux-gnu-zig-cc";
+        let archiver = "zig-ar";
+        prepend_managed_path(command, &bin)?;
+        command
+            .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER", linker)
+            .env("CC_x86_64_unknown_linux_gnu", linker)
+            .env("AR_x86_64_unknown_linux_gnu", archiver);
+        return Ok(());
+    }
     let (linker, cc, ar) = match target {
         "x86_64-pc-windows-gnullvm" => {
             let bin = tools.join("llvm-mingw/bin");
@@ -55,13 +85,25 @@ pub fn configure_runtime_target_linker_env(
                 executable_path(&bin, "x86_64-w64-mingw32-ar"),
             )
         }
-        "x86_64-unknown-linux-gnu" if cfg!(target_os = "windows") => {
+        "x86_64-unknown-linux-gnu"
+            if cfg!(target_arch = "x86_64")
+                && cfg!(any(target_os = "linux", target_os = "windows")) =>
+        {
+            if !linux_gnu_linker_installed_in(user_data_root) {
+                return Err(CrossTargetToolchainError::IncompleteArchive {
+                    tool: "Vapor-managed Zig Linux compiler",
+                    path: tools.join("zig"),
+                });
+            }
             let bin = tools.join("cross/bin");
             (
-                bin.join("x86_64-unknown-linux-gnu-zig-cc.cmd"),
-                bin.join("x86_64-unknown-linux-gnu-zig-cc.cmd"),
-                bin.join("zig-ar.cmd"),
+                executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
+                executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
+                executable_path(&bin, "zig-ar"),
             )
+        }
+        "x86_64-unknown-linux-gnu" => {
+            return Err(CrossTargetToolchainError::UnsupportedHost);
         }
         _ => return Ok(()),
     };
@@ -84,6 +126,31 @@ pub fn configure_runtime_target_linker_env(
     Ok(())
 }
 
+fn prepend_managed_path(
+    command: &mut Command,
+    managed_bin: &Path,
+) -> Result<(), CrossTargetToolchainError> {
+    let mut entries = vec![managed_bin.to_path_buf()];
+    let inherited = command
+        .get_envs()
+        .find_map(|(name, value)| {
+            (name == OsStr::new("PATH"))
+                .then_some(value)
+                .flatten()
+                .map(OsStr::to_os_string)
+        })
+        .or_else(|| env::var_os("PATH"));
+    if let Some(inherited) = inherited {
+        entries.extend(env::split_paths(&inherited).filter(|entry| entry.as_path() != managed_bin));
+    }
+    let path = env::join_paths(entries).map_err(|error| CrossTargetToolchainError::Io {
+        path: managed_bin.to_path_buf(),
+        message: format!("failed to prepare Vapor-managed tool PATH: {error}"),
+    })?;
+    command.env("PATH", path);
+    Ok(())
+}
+
 fn executable_path(directory: &Path, stem: &str) -> PathBuf {
     directory.join(format!("{stem}{}", env::consts::EXE_SUFFIX))
 }
@@ -91,16 +158,53 @@ fn executable_path(directory: &Path, stem: &str) -> PathBuf {
 /// Whether the selected installation has the pinned Zig compiler and Linux
 /// cross-target wrapper required for `x86_64-unknown-linux-gnu` builds.
 pub fn linux_gnu_linker_installed(installation: &VaporInstallation) -> bool {
-    let root = installation.user_data_root().join("tools/zig");
-    let marker = fs::read_to_string(root.join(TOOLCHAIN_MARKER));
-    marker.is_ok_and(|marker| {
-        marker.lines().any(|line| line.trim() == "schema = 1")
-            && marker
-                .lines()
-                .any(|line| line.trim() == format!("version = \"{LINUX_GNU_LINKER_VERSION}\""))
-            && zig_executable(&root).is_file()
-            && linux_wrapper_installed(installation)
-    })
+    linux_gnu_linker_installed_in(&installation.user_data_root())
+}
+
+/// Check the pinned Linux Zig provider and its wrappers under Vapor User Data.
+pub fn linux_gnu_linker_installed_in(user_data_root: &Path) -> bool {
+    let expected_checksum = if cfg!(target_os = "linux") {
+        ZIG_LINUX_ARCHIVE_SHA256
+    } else if cfg!(target_os = "windows") {
+        ZIG_WINDOWS_ARCHIVE_SHA256
+    } else {
+        return false;
+    };
+    let root = user_data_root.join("tools/zig");
+    let marker = match fs::read_to_string(root.join(TOOLCHAIN_MARKER)) {
+        Ok(marker) => marker,
+        Err(_) => return false,
+    };
+    marker.lines().any(|line| line.trim() == "schema = 1")
+        && marker
+            .lines()
+            .any(|line| line.trim() == format!("version = \"{LINUX_GNU_LINKER_VERSION}\""))
+        && marker
+            .lines()
+            .any(|line| line.trim() == "target = \"x86_64-unknown-linux-gnu\"")
+        && marker
+            .lines()
+            .any(|line| line.trim() == format!("sha256 = \"{expected_checksum}\""))
+        && marker
+            .lines()
+            .any(|line| line.trim() == format!("wrapper_contract = \"{LINUX_WRAPPER_CONTRACT}\""))
+        && is_executable_tool(&zig_executable(&root))
+        && linux_wrapper_installed_at(user_data_root)
+}
+
+fn is_executable_tool(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
 }
 
 /// Install pinned Zig plus a wrapper that normalizes rustc/cc-rs target flags
@@ -216,15 +320,37 @@ fn zig_executable(root: &Path) -> PathBuf {
     root.join(format!("zig{}", env::consts::EXE_SUFFIX))
 }
 
-fn linux_wrapper_installed(installation: &VaporInstallation) -> bool {
-    let bin = installation.user_data_root().join("tools/cross/bin");
-    if cfg!(windows) {
-        bin.join("x86_64-unknown-linux-gnu-zig-cc.cmd").is_file()
-            && bin.join("zig-cc.ps1").is_file()
-            && bin.join("zig-ar.cmd").is_file()
-    } else {
-        bin.join("x86_64-unknown-linux-gnu-zig-cc").is_file() && bin.join("zig-ar").is_file()
+fn linux_wrapper_installed_at(user_data_root: &Path) -> bool {
+    let bin = user_data_root.join("tools/cross/bin");
+    #[cfg(windows)]
+    {
+        return wrapper_matches(
+            &bin.join("x86_64-unknown-linux-gnu-zig-cc.cmd"),
+            "@echo off\r\npowershell.exe -NoProfile -ExecutionPolicy Bypass -File \"%~dp0zig-cc.ps1\" %*\r\nexit /b %ERRORLEVEL%\r\n",
+        ) && wrapper_matches(&bin.join("zig-cc.ps1"), WINDOWS_ZIG_CC_WRAPPER)
+            && wrapper_matches(
+                &bin.join("zig-ar.cmd"),
+                "@echo off\r\n\"%~dp0\\..\\..\\zig\\zig.exe\" ar %*\r\nexit /b %ERRORLEVEL%\r\n",
+            );
     }
+    #[cfg(target_os = "linux")]
+    {
+        wrapper_matches(
+            &bin.join("x86_64-unknown-linux-gnu-zig-cc"),
+            LINUX_ZIG_CC_WRAPPER,
+        ) && wrapper_matches(&bin.join("zig-ar"), LINUX_ZIG_AR_WRAPPER)
+            && is_executable_tool(&bin.join("x86_64-unknown-linux-gnu-zig-cc"))
+            && is_executable_tool(&bin.join("zig-ar"))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        let _ = bin;
+        false
+    }
+}
+
+fn wrapper_matches(path: &Path, expected: &str) -> bool {
+    fs::read_to_string(path).is_ok_and(|actual| actual == expected)
 }
 
 fn write_linux_wrapper(installation: &VaporInstallation) -> Result<(), CrossTargetToolchainError> {
@@ -285,13 +411,11 @@ fn write_linux_wrapper(installation: &VaporInstallation) -> Result<(), CrossTarg
             }
         })?;
         let archiver = bin.join("zig-ar");
-        fs::write(
-            &archiver,
-            "#!/usr/bin/env sh\nscript_dir=\"$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\"\nexec \"$script_dir/../../zig/zig\" ar \"$@\"\n",
-        )
-        .map_err(|error| CrossTargetToolchainError::Io {
-            path: archiver.clone(),
-            message: error.to_string(),
+        fs::write(&archiver, LINUX_ZIG_AR_WRAPPER).map_err(|error| {
+            CrossTargetToolchainError::Io {
+                path: archiver.clone(),
+                message: error.to_string(),
+            }
         })?;
         let mut permissions = fs::metadata(&archiver)
             .map_err(|error| CrossTargetToolchainError::Io {
@@ -373,7 +497,7 @@ fn write_zig_toolchain_marker(
 ) -> Result<(), CrossTargetToolchainError> {
     let marker = root.join(TOOLCHAIN_MARKER);
     let source = format!(
-        "schema = 1\nversion = \"{LINUX_GNU_LINKER_VERSION}\"\ntarget = \"x86_64-unknown-linux-gnu\"\nsha256 = \"{checksum}\"\n"
+        "schema = 1\nversion = \"{LINUX_GNU_LINKER_VERSION}\"\ntarget = \"x86_64-unknown-linux-gnu\"\nsha256 = \"{checksum}\"\nwrapper_contract = \"{LINUX_WRAPPER_CONTRACT}\"\n"
     );
     fs::write(&marker, source).map_err(|error| CrossTargetToolchainError::Io {
         path: marker,
@@ -742,8 +866,146 @@ impl std::error::Error for CrossTargetToolchainError {}
 
 #[cfg(test)]
 mod tests {
-    use super::{is_supported_ucrt_bundle, promote_staged_bundle};
-    use std::{env, fs};
+    use super::{
+        LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
+        LINUX_ZIG_CC_WRAPPER, configure_runtime_target_linker_env, is_supported_ucrt_bundle,
+        linux_gnu_linker_installed_in, promote_staged_bundle,
+    };
+    use std::{env, ffi::OsStr, fs, process::Command};
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    fn install_fake_linux_gnu_toolchain(user_data: &std::path::Path, checksum: &str) {
+        let zig = user_data.join("tools/zig");
+        let cross = user_data.join("tools/cross/bin");
+        fs::create_dir_all(&zig).expect("create managed Zig root");
+        fs::create_dir_all(&cross).expect("create managed wrapper root");
+        let zig_executable = zig.join("zig");
+        fs::write(&zig_executable, "managed zig").expect("write managed Zig executable");
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(&zig_executable)
+            .expect("read fake Zig permissions")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(&zig_executable, permissions).expect("mark fake Zig executable");
+        fs::write(
+            zig.join("vapor-toolchain.toml"),
+            format!(
+                "schema = 1\nversion = \"{LINUX_GNU_LINKER_VERSION}\"\ntarget = \"x86_64-unknown-linux-gnu\"\nsha256 = \"{checksum}\"\nwrapper_contract = \"{LINUX_WRAPPER_CONTRACT}\"\n"
+            ),
+        )
+        .expect("write managed Zig identity");
+        for (wrapper, content) in [
+            (
+                cross.join("x86_64-unknown-linux-gnu-zig-cc"),
+                LINUX_ZIG_CC_WRAPPER,
+            ),
+            (cross.join("zig-ar"), LINUX_ZIG_AR_WRAPPER),
+        ] {
+            fs::write(&wrapper, content).expect("write managed wrapper");
+            let mut permissions = fs::metadata(&wrapper)
+                .expect("read fake wrapper permissions")
+                .permissions();
+            permissions.set_mode(0o755);
+            fs::set_permissions(&wrapper, permissions).expect("mark fake wrapper executable");
+        }
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn native_linux_build_uses_the_pinned_vapor_managed_compiler_linker_and_archiver() {
+        let user_data = tempfile::tempdir().expect("Vapor User Data root");
+        install_fake_linux_gnu_toolchain(
+            user_data.path(),
+            "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+        );
+        let mut command = Command::new("true");
+        command.env(
+            "PATH",
+            env::join_paths(["/managed/rust/bin", "/usr/bin"]).unwrap(),
+        );
+
+        configure_runtime_target_linker_env(
+            &mut command,
+            user_data.path(),
+            "x86_64-unknown-linux-gnu",
+        )
+        .expect("managed native Linux toolchain is configured");
+
+        let expected = [
+            (
+                "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
+                "x86_64-unknown-linux-gnu-zig-cc",
+            ),
+            (
+                "CC_x86_64_unknown_linux_gnu",
+                "x86_64-unknown-linux-gnu-zig-cc",
+            ),
+            ("AR_x86_64_unknown_linux_gnu", "zig-ar"),
+        ];
+        for (name, expected) in expected {
+            let value = command
+                .get_envs()
+                .find_map(|(key, value)| (key == OsStr::new(name)).then_some(value).flatten());
+            assert_eq!(value, Some(OsStr::new(expected)), "{name} is path-stable");
+        }
+        let managed_bin = user_data.path().join("tools/cross/bin");
+        let path = command
+            .get_envs()
+            .find_map(|(key, value)| (key == OsStr::new("PATH")).then_some(value).flatten())
+            .expect("Cargo PATH includes Vapor's managed wrappers");
+        let path_entries = env::split_paths(path).collect::<Vec<_>>();
+        assert_eq!(
+            path_entries,
+            vec![managed_bin, "/managed/rust/bin".into(), "/usr/bin".into()]
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn native_linux_build_rejects_a_zig_bundle_with_a_different_archive_identity() {
+        let user_data = tempfile::tempdir().expect("Vapor User Data root");
+        install_fake_linux_gnu_toolchain(user_data.path(), &"0".repeat(64));
+        let mut command = Command::new("true");
+
+        assert!(
+            configure_runtime_target_linker_env(
+                &mut command,
+                user_data.path(),
+                "x86_64-unknown-linux-gnu",
+            )
+            .is_err()
+        );
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn linux_provider_readiness_requires_the_declared_wrapper_contract() {
+        let user_data = tempfile::tempdir().expect("Vapor User Data root");
+        install_fake_linux_gnu_toolchain(
+            user_data.path(),
+            "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
+        );
+        assert!(linux_gnu_linker_installed_in(user_data.path()));
+
+        let marker = user_data.path().join("tools/zig/vapor-toolchain.toml");
+        let marker_text = fs::read_to_string(&marker).expect("read toolchain marker");
+        fs::write(
+            &marker,
+            marker_text.replace(LINUX_WRAPPER_CONTRACT, "obsolete-wrapper-v0"),
+        )
+        .expect("write stale wrapper contract");
+        assert!(!linux_gnu_linker_installed_in(user_data.path()));
+
+        fs::write(&marker, marker_text).expect("restore toolchain marker");
+        fs::write(
+            user_data
+                .path()
+                .join("tools/cross/bin/x86_64-unknown-linux-gnu-zig-cc"),
+            "modified wrapper",
+        )
+        .expect("modify installed wrapper");
+        assert!(!linux_gnu_linker_installed_in(user_data.path()));
+    }
 
     #[test]
     fn windows_gnu_linker_readiness_requires_all_link_tools_runtime_and_ucrt_marker() {

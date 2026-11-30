@@ -9,7 +9,7 @@ use crate::toolchain::ToolchainStatusError;
 pub enum SteamCommandError {
     ToolchainStatus(ToolchainStatusError),
     SteamCmdIo(std::io::Error),
-    SteamCmdUnavailable(PathBuf),
+    SteamCmdUnavailable(Option<PathBuf>),
     DistributionJobRequired(String),
     MissingAccount,
 }
@@ -25,13 +25,15 @@ impl fmt::Display for SteamCommandError {
         match self {
             Self::ToolchainStatus(error) => write!(formatter, "{error}"),
             Self::SteamCmdIo(error) => write!(formatter, "failed to run SteamCMD: {error}"),
-            Self::SteamCmdUnavailable(path) => {
-                write!(
-                    formatter,
-                    "SteamCMD is not available at `{}`",
-                    path.display()
-                )
-            }
+            Self::SteamCmdUnavailable(Some(path)) => write!(
+                formatter,
+                "SteamCMD is not available at the explicit path `{}`",
+                path.display()
+            ),
+            Self::SteamCmdUnavailable(None) => write!(
+                formatter,
+                "Vapor-managed SteamCMD is not installed in Vapor User Data"
+            ),
             Self::DistributionJobRequired(operation) => write!(formatter, "{operation}"),
             Self::MissingAccount => write!(formatter, "Steam account must not be empty"),
         }

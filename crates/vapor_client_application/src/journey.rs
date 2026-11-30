@@ -163,6 +163,9 @@ pub fn wheel_salvage_workspace() -> Result<Option<PathBuf>, String> {
         .map_err(|error| format!("could not locate Vapor Home for the demo: {error}"))?;
     let workspace = installation
         .sources_root()
+        .map_err(|error| {
+            format!("could not locate the canonical Vapor sources directory: {error}")
+        })?
         .join("Vapor-Client")
         .join("Vapor-Examples");
     if workspace.join("Workspace.vapor.toml").is_file() {
@@ -355,9 +358,9 @@ fn snapshot(document: ProgressDocument) -> JourneyProgressSnapshot {
 fn progress_path() -> Result<PathBuf, String> {
     let installation = vapor_core::VaporInstallation::discover()
         .map_err(|error| format!("could not locate Vapor Home for journey progress: {error}"))?;
-    let state_root = installation
-        .ensure_state_root()
-        .map_err(|error| format!("could not resolve Vapor User Data for journey progress: {error}"))?;
+    let state_root = installation.ensure_state_root().map_err(|error| {
+        format!("could not resolve Vapor User Data for journey progress: {error}")
+    })?;
     Ok(state_root.join("journeys").join("progress.json"))
 }
 

@@ -1,7 +1,7 @@
 //! SDK workspace command specifications.
 
 use super::{CommandSpec, StateSurface, spec};
-use crate::workspace::WorkspaceCommand;
+use crate::workspace::{LockfileRefreshMode, WorkspaceCommand};
 
 pub(super) fn describe(command: &WorkspaceCommand) -> CommandSpec {
     match command {
@@ -19,13 +19,28 @@ pub(super) fn describe(command: &WorkspaceCommand) -> CommandSpec {
             &["Workspace.vapor.toml declares [[workspace.projects]]"],
             &["create missing managed workspace files and directories"],
         ),
-        WorkspaceCommand::ResolveLockfile => spec(
-            "sdk workspace resolve-lockfile",
-            "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo using the local cache only, preserving already locked registry versions.",
-            StateSurface::AuthoredSource,
-            &["Vapor-managed Cargo and rustc are present", "Workspace.vapor.toml exists at or above the invocation directory"],
-            &["run cargo update --workspace --offline in the selected workspace"],
-        ),
+        WorkspaceCommand::ResolveLockfile { mode } => match mode {
+            LockfileRefreshMode::Offline => spec(
+                "sdk workspace resolve-lockfile",
+                "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo using the local cache only.",
+                StateSurface::AuthoredSource,
+                &[
+                    "Vapor-managed Cargo and rustc are present",
+                    "Workspace.vapor.toml exists at or above the invocation directory",
+                ],
+                &["run cargo update --workspace --offline in the selected workspace"],
+            ),
+            LockfileRefreshMode::Online => spec(
+                "sdk workspace resolve-lockfile --online",
+                "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo with registry network access enabled.",
+                StateSurface::AuthoredSource,
+                &[
+                    "Vapor-managed Cargo and rustc are present",
+                    "Workspace.vapor.toml exists at or above the invocation directory",
+                ],
+                &["run cargo update --workspace in the selected workspace"],
+            ),
+        },
         WorkspaceCommand::Check => spec(
             "sdk check",
             "Check the current workspace through Vapor-managed Cargo without changing Cargo.lock.",

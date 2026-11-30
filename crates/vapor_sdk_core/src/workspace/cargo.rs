@@ -2,8 +2,11 @@ use crate::GlobalOptions;
 use crate::toolchain::{ToolchainStatus, toolchain_status};
 use std::env;
 use std::ffi::OsString;
-use std::path::PathBuf;
-use vapor_core::RustToolchainCommandEnvironment;
+use std::path::{Path, PathBuf};
+use vapor_core::{
+    RustToolchainCommandEnvironment,
+    cargo::{lock_cargo_workspace, stable_workspace_project_id, workspace_cargo_target_dir},
+};
 
 use super::error::WorkspaceCommandError;
 use super::identity::{WorkspaceIdentity, discover_workspace_identity};
@@ -14,6 +17,8 @@ pub(super) struct VaporCargo {
     pub(super) toolchain: ToolchainStatus,
     pub(super) target_dir: PathBuf,
     pub(super) identity: WorkspaceIdentity,
+    runtime_target: &'static str,
+    project_id: String,
     cargo_home: PathBuf,
 }
 
@@ -25,17 +30,32 @@ impl VaporCargo {
         let target = vapor_core::HostTarget::current()
             .map_err(|error| WorkspaceCommandError::UnsupportedHost(error.to_string()))?
             .triple();
-        let target_dir = toolchain.data_root.join("cache/build").join(target);
+        let project_id = stable_workspace_project_id(&identity.id, Path::new("Cargo.toml"))
+            .map_err(|error| WorkspaceCommandError::InvalidWorkspaceManifest(error.to_string()))?;
+        let target_dir = workspace_cargo_target_dir(
+            &toolchain.data_root,
+            toolchain.host_triple,
+            target,
+            &project_id,
+        )
+        .map_err(|error| WorkspaceCommandError::InvalidWorkspaceManifest(error.to_string()))?;
 
         Ok(Self {
             toolchain,
             identity,
+            runtime_target: target,
+            project_id,
             cargo_home,
             target_dir,
         })
     }
 
     pub(super) fn run(&self, args: &[&str]) -> Result<WorkspaceCargoReport, WorkspaceCommandError> {
+        let _cache_lock = lock_cargo_workspace(
+            &self.toolchain.data_root,
+            self.toolchain.host_triple,
+            &self.project_id,
+        )?;
         let mut command =
             vapor_core::managed_process::background_command(&self.toolchain.cargo_path);
         RustToolchainCommandEnvironment::new(
@@ -51,7 +71,7 @@ impl VaporCargo {
         )
         .apply_to(&mut command);
         command
-            .args(args)
+            .args(targeted_cargo_args(args, self.runtime_target))
             .current_dir(&self.identity.workspace_root)
             .env("CARGO_TARGET_DIR", &self.target_dir)
             .env("PATH", vapor_path_prefix(&self.toolchain)?);
@@ -72,6 +92,25 @@ impl VaporCargo {
             status,
         })
     }
+}
+
+fn targeted_cargo_args(args: &[&str], runtime_target: &str) -> Vec<String> {
+    let Some((subcommand, remaining)) = args.split_first() else {
+        return Vec::new();
+    };
+    let has_target = args
+        .iter()
+        .any(|argument| *argument == "--target" || argument.starts_with("--target="));
+    let needs_target = !matches!(*subcommand, "fmt" | "update") && !has_target;
+
+    let mut targeted_args = Vec::with_capacity(args.len() + if needs_target { 2 } else { 0 });
+    targeted_args.push((*subcommand).to_owned());
+    if needs_target {
+        targeted_args.push("--target".to_owned());
+        targeted_args.push(runtime_target.to_owned());
+    }
+    targeted_args.extend(remaining.iter().map(|argument| (*argument).to_owned()));
+    targeted_args
 }
 
 fn checked_toolchain_status() -> Result<ToolchainStatus, WorkspaceCommandError> {
@@ -145,8 +184,33 @@ fn host_tool_paths() -> Vec<PathBuf> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use super::host_tool_paths;
+    use super::{host_tool_paths, targeted_cargo_args};
     use std::path::Path;
+
+    #[test]
+    fn target_option_follows_the_cargo_subcommand() {
+        assert_eq!(
+            targeted_cargo_args(&["test", "--workspace", "--locked"], "host-triple"),
+            ["test", "--target", "host-triple", "--workspace", "--locked"]
+        );
+    }
+
+    #[test]
+    fn existing_target_option_is_preserved_without_a_duplicate() {
+        assert_eq!(
+            targeted_cargo_args(&["check", "--target", "custom-triple"], "host-triple"),
+            ["check", "--target", "custom-triple"]
+        );
+    }
+
+    #[test]
+    fn target_is_not_added_to_lockfile_refresh_or_formatting() {
+        assert_eq!(
+            targeted_cargo_args(&["update", "--workspace", "--offline"], "host-triple"),
+            ["update", "--workspace", "--offline"]
+        );
+        assert_eq!(targeted_cargo_args(&["fmt"], "host-triple"), ["fmt"]);
+    }
 
     #[test]
     fn managed_cargo_path_includes_host_tool_directories() {

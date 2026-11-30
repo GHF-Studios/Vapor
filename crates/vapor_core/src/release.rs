@@ -22,9 +22,9 @@ pub const RELEASE_ORIGIN: &str = "https://vapor.ghf-studios.site";
 pub const TRUSTED_RELEASE_KEYS: &[(&str, [u8; 32])] = &[(
     "vapor-release-2026-11-24",
     [
-        0x1e, 0x3a, 0xb2, 0x2c, 0x2c, 0xf6, 0xcb, 0x7c, 0x67, 0xcf, 0x92, 0xca, 0x5a, 0x9e,
-        0x24, 0x2e, 0x8f, 0xc6, 0x97, 0xc1, 0x5e, 0xd0, 0x45, 0x89, 0xda, 0x4c, 0xbd, 0x7e,
-        0xd1, 0x84, 0x2a, 0x43,
+        0x1e, 0x3a, 0xb2, 0x2c, 0x2c, 0xf6, 0xcb, 0x7c, 0x67, 0xcf, 0x92, 0xca, 0x5a, 0x9e, 0x24,
+        0x2e, 0x8f, 0xc6, 0x97, 0xc1, 0x5e, 0xd0, 0x45, 0x89, 0xda, 0x4c, 0xbd, 0x7e, 0xd1, 0x84,
+        0x2a, 0x43,
     ],
 )];
 
@@ -124,7 +124,9 @@ pub fn verify_manifest(
     if (manifest.schema == 1 && manifest.managed_git.is_some())
         || (manifest.schema == 2 && manifest.managed_git.is_none())
     {
-        return Err(error("managed Git metadata does not match the release schema"));
+        return Err(error(
+            "managed Git metadata does not match the release schema",
+        ));
     }
     if !valid_key_id(&manifest.key_id) {
         return Err(error("manifest key_id is invalid"));
@@ -152,7 +154,9 @@ pub fn verify_manifest(
         return Err(error("release requires a newer Vapor updater"));
     }
     if manifest.channel != expected_channel {
-        return Err(error("release channel does not match the requested channel"));
+        return Err(error(
+            "release channel does not match the requested channel",
+        ));
     }
     if manifest.platform != expected_platform {
         return Err(error("release platform does not match this installation"));
@@ -165,7 +169,9 @@ pub fn verify_manifest(
         manifest.platform
     );
     if manifest.artifact.url != expected_artifact_url {
-        return Err(error("artifact URL is not the canonical immutable release URL"));
+        return Err(error(
+            "artifact URL is not the canonical immutable release URL",
+        ));
     }
     let setup_name = if manifest.platform == "windows-x86_64" {
         "vapor-setup.exe"
@@ -177,7 +183,9 @@ pub fn verify_manifest(
         manifest.platform
     );
     if manifest.setup.url != expected_setup_url {
-        return Err(error("setup URL is not the canonical immutable release URL"));
+        return Err(error(
+            "setup URL is not the canonical immutable release URL",
+        ));
     }
     if manifest.release_notes_url != RELEASE_ORIGIN
         && !manifest
@@ -247,7 +255,9 @@ fn validate_managed_git(
         return Err(error("managed Git version must be a stable SemVer release"));
     }
     if git.platform != release_platform {
-        return Err(error("managed Git platform does not match the release platform"));
+        return Err(error(
+            "managed Git platform does not match the release platform",
+        ));
     }
     let base = format!(
         "{RELEASE_ORIGIN}/api/updates/v1/vapor/releases/{release_version}/{release_platform}"
@@ -285,7 +295,9 @@ fn validate_managed_git_artifact(
         return Err(error("managed Git asset URL is not canonical"));
     }
     if artifact.size == 0 || artifact.size > maximum_size {
-        return Err(error("managed Git asset size is empty or exceeds its limit"));
+        return Err(error(
+            "managed Git asset size is empty or exceeds its limit",
+        ));
     }
     if artifact.sha256.len() != 64
         || !artifact
@@ -328,11 +340,15 @@ pub fn verify_artifact<R: Read>(
         context.update(&buffer[..count]);
     }
     if total != artifact.size {
-        return Err(error("downloaded release archive size does not match the manifest"));
+        return Err(error(
+            "downloaded release archive size does not match the manifest",
+        ));
     }
     let actual = encode_hex(context.finish().as_ref());
     if actual != artifact.sha256 {
-        return Err(error("downloaded release archive SHA-256 does not match the manifest"));
+        return Err(error(
+            "downloaded release archive SHA-256 does not match the manifest",
+        ));
     }
     Ok(())
 }

@@ -20,7 +20,9 @@ pub(super) fn describe(command: &SteamCommand) -> CommandSpec {
             "sdk steam login",
             "Run SteamCMD login without Vapor seeing the password or Steam Guard code.",
             StateSurface::Steam,
-            &["SteamCMD must be available through --steamcmd or PATH"],
+            &[
+                "Vapor-managed SteamCMD must be installed, or an explicit --steamcmd path must be provided",
+            ],
             &[
                 "invoke SteamCMD with +login and +quit",
                 "let SteamCMD prompt for password and Steam Guard if needed",

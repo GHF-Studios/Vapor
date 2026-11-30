@@ -2705,6 +2705,43 @@ mod tests {
         });
     }
 
+    #[test]
+    fn player_installation_rejects_developer_workspace_configuration() {
+        let mut session = ClientSession::new(ClientHostConfig {
+            application_executable: PathBuf::from("/app/bin/vapor-gui"),
+            workshop_app_id: None,
+            workspace_root: Some(PathBuf::from("/workspace")),
+            active_composition_id: Some("default".to_owned()),
+            fixture_mode: false,
+            legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
+            state_directory: None,
+        });
+        session.test_installation_role = Some(InstallationRoleSnapshot {
+            role: "player".to_owned(),
+            ..Default::default()
+        });
+
+        let response = session.dispatch(request(
+            None,
+            ClientAction::Workspace(WorkspaceAction::RunConfiguration {
+                workspace_root: "/workspace".to_owned(),
+                configuration: "default".to_owned(),
+                profiling: false,
+            }),
+        ));
+
+        assert_eq!(response.kind, ClientResponseKind::Rejected);
+        let error = response.error.expect("Player role explains rejection");
+        assert_eq!(
+            error.code,
+            vapor_client_protocol::ServiceErrorCode::ActionUnavailable
+        );
+        assert_eq!(
+            error.message,
+            "This workflow requires the Vapor installation to be set up as Developer."
+        );
+    }
+
     fn fixture_workspace_session() -> ClientSession {
         ClientSession::new(ClientHostConfig {
             application_executable: PathBuf::from("/app/bin/vapor-gui"),
@@ -4043,7 +4080,11 @@ mod tests {
             }),
         ));
 
-        assert_eq!(response.kind, ClientResponseKind::Applied, "response: {response:?}");
+        assert_eq!(
+            response.kind,
+            ClientResponseKind::Applied,
+            "response: {response:?}"
+        );
         let content = response.snapshot.workspace_content;
         assert!(content.source_projects_loaded);
         assert_eq!(content.source_projects[0].id, "fixture.game");

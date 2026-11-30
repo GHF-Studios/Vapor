@@ -8,40 +8,42 @@ This ledger captures the clean-machine workflow that must work before Vapor infr
 2. **Vapor User Data** — persistent mutable/derived state: role, source configuration, managed toolchains, build outputs, deployment staging, IDE/provider state and caches.
 3. **Canonical Superworkspace** — authored Git/source, created automatically at the single canonical user root and preserved independently of ordinary App uninstall/reinstall.
 
-## Normal bootstrap
+## Normal setup and current status
 
-```text
-Install Loo Cast through Steam
-vapor-installer install
-vapor-installer role promote developer
-vapor source acquire first-party-all
-```
+Vapor setup is an independent per-user product lifecycle. A Player installs,
+updates, repairs, or removes Vapor without first installing Loo Cast through
+Steam. Steam remains an optional Loo Cast distribution and launch path. The
+Player path does not install Rust, Git, source checkouts, or Build Cache
+artifacts.
 
-`installation diagnose` and `installation repair` are recovery operations, not onboarding steps.
+Developer is a separate local role that is intended to provision the complete
+Vapor-managed toolchain and source workspace. The standalone setup surface is
+intended to own role changes and repair; source acquisition uses Vapor's
+provider boundary. This path is not yet blank-machine complete: Vapor #4 still
+gates distributable managed Git and source bootstrap. The current installed
+release and candidate packages also have different levels of lifecycle
+evidence; see Vapor-Client #3 for the published version and outstanding
+Windows/Linux checks.
+
+Build snapshots are an optional one-time seed for Developer setup and
+ephemeral CI. Vapor-Client #12 owns the shared restore/build path, and Platform
+#3 owns candidate orchestration. No supported snapshot is currently published
+or proven reusable across machines. Ordinary Vapor-managed cold builds remain
+the fallback, and initialized workspaces must not depend on Build Cache
+availability.
 
 ## Source lifecycle
 
-```text
-vapor source setup
+The canonical Superworkspace and all registered checkouts belong under the
+Vapor home, separately from game and Steam directories. Git selection and
+source operations belong behind Vapor's provider boundary; ambient PATH Git
+does not satisfy clean Developer bootstrap. The concrete shell grammar is
+documented in the current Vapor CLI guide. Do not treat examples in this older
+roadmap as commands available in every installed release.
 
-vapor source acquire loo-cast
-vapor source acquire vapor-client
-vapor source acquire vapor-platform-server
-vapor source acquire vapor-all
-vapor source acquire first-party-all
-
-vapor source remove loo-cast [--yes]
-vapor source remove vapor-client [--yes]
-vapor source remove vapor-platform-server [--yes]
-vapor source remove vapor-all [--yes]
-vapor source remove first-party-all [--yes]
-
-vapor source teardown [--yes]
-```
-
-The single canonical Superworkspace is represented by `Superworkspace.vapor.toml`, persisted in Vapor User Data, and created automatically by `vapor-installer install`. `vapor source setup` is an idempotent create/repair operation rather than first-run configuration. Successful source acquisition also materializes/reconciles the managed RustRover development environment, so ordinary onboarding does not require a follow-up `vapor installation repair`.
-
-`--yes` means **confirmation only**. It never bypasses dirty/unpublished Git safety checks. Group removal validates every selected checkout before deleting any checkout.
+Source deletion remains distinct from ordinary Vapor removal. It must preserve
+the established dirty/unpublished-source safety checks unless the user chooses
+the explicit full-wipe operation.
 
 ## First-party selectors
 
@@ -53,39 +55,41 @@ The single canonical Superworkspace is represented by `Superworkspace.vapor.toml
 
 Registry data remains authoritative for acquisition URLs and checkout paths. Loo Cast is an ordinary content Workspace and therefore uses `Workspace.vapor.toml`; special operational/topology manifests stay in the same Vapor/TOML family but use repository-specific names where useful, including `App-Source.vapor.toml`, `Vapor-Standalone.toml`, and `Vapor-Platform-Server.vapor.toml`.
 
-## Installed binary layout
+## Product and mutable-state boundary
 
-```text
-<installation>/bin/<host-target>/vapor
-<installation>/bin/<host-target>/vapor-installer
-```
+Vapor's versioned application files, managed tools, source checkouts,
+configuration, logs, build output, caches, and mutable state belong in Vapor's
+canonical user-managed locations. The target Loo Cast Steam mount should
+contain its game entrypoint and declared runtime payload only; current
+installation cleanliness is not yet verified. Exact layout and release-level
+evidence belong to Vapor-Client #3 and the standalone lifecycle design, rather
+than this legacy layout sketch.
 
-Local deployment, Steam staging, activation and machine integration must use the same host-target directory.
+## Removal and blank-machine gates
 
-## Uninstall
+Ordinary removal and explicit erase-all have separate data semantics: ordinary
+removal preserves user data; erase-all targets only registered Vapor-owned
+paths and preserves unrelated neighboring files. Verify the exact current
+behavior against the standalone setup implementation before changing those
+contracts.
 
-- `vapor-installer uninstall` removes machine integration and obsolete App-local mutable directories.
-- The Installer UI's separate **Erase all Vapor data** action and `vapor-installer erase-all --confirm` combine the user-data and source purge after validating both. The CLI first prints the exact affected paths and refuses to proceed without `--confirm`.
-- Erase all removes every repository discovered in the registered canonical Superworkspace, including dirty checkouts, plus Vapor User Data (including game-specific saves, caches, and logs). Unknown neighboring files in a shared `~/Vapor` folder are preserved. The Steam-owned Loo-Cast depot is never removed.
-
-## Remaining clean-machine limitation
-
-Developer Role promotion still requires Git on `PATH`; Vapor does not yet provision Git. Until that is fixed or explicitly declared a prerequisite, a truly blank machine is not fully self-hosting.
+The remaining Developer bootstrap limitation is managed-tool distribution,
+especially Git and clean-machine source acquisition (Vapor #4). It is not a
+Player install gate. Do not describe Developer setup as fully self-hosting
+until the pinned managed Git payload clears its platform-specific source,
+component, and redistribution gates and the blank-machine flow is verified.
 
 ## Execution ledger
 
 - [x] Move mutable Rust/Cargo/build/Steam staging state outside the Steam App Instance.
 - [x] Preserve ordinary uninstall vs explicit purge semantics.
-- [x] Establish `vapor-installer install` as the normal base bootstrap.
-- [x] Persist and automatically create the single canonical marker-backed Superworkspace.
-- [x] Implement granular first-party acquisition.
-- [x] Implement safety-gated granular source removal and teardown.
-- [x] Restore host-target-specific installed/staged binary layout.
-- [x] Register `Loo-Cast`, `Vapor-Client`, and `Vapor-Platform-Server` as canonical first-party acquisition roots.
-- [x] Restore Loo Cast's current-schema `Workspace.vapor.toml`.
-- [x] Use `App-Source.vapor.toml` for source identity, `Vapor-Standalone.toml` for standalone Vapor release/bootstrap policy, and `Vapor-Platform-Server.toml` for server topology.
-- [x] Make source acquisition finalize managed RustRover state and generated workflow configurations.
-- [ ] Build/test/deploy locally and push every accepted repository change.
-- [ ] Update/deploy the Platform Server Registry submodule.
-- [ ] Audit the fresh Steam payload and Steamworks Launch Options.
-- [ ] Run the destructive Steam uninstall/reinstall/reconstruct gauntlet.
+- [ ] Publish the standalone setup path and verify its clean Windows/Linux
+  install, update, repair, ordinary removal, and explicit erase-all flows
+  (Vapor-Client #3).
+- [ ] Complete managed Git distribution and blank-machine Developer source
+  bootstrap on supported platforms (Vapor #4).
+- [ ] Prove the optional shared signed Cargo snapshot for Developer setup and
+  ephemeral CI, including measured cross-machine reuse and cold-build fallback
+  (Vapor-Client #12; Platform #3).
+- [ ] Keep Steam depot cleanliness and game launch verification owned by the
+  Loo Cast distribution workstream; it is not a Vapor installation gate.

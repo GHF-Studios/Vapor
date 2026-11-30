@@ -31,10 +31,7 @@ impl VaporRole {
     /// Keep this policy centralized so promotion, diagnosis, and repair cannot
     /// disagree about which roles own developer tools.
     pub const fn requires_developer_environment(self) -> bool {
-        matches!(
-            self,
-            Self::Developer
-        )
+        matches!(self, Self::Developer)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -150,9 +147,7 @@ fn decode_persisted_role(state: PersistedRoleState) -> Result<VaporRole, Persist
         // schema 2 consolidates them into the single Developer role.
         1 => match state.role.as_str() {
             "player" => Ok(VaporRole::Player),
-            "composer" | "content-developer" | "ecosystem-developer" => {
-                Ok(VaporRole::Developer)
-            }
+            "composer" | "content-developer" | "ecosystem-developer" => Ok(VaporRole::Developer),
             _ => Err(PersistedRoleError::UnknownRole {
                 schema: state.schema,
                 role: state.role,
@@ -296,7 +291,10 @@ impl fmt::Display for PersistedRoleError {
                 write!(formatter, "unknown role `{role}` in schema {schema}")
             }
             Self::UnsupportedSchema(found) => {
-                write!(formatter, "unsupported schema {found}; supported schema is {ROLE_STATE_SCHEMA}")
+                write!(
+                    formatter,
+                    "unsupported schema {found}; supported schema is {ROLE_STATE_SCHEMA}"
+                )
             }
         }
     }

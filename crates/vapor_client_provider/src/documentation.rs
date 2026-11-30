@@ -1,8 +1,10 @@
 //! Build and install Rustdoc for source-root Cargo workspaces.
 
 use crate::{
+    cross_toolchain,
     discovery::{EnvironmentPaths, ensure_contained},
     managed_cargo::ApplicationCargo,
+    target::host_runtime_target,
     workspace::WorkspaceManifest,
 };
 use std::{
@@ -23,6 +25,8 @@ pub fn build(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result<P
     let target = documentation_target_root(&output);
     ensure_contained(&output, &target)?;
     fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+    let runtime_target = host_runtime_target();
+    let generated_docs = target.join(&runtime_target).join("doc");
 
     for section in manifest
         .cargo_projects()
@@ -30,18 +34,24 @@ pub fn build(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result<P
         .filter(|project| project.documentation())
     {
         let cargo_manifest = paths.source().root().join(section.manifest());
-        let generated_docs = target.join("doc");
         if generated_docs.exists() {
             fs::remove_dir_all(&generated_docs).map_err(|error| {
                 format!("failed to clear '{}': {error}", generated_docs.display())
             })?;
         }
-        let status = cargo
-            .command()
+        let mut command = cargo.command();
+        command
             .args(["doc", "--workspace", "--no-deps", "--manifest-path"])
             .arg(&cargo_manifest)
+            .args(["--target", &runtime_target])
             .env("CARGO_TARGET_DIR", &target)
-            .current_dir(paths.source().root())
+            .current_dir(paths.source().root());
+        cross_toolchain::configure_linker_env(
+            &mut command,
+            paths.installation().user_data_root(),
+            &runtime_target,
+        )?;
+        let status = command
             .status()
             .map_err(|error| format!("failed to build {} docs: {error}", section.name()))?;
         if !status.success() {
@@ -56,7 +66,6 @@ pub fn build(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result<P
         write_section_index(&section_root, section.name())?;
     }
     write_index(staged_root, manifest)?;
-    let generated_docs = target.join("doc");
     if generated_docs.exists() {
         fs::remove_dir_all(&generated_docs).map_err(|error| {
             format!(

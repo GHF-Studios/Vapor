@@ -3031,6 +3031,11 @@ title = "Movement"
             "schema = 1\n\n[root]\nname = \"test-app\"\norganization = \"test\"\n",
         )
         .unwrap();
+        fs::write(
+            installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
             .with_test_user_data_root(root.join("user-data"));
@@ -3085,6 +3090,11 @@ title = "Movement"
         fs::write(
             installation_root.join(manifest::APP_FILE_NAME),
             "schema = 1\n\n[root]\nname = \"test-app\"\norganization = \"test\"\n",
+        )
+        .unwrap();
+        fs::write(
+            installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
         )
         .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))

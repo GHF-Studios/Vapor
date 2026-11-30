@@ -12,7 +12,7 @@ use super::types::{
 pub fn steam_login(request: &SteamLoginRequest) -> Result<SteamLoginReport, SteamCommandError> {
     validate_account(&request.account)?;
 
-    let status = steam_status_for(&request.steamcmd)?;
+    let status = steam_status_for(request.steamcmd.as_deref())?;
     let steamcmd = status
         .resolved_steamcmd
         .clone()
@@ -36,7 +36,7 @@ pub fn steam_run_app_build(
         .map_err(SteamCommandError::DistributionJobRequired)?;
     validate_account(&request.account)?;
 
-    let status = steam_status_for(&request.steamcmd)?;
+    let status = steam_status_for(request.steamcmd.as_deref())?;
     let steamcmd = status
         .resolved_steamcmd
         .clone()
@@ -58,7 +58,7 @@ pub fn steam_run_app_build_plan(
 ) -> Result<(SteamStatusReport, Vec<String>), SteamCommandError> {
     validate_account(&request.account)?;
 
-    let status = steam_status_for(&request.steamcmd)?;
+    let status = steam_status_for(request.steamcmd.as_deref())?;
     let steam_args = run_app_build_args(&request.account, &request.app_build_script);
     Ok((status, steam_args))
 }

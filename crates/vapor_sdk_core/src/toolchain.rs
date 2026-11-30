@@ -162,7 +162,6 @@ impl VaporHomeSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustupSource {
     VaporLocal,
-    PathLookup,
     Unavailable,
 }
 
@@ -170,7 +169,6 @@ impl RustupSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::VaporLocal => "vapor-local",
-            Self::PathLookup => "path",
             Self::Unavailable => "unavailable",
         }
     }
@@ -217,7 +215,8 @@ pub fn toolchain_status() -> Result<ToolchainStatus, ToolchainStatusError> {
     } else {
         VaporHomeSource::ExecutableRoot
     };
-    let local_rustup_path = managed.data_root
+    let local_rustup_path = managed
+        .data_root
         .join(RUSTUP_DIR)
         .join(RUSTUP_BIN_DIR)
         .join(executable_name("rustup"));
@@ -269,19 +268,6 @@ fn resolve_rustup(local_rustup_path: &Path) -> (Option<PathBuf>, RustupSource) {
             RustupSource::VaporLocal,
         );
     }
-
-    let Some(path) = env::var_os("PATH") else {
-        return (None, RustupSource::Unavailable);
-    };
-
-    let rustup_name = executable_name("rustup");
-    for root in env::split_paths(&path) {
-        let candidate = root.join(&rustup_name);
-        if candidate.is_file() {
-            return (Some(candidate), RustupSource::PathLookup);
-        }
-    }
-
     (None, RustupSource::Unavailable)
 }
 

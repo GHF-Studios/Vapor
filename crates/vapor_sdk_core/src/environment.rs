@@ -34,10 +34,7 @@ pub fn environment_status() -> Result<EnvironmentReport, ToolchainStatusError> {
     let vapor_home = toolchain.vapor_home;
     let cargo_bin = toolchain.cargo_home.join(BIN_DIR);
     let toolchain_bin = toolchain.toolchain_root.join(BIN_DIR);
-    let rustup_bin = toolchain
-        .data_root
-        .join(RUSTUP_DIR)
-        .join(RUSTUP_BIN_DIR);
+    let rustup_bin = toolchain.data_root.join(RUSTUP_DIR).join(RUSTUP_BIN_DIR);
 
     Ok(EnvironmentReport {
         activation_script: vapor_home.join(activation_script_name()),

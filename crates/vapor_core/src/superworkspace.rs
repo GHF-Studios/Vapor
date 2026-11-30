@@ -424,7 +424,9 @@ fn register_workspace(
 /// of information Vapor needs here, parsing `path = ...` assignments is both
 /// sufficient and avoids spawning Git merely to understand already-authored
 /// Container Repo topology.
-fn container_submodule_paths(container_root: &Path) -> Result<Vec<PathBuf>, SuperworkspaceError> {
+pub(crate) fn container_submodule_paths(
+    container_root: &Path,
+) -> Result<Vec<PathBuf>, SuperworkspaceError> {
     let path = container_root.join(GITMODULES_FILE);
 
     let source = fs::read_to_string(&path).map_err(|source| SuperworkspaceError::Io {

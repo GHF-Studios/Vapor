@@ -21,7 +21,7 @@ pub enum WorkspaceCommand {
     /// Create or update SDK-managed workspace structure.
     Sync,
     /// Update workspace dependencies in Cargo.lock using Vapor's local registry cache.
-    ResolveLockfile,
+    ResolveLockfile { mode: LockfileRefreshMode },
     /// Run `cargo check --locked` through the Vapor-managed Cargo binary.
     Check,
     /// Run `cargo fmt` through the Vapor-managed Cargo binary.
@@ -34,6 +34,15 @@ pub enum WorkspaceCommand {
     Test,
     /// Build and promote the first-party SDK CLI into the executable-root `bin` directory.
     Deploy,
+}
+
+/// Whether a lockfile refresh may contact the configured registries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LockfileRefreshMode {
+    /// Resolve from Vapor-managed local registry/index state only.
+    Offline,
+    /// Allow Vapor-managed Cargo to refresh registry state over the network.
+    Online,
 }
 
 /// Inspect the current Vapor workspace identity and managed structure.
@@ -53,8 +62,13 @@ pub fn workspace_sync(
 /// Update the current workspace lockfile from Vapor-managed Cargo's local index/cache.
 pub fn workspace_resolve_lockfile(
     globals: &GlobalOptions,
+    mode: LockfileRefreshMode,
 ) -> Result<WorkspaceCargoReport, WorkspaceCommandError> {
-    cargo::VaporCargo::new(globals)?.run(&["update", "--workspace", "--offline"])
+    let args = match mode {
+        LockfileRefreshMode::Offline => ["update", "--workspace", "--offline"].as_slice(),
+        LockfileRefreshMode::Online => ["update", "--workspace"].as_slice(),
+    };
+    cargo::VaporCargo::new(globals)?.run(args)
 }
 
 /// Run `cargo check --workspace --locked` through Vapor-owned Rustup/Cargo state.

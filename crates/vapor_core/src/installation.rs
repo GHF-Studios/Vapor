@@ -277,8 +277,7 @@ impl VaporInstallation {
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(InstallationError::InvalidLegacyRoot {
                     root: product_root,
-                    reason:
-                        "the Loo Cast Steam depot must contain its platform Packagepack executable",
+                    reason: "the Loo Cast Steam depot must contain its platform Packagepack executable",
                 });
             }
             let mut retained = vec![
@@ -294,8 +293,7 @@ impl VaporInstallation {
         {
             return Err(InstallationError::InvalidLegacyRoot {
                 root: product_root,
-                reason:
-                    "App.vapor.toml is missing; refusing to treat this as the Loo Cast product root",
+                reason: "App.vapor.toml is missing; refusing to treat this as the Loo Cast product root",
             });
         }
         let mut candidates = Vec::new();
@@ -856,8 +854,7 @@ impl VaporInstallation {
 
     /// Vapor owns its complete mutable state tree inside this independent home.
     pub fn user_data_root(&self) -> PathBuf {
-        vapor_product_layout::user_data_root()
-            .unwrap_or_else(Self::user_data_root_fallback)
+        vapor_product_layout::user_data_root().unwrap_or_else(Self::user_data_root_fallback)
     }
 
     fn user_data_root_fallback() -> PathBuf {
@@ -875,9 +872,18 @@ impl VaporInstallation {
         self.root.join(LEGACY_STATE_DIR)
     }
 
-    /// Canonical source checkout root owned by this Vapor home.
-    pub fn sources_root(&self) -> PathBuf {
-        self.root.join("sources")
+    /// Registered Superworkspace root, or the canonical home for a fresh setup.
+    /// The User Data registration remains authoritative across App Instance upgrades.
+    pub fn superworkspace_root(&self) -> Result<PathBuf, crate::SourceError> {
+        let state = crate::source::source_state_at_user_data_root(&self.user_data_root())?;
+        let root = resolve_superworkspace_root(state.superworkspace, Self::default_home_root)?;
+        crate::source::validate_superworkspace_location(self, &root)?;
+        Ok(root)
+    }
+
+    /// Canonical checkout directory beneath the user's Superworkspace.
+    pub fn sources_root(&self) -> Result<PathBuf, crate::SourceError> {
+        self.superworkspace_root().map(|root| root.join("sources"))
     }
 
     /// Ensure the canonical persisted state directory exists.
@@ -896,12 +902,11 @@ impl VaporInstallation {
                     path: state_root.clone(),
                     source,
                 })?;
-                let metadata = fs::symlink_metadata(&state_root).map_err(|source| {
-                    InstallationError::Io {
+                let metadata =
+                    fs::symlink_metadata(&state_root).map_err(|source| InstallationError::Io {
                         path: state_root.clone(),
                         source,
-                    }
-                })?;
+                    })?;
                 if metadata.file_type().is_symlink() || !metadata.is_dir() {
                     return Err(InstallationError::InvalidExplicitRoot {
                         root: state_root,
@@ -932,11 +937,9 @@ impl VaporInstallation {
                 }
                 Ok(_) => {
                     merge_legacy_state_tree(&legacy_state, &state_root)?;
-                    fs::remove_dir_all(&legacy_state).map_err(|source| {
-                        InstallationError::Io {
-                            path: legacy_state,
-                            source,
-                        }
+                    fs::remove_dir_all(&legacy_state).map_err(|source| InstallationError::Io {
+                        path: legacy_state,
+                        source,
                     })?;
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -949,6 +952,16 @@ impl VaporInstallation {
             }
         }
         Ok(state_root)
+    }
+}
+
+fn resolve_superworkspace_root(
+    registered: Option<PathBuf>,
+    default_root: impl FnOnce() -> Result<PathBuf, InstallationError>,
+) -> Result<PathBuf, crate::SourceError> {
+    match registered {
+        Some(root) => Ok(root),
+        None => default_root().map_err(crate::SourceError::Installation),
     }
 }
 
@@ -1165,8 +1178,7 @@ fn replace_bundle_payload(bundle_root: &Path, home_root: &Path) -> Result<(), In
                 Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                     return Err(InstallationError::InvalidExplicitRoot {
                         root: home_root.to_path_buf(),
-                        reason:
-                            "a release directory is occupied by a non-directory or symbolic link",
+                        reason: "a release directory is occupied by a non-directory or symbolic link",
                     });
                 }
                 Ok(_) => {
@@ -1308,11 +1320,12 @@ fn merge_legacy_state_tree(source: &Path, target: &Path) -> Result<(), Installat
                 && target_metadata.is_file()
                 && !files_equal(&source_index, &target_index)? =>
         {
-            crate::source::merge_legacy_source_state_files(&source_index, &target_index)
-                .map_err(|source_error| InstallationError::Io {
+            crate::source::merge_legacy_source_state_files(&source_index, &target_index).map_err(
+                |source_error| InstallationError::Io {
                     path: target_index.clone(),
                     source: source_error,
-                })?
+                },
+            )?
         }
         _ => false,
     };
@@ -1708,8 +1721,7 @@ fn packagepack_runtime_libraries(
             if metadata.file_type().is_symlink() || !metadata.is_file() {
                 return Err(InstallationError::InvalidLegacyRoot {
                     root: product_root.to_path_buf(),
-                    reason:
-                        "a declared Packagepack runtime library is missing or not a regular file",
+                    reason: "a declared Packagepack runtime library is missing or not a regular file",
                 });
             }
             libraries.push(relative);
@@ -1745,8 +1757,7 @@ fn validate_depot_product_manifest(
     if declared.len() != 3 {
         return Err(InstallationError::InvalidLegacyRoot {
             root: product_root.to_path_buf(),
-            reason:
-                "App.vapor.toml must declare exactly the Engine, Game, and Packagepack products",
+            reason: "App.vapor.toml must declare exactly the Engine, Game, and Packagepack products",
         });
     }
 
@@ -1828,8 +1839,7 @@ fn validate_depot_product_manifest(
         if id != expected_id {
             return Err(InstallationError::InvalidLegacyRoot {
                 root: product_root.to_path_buf(),
-                reason:
-                    "App.vapor.toml does not declare the three approved Loo Cast product identities",
+                reason: "App.vapor.toml does not declare the three approved Loo Cast product identities",
             });
         }
         if !identities.insert(id.to_owned()) || !kinds.insert(parsed_kind) {
@@ -1869,8 +1879,7 @@ fn validate_depot_product_manifest(
         let Some((kind, id)) = loo_product_identity(&root)? else {
             return Err(InstallationError::InvalidLegacyRoot {
                 root,
-                reason:
-                    "a retained depot product directory has no recognized Vapor content manifest",
+                reason: "a retained depot product directory has no recognized Vapor content manifest",
             });
         };
         if !identities.contains(&id) || !kinds.contains(&kind) {
@@ -2348,8 +2357,53 @@ impl std::error::Error for InstallationError {
 }
 
 #[cfg(test)]
+mod superworkspace_root_tests {
+    use super::{InstallationError, resolve_superworkspace_root};
+    use std::path::PathBuf;
+
+    #[test]
+    fn registered_superworkspace_remains_authoritative() {
+        let registered = PathBuf::from("/home/tester/CustomVaporHome");
+        let root = resolve_superworkspace_root(Some(registered.clone()), || {
+            panic!("a registered root must not be replaced with the default")
+        })
+        .expect("registered root resolves");
+
+        assert_eq!(root, registered);
+        assert_eq!(
+            root.join("sources"),
+            PathBuf::from("/home/tester/CustomVaporHome/sources")
+        );
+    }
+
+    #[test]
+    fn fresh_superworkspace_uses_the_default_home() {
+        let default = PathBuf::from("/home/tester/Vapor");
+        let release = PathBuf::from(
+            "/home/tester/.local/share/vapor/apps/vapor/releases/0.5.0-pre-alpha-0.1.1",
+        );
+        let root =
+            resolve_superworkspace_root(None, || Ok(default.clone())).expect("fresh root resolves");
+
+        assert_eq!(root, default);
+        assert!(!root.starts_with(&release));
+        assert_eq!(
+            root.join("sources"),
+            PathBuf::from("/home/tester/Vapor/sources")
+        );
+    }
+
+    #[test]
+    fn default_resolution_errors_are_not_hidden() {
+        let root = resolve_superworkspace_root(None, || Err(InstallationError::HomeUnavailable));
+
+        assert!(root.is_err());
+    }
+}
+
+#[cfg(test)]
 mod packagepack_depot_tests {
-    use super::{packagepack_executable_name, VaporInstallation};
+    use super::{VaporInstallation, packagepack_executable_name};
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 

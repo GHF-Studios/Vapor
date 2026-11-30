@@ -9,8 +9,7 @@ use ring::digest::{SHA256, digest};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
-    env,
-    fs,
+    env, fs,
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Output},
@@ -20,24 +19,21 @@ use crate::{VaporInstallation, cross_target_toolchain::LINUX_GNU_LINKER_VERSION}
 
 const GIT_VERSION: &str = "2.56.1";
 const GIT_SOURCE_URL: &str = "https://www.kernel.org/pub/software/scm/git/git-2.56.1.tar.xz";
-const GIT_SOURCE_SHA256: &str =
-    "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f";
+const GIT_SOURCE_SHA256: &str = "f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f";
 const CURL_VERSION: &str = "8.23.0";
 const CURL_SOURCE_URL: &str = "https://curl.se/download/curl-8.23.0.tar.xz";
-const CURL_SOURCE_SHA256: &str =
-    "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5";
+const CURL_SOURCE_SHA256: &str = "8dadd7d2536a314f982ad05a651b713f426bf7d02cc2c76cffb9796f2218e6c5";
 const OPENSSL_VERSION: &str = "3.5.9";
-const OPENSSL_SOURCE_URL: &str = "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz";
+const OPENSSL_SOURCE_URL: &str =
+    "https://github.com/openssl/openssl/releases/download/openssl-3.5.9/openssl-3.5.9.tar.gz";
 const OPENSSL_SOURCE_SHA256: &str =
     "603f5602e2eef00d77fbd429d34dcd5822bb301757a1bc9cdb24c670f1eb859a";
 const ZLIB_VERSION: &str = "1.4";
 const ZLIB_SOURCE_URL: &str = "https://zlib.net/fossils/zlib-1.4.tar.gz";
-const ZLIB_SOURCE_SHA256: &str =
-    "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584";
+const ZLIB_SOURCE_SHA256: &str = "02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584";
 const MAKE_VERSION: &str = "4.4.1";
 const MAKE_SOURCE_URL: &str = "https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz";
-const MAKE_SOURCE_SHA256: &str =
-    "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3";
+const MAKE_SOURCE_SHA256: &str = "dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3";
 const RECIPE_REVISION: &str = "2026-11-27.20";
 const CACHE_RELATIVE_ROOT: &str = "cache/build/native-tools/git";
 const MARKER_NAME: &str = "vapor-git-native-build.toml";
@@ -132,7 +128,6 @@ use source_bundle::{SourceArchiveInput, write_source_bundle};
 mod link_evidence;
 use link_evidence::collect_link_evidence;
 
-
 /// Build Git and its non-system runtime dependencies from pinned upstream
 /// sources into Vapor's non-authoritative cache.
 pub fn build_linux_shadow(
@@ -146,13 +141,12 @@ pub fn build_linux_shadow(
     let zig_root = data_root.join("tools/zig");
     let zig_path = zig_root.join("zig");
     let zig_marker_path = zig_root.join("vapor-toolchain.toml");
-    let zig_marker = fs::read_to_string(&zig_marker_path).map_err(|source| {
-        io_error("read managed Zig marker", &zig_marker_path, source)
-    })?;
+    let zig_marker = fs::read_to_string(&zig_marker_path)
+        .map_err(|source| io_error("read managed Zig marker", &zig_marker_path, source))?;
     if !zig_marker.lines().any(|line| line.trim() == "schema = 1")
-        || !zig_marker.lines().any(|line| {
-            line.trim() == format!("version = \"{LINUX_GNU_LINKER_VERSION}\"")
-        })
+        || !zig_marker
+            .lines()
+            .any(|line| line.trim() == format!("version = \"{LINUX_GNU_LINKER_VERSION}\""))
         || !zig_path.is_file()
     {
         return Err(GitNativeBuildError::ManagedCompilerUnavailable(zig_root));
@@ -199,14 +193,15 @@ pub fn build_linux_shadow(
         packager_identity: packager_identity.clone(),
         compiler_identity: compiler_identity.clone(),
         target: GIT_TARGET.to_owned(),
-        features: BUILD_FEATURES.iter().map(|feature| (*feature).to_owned()).collect(),
+        features: BUILD_FEATURES
+            .iter()
+            .map(|feature| (*feature).to_owned())
+            .collect(),
         runtime_dependencies: runtime_dependencies.clone(),
     };
-    let cache_key = sha256_bytes(
-        &serde_json::to_vec(&inputs).map_err(|error| {
-            GitNativeBuildError::Metadata(format!("could not encode cache inputs: {error}"))
-        })?,
-    );
+    let cache_key = sha256_bytes(&serde_json::to_vec(&inputs).map_err(|error| {
+        GitNativeBuildError::Metadata(format!("could not encode cache inputs: {error}"))
+    })?);
     let cache_root = data_root.join(CACHE_RELATIVE_ROOT);
     let entry_root = cache_root.join(&cache_key);
     let install_root = entry_root.join("install");
@@ -353,14 +348,12 @@ fn build_git_cache_entry(
         let make_executable = make_source.join("make");
         let make_prefix = entry_root.join("make-install");
         let staged_install = entry_root.join("install.staging");
-        let staged_prefix = staged_install.join(
-            install_root.strip_prefix("/").map_err(|_| {
-                GitNativeBuildError::Metadata(format!(
-                    "Git install prefix must be absolute: {}",
-                    install_root.display()
-                ))
-            })?,
-        );
+        let staged_prefix = staged_install.join(install_root.strip_prefix("/").map_err(|_| {
+            GitNativeBuildError::Metadata(format!(
+                "Git install prefix must be absolute: {}",
+                install_root.display()
+            ))
+        })?);
         let marker_path = entry_root.join(MARKER_NAME);
         remove_path(&staged_install)?;
         remove_path(&marker_path)?;
@@ -397,7 +390,11 @@ fn build_git_cache_entry(
             dependency_prefix.join("lib/pkgconfig"),
             dependency_prefix.join("lib64/pkgconfig"),
         ])
-        .map_err(|error| GitNativeBuildError::Metadata(format!("could not construct Git pkg-config path: {error}")))?
+        .map_err(|error| {
+            GitNativeBuildError::Metadata(format!(
+                "could not construct Git pkg-config path: {error}"
+            ))
+        })?
         .to_string_lossy()
         .into_owned();
         build_and_stage_git(
@@ -418,8 +415,9 @@ fn build_git_cache_entry(
         )?;
 
         remove_path(install_root)?;
-        fs::rename(&staged_prefix, install_root)
-            .map_err(|source| io_error("promote Git into its shadow cache", install_root, source))?;
+        fs::rename(&staged_prefix, install_root).map_err(|source| {
+            io_error("promote Git into its shadow cache", install_root, source)
+        })?;
         remove_path(&staged_install)?;
         let runtime_libraries = runtime_library_inventory(install_root)?;
         require_static_runtime(&runtime_libraries)?;
@@ -500,12 +498,28 @@ fn build_git_cache_entry(
             &payload_archive_staging,
             "package Vapor-managed Linux Git payload",
         )?;
-        fs::rename(&payload_archive_staging, &payload_archive)
-            .map_err(|error| io_error("promote Vapor-managed Git payload archive", &payload_archive, error))?;
-        let payload_archive_sha256 = sha256_file(&payload_archive)
-            .map_err(|error| io_error("hash Vapor-managed Git payload archive", &payload_archive, error))?;
+        fs::rename(&payload_archive_staging, &payload_archive).map_err(|error| {
+            io_error(
+                "promote Vapor-managed Git payload archive",
+                &payload_archive,
+                error,
+            )
+        })?;
+        let payload_archive_sha256 = sha256_file(&payload_archive).map_err(|error| {
+            io_error(
+                "hash Vapor-managed Git payload archive",
+                &payload_archive,
+                error,
+            )
+        })?;
         let payload_archive_bytes = fs::metadata(&payload_archive)
-            .map_err(|error| io_error("inspect Vapor-managed Git payload archive", &payload_archive, error))?
+            .map_err(|error| {
+                io_error(
+                    "inspect Vapor-managed Git payload archive",
+                    &payload_archive,
+                    error,
+                )
+            })?
             .len();
         let marker = BuildMarker {
             schema: 7,
@@ -523,7 +537,10 @@ fn build_git_cache_entry(
             packager_identity: packager_identity.to_owned(),
             runtime_dependencies: runtime_dependencies.clone(),
             runtime_libraries,
-            features: BUILD_FEATURES.iter().map(|feature| (*feature).to_owned()).collect(),
+            features: BUILD_FEATURES
+                .iter()
+                .map(|feature| (*feature).to_owned())
+                .collect(),
             inventory_sha256,
             source_bundle_sha256,
             source_bundle_bytes,
@@ -557,8 +574,9 @@ fn write_link_evidence_compiler(path: &Path) -> Result<(), GitNativeBuildError> 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))
-            .map_err(|error| io_error("make Git link-invocation wrapper executable", path, error))?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|error| {
+            io_error("make Git link-invocation wrapper executable", path, error)
+        })?;
     }
     Ok(())
 }
@@ -628,10 +646,14 @@ pub(super) fn package_tar_gz(
             &[],
         )?;
         if !gzip.status.success() {
-            return Err(command_failed("compress deterministic Vapor Git payload archive", gzip));
+            return Err(command_failed(
+                "compress deterministic Vapor Git payload archive",
+                gzip,
+            ));
         }
-        fs::rename(&compressed_tar, destination)
-            .map_err(|error| io_error("promote compressed Vapor Git archive", destination, error))?;
+        fs::rename(&compressed_tar, destination).map_err(|error| {
+            io_error("promote compressed Vapor Git archive", destination, error)
+        })?;
         let file = fs::OpenOptions::new()
             .read(true)
             .open(destination)
@@ -699,7 +721,10 @@ fn build_static_dependencies(
         &base_environment,
     )?;
     if !zlib_configure.status.success() {
-        return Err(command_failed("configure pinned static zlib", zlib_configure));
+        return Err(command_failed(
+            "configure pinned static zlib",
+            zlib_configure,
+        ));
     }
     build_and_install(
         "build pinned static zlib",
@@ -729,7 +754,10 @@ fn build_static_dependencies(
         &base_environment,
     )?;
     if !openssl_configure.status.success() {
-        return Err(command_failed("configure pinned static OpenSSL", openssl_configure));
+        return Err(command_failed(
+            "configure pinned static OpenSSL",
+            openssl_configure,
+        ));
     }
     build_and_install(
         "build pinned static OpenSSL",
@@ -740,10 +768,15 @@ fn build_static_dependencies(
         &base_environment,
     )?;
 
-    let pkg_config_libdir = env::join_paths([prefix.join("lib/pkgconfig"), prefix.join("lib64/pkgconfig")])
-        .map_err(|error| GitNativeBuildError::Metadata(format!("could not construct static dependency pkg-config path: {error}")))?
-        .to_string_lossy()
-        .into_owned();
+    let pkg_config_libdir =
+        env::join_paths([prefix.join("lib/pkgconfig"), prefix.join("lib64/pkgconfig")])
+            .map_err(|error| {
+                GitNativeBuildError::Metadata(format!(
+                    "could not construct static dependency pkg-config path: {error}"
+                ))
+            })?
+            .to_string_lossy()
+            .into_owned();
     let cppflags = format!("-I{}/include", prefix.display());
     let curl_environment = [
         ("CC", target_cc.as_str()),
@@ -794,7 +827,10 @@ fn build_static_dependencies(
         &curl_environment,
     )?;
     if !curl_configure.status.success() {
-        return Err(command_failed("configure pinned static libcurl", curl_configure));
+        return Err(command_failed(
+            "configure pinned static libcurl",
+            curl_configure,
+        ));
     }
     build_and_install(
         "build pinned static libcurl",
@@ -826,12 +862,24 @@ fn build_and_install(
     install_args: &[&str],
     environment: &[(&str, &str)],
 ) -> Result<(), GitNativeBuildError> {
-    let build = run_output(operation, make, build_args.iter().copied(), Some(source), environment)?;
+    let build = run_output(
+        operation,
+        make,
+        build_args.iter().copied(),
+        Some(source),
+        environment,
+    )?;
     if !build.status.success() {
         return Err(command_failed(operation, build));
     }
     let install_operation = "install pinned static Git dependency";
-    let install = run_output(install_operation, make, install_args.iter().copied(), Some(source), environment)?;
+    let install = run_output(
+        install_operation,
+        make,
+        install_args.iter().copied(),
+        Some(source),
+        environment,
+    )?;
     if !install.status.success() {
         return Err(command_failed(install_operation, install));
     }
@@ -848,16 +896,28 @@ fn build_bootstrap_make(
 ) -> Result<(), GitNativeBuildError> {
     extract_source(archive, source_root, "make-4.4.1", false)?;
     let prefix = prefix.to_string_lossy().into_owned();
-    let environment = [("CC", "zig cc"), ("CFLAGS", cflags), ("PATH", compiler_path)];
+    let environment = [
+        ("CC", "zig cc"),
+        ("CFLAGS", cflags),
+        ("PATH", compiler_path),
+    ];
     let configure = run_output(
         "configure pinned GNU Make bootstrap",
         source_root.join("configure"),
-        ["--prefix", prefix.as_str(), "--disable-nls", "--without-guile"],
+        [
+            "--prefix",
+            prefix.as_str(),
+            "--disable-nls",
+            "--without-guile",
+        ],
         Some(source_root),
         &environment,
     )?;
     if !configure.status.success() {
-        return Err(command_failed("configure pinned GNU Make bootstrap", configure));
+        return Err(command_failed(
+            "configure pinned GNU Make bootstrap",
+            configure,
+        ));
     }
     if !program_reports_version(executable, "--version", MAKE_VERSION)? {
         let output = run_output(
@@ -909,7 +969,11 @@ fn build_and_stage_git(
     build_paths.extend(env::split_paths(std::ffi::OsStr::new(compiler_path)));
     let build_path = env::join_paths(build_paths)
         .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| GitNativeBuildError::Metadata(format!("could not construct managed Git build PATH: {error}")))?;
+        .map_err(|error| {
+            GitNativeBuildError::Metadata(format!(
+                "could not construct managed Git build PATH: {error}"
+            ))
+        })?;
     let link_evidence_compiler = link_evidence_compiler.to_string_lossy().into_owned();
     let zig_path = zig_path.to_string_lossy().into_owned();
     let environment = [
@@ -987,12 +1051,17 @@ fn build_and_stage_git(
         &environment,
     )?;
     if !install.status.success() {
-        return Err(command_failed("stage source Git in its shadow cache", install));
+        return Err(command_failed(
+            "stage source Git in its shadow cache",
+            install,
+        ));
     }
     if !is_executable(&staged_prefix.join("bin/git"))
         || !is_executable(&staged_prefix.join("libexec/git-core/git-remote-https"))
     {
-        return Err(GitNativeBuildError::IncompleteGitInstall(staged_prefix.to_path_buf()));
+        return Err(GitNativeBuildError::IncompleteGitInstall(
+            staged_prefix.to_path_buf(),
+        ));
     }
 
     let actual_version = read_git_version(&staged_prefix.join("bin/git"))?;
@@ -1052,7 +1121,11 @@ fn validate_cache_entry(
         || marker.compiler_identity != expected_compiler_identity
         || marker.packager_identity != expected_packager_identity
         || marker.runtime_dependencies != *expected_runtime_dependencies
-        || marker.features != BUILD_FEATURES.iter().map(|feature| (*feature).to_owned()).collect::<Vec<_>>()
+        || marker.features
+            != BUILD_FEATURES
+                .iter()
+                .map(|feature| (*feature).to_owned())
+                .collect::<Vec<_>>()
         || marker.distribution_eligible
         || !is_executable(git_executable)
         || !is_executable(&entry_root.join("install/libexec/git-core/git-remote-https"))
@@ -1062,16 +1135,38 @@ fn validate_cache_entry(
     if read_git_version(git_executable)? != marker.git_version
         || runtime_library_inventory(&entry_root.join("install"))? != marker.runtime_libraries
         || inventory_digest(&entry_root.join("install"))? != marker.inventory_sha256
-        || sha256_file(&source_bundle_path).map_err(|error| io_error("verify cached Git source bundle", &source_bundle_path, error))? != marker.source_bundle_sha256
+        || sha256_file(&source_bundle_path).map_err(|error| {
+            io_error(
+                "verify cached Git source bundle",
+                &source_bundle_path,
+                error,
+            )
+        })? != marker.source_bundle_sha256
         || fs::metadata(&source_bundle_path)
-            .map_err(|error| io_error("inspect cached Git source bundle", &source_bundle_path, error))?
+            .map_err(|error| {
+                io_error(
+                    "inspect cached Git source bundle",
+                    &source_bundle_path,
+                    error,
+                )
+            })?
             .len()
             != marker.source_bundle_bytes
-        || sha256_file(&payload_archive_path)
-            .map_err(|error| io_error("verify cached Git payload archive", &payload_archive_path, error))?
-            != marker.payload_archive_sha256
+        || sha256_file(&payload_archive_path).map_err(|error| {
+            io_error(
+                "verify cached Git payload archive",
+                &payload_archive_path,
+                error,
+            )
+        })? != marker.payload_archive_sha256
         || fs::metadata(&payload_archive_path)
-            .map_err(|error| io_error("inspect cached Git payload archive", &payload_archive_path, error))?
+            .map_err(|error| {
+                io_error(
+                    "inspect cached Git payload archive",
+                    &payload_archive_path,
+                    error,
+                )
+            })?
             .len()
             != marker.payload_archive_bytes
         || !has_static_runtime(&marker.runtime_libraries)
@@ -1125,18 +1220,31 @@ fn runtime_library_inventory(root: &Path) -> Result<BTreeMap<String, String>, Gi
             .map_err(|_| GitNativeBuildError::InventoryEscapesRoot(executable.clone()))?
             .to_string_lossy()
             .replace('\\', "/");
-        let output = run_output("inspect native Git runtime dependencies", "ldd", [&executable], None, &[])?;
+        let output = run_output(
+            "inspect native Git runtime dependencies",
+            "ldd",
+            [&executable],
+            None,
+            &[],
+        )?;
         if !output.status.success() {
             let details = format!(
                 "{}\n{}",
                 String::from_utf8_lossy(&output.stdout),
                 String::from_utf8_lossy(&output.stderr),
             );
-            if details.contains("not a dynamic executable") || details.contains("statically linked") {
-                inventory.insert(format!("{relative}:static"), "no dynamic library dependencies".to_owned());
+            if details.contains("not a dynamic executable") || details.contains("statically linked")
+            {
+                inventory.insert(
+                    format!("{relative}:static"),
+                    "no dynamic library dependencies".to_owned(),
+                );
                 continue;
             }
-            return Err(command_failed("inspect native Git runtime dependencies", output));
+            return Err(command_failed(
+                "inspect native Git runtime dependencies",
+                output,
+            ));
         }
         for line in String::from_utf8_lossy(&output.stdout).lines() {
             let line = line.trim();
@@ -1152,7 +1260,10 @@ fn runtime_library_inventory(root: &Path) -> Result<BTreeMap<String, String>, Gi
                         name.trim(),
                     )));
                 }
-                (name.trim().to_owned(), target.split_whitespace().next().unwrap_or_default())
+                (
+                    name.trim().to_owned(),
+                    target.split_whitespace().next().unwrap_or_default(),
+                )
             } else {
                 let path = line.split_whitespace().next().unwrap_or_default();
                 if !path.starts_with('/') {
@@ -1160,18 +1271,28 @@ fn runtime_library_inventory(root: &Path) -> Result<BTreeMap<String, String>, Gi
                         "unrecognized ldd output for {relative}: {line}"
                     )));
                 }
-                (Path::new(path).file_name().unwrap_or_default().to_string_lossy().into_owned(), path)
+                (
+                    Path::new(path)
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    path,
+                )
             };
             let resolved_path = Path::new(resolved);
             if !resolved_path.is_absolute() || !resolved_path.is_file() {
                 return Err(GitNativeBuildError::RuntimeDependencyProbe(format!(
-                    "ldd reported an invalid path for {relative} {}: {resolved:?}", name
+                    "ldd reported an invalid path for {relative} {}: {resolved:?}",
+                    name
                 )));
             }
-            let canonical = fs::canonicalize(resolved_path)
-                .map_err(|source| io_error("resolve native Git runtime library", resolved_path, source))?;
-            let digest = sha256_file(&canonical)
-                .map_err(|source| io_error("hash native Git runtime library", &canonical, source))?;
+            let canonical = fs::canonicalize(resolved_path).map_err(|source| {
+                io_error("resolve native Git runtime library", resolved_path, source)
+            })?;
+            let digest = sha256_file(&canonical).map_err(|source| {
+                io_error("hash native Git runtime library", &canonical, source)
+            })?;
             inventory.insert(
                 format!("{relative}:{name}"),
                 format!("{} sha256:{digest}", canonical.display()),
@@ -1189,7 +1310,8 @@ fn collect_elf_executables(
     let children = fs::read_dir(directory)
         .map_err(|source| io_error("scan Git runtime executables", directory, source))?;
     for child in children {
-        let child = child.map_err(|source| io_error("scan Git runtime executable", directory, source))?;
+        let child =
+            child.map_err(|source| io_error("scan Git runtime executable", directory, source))?;
         let path = child.path();
         let file_type = child
             .file_type()
@@ -1214,7 +1336,11 @@ fn collect_elf_executables(
     Ok(())
 }
 
-fn acquire_source(path: &Path, url: &str, expected_sha256: &str) -> Result<(), GitNativeBuildError> {
+fn acquire_source(
+    path: &Path,
+    url: &str,
+    expected_sha256: &str,
+) -> Result<(), GitNativeBuildError> {
     if path.is_file() {
         match sha256_file(path) {
             Ok(actual) if actual == expected_sha256 => return Ok(()),
@@ -1224,8 +1350,13 @@ fn acquire_source(path: &Path, url: &str, expected_sha256: &str) -> Result<(), G
     let parent = path.parent().ok_or_else(|| {
         GitNativeBuildError::Metadata(format!("source path has no parent: {}", path.display()))
     })?;
-    fs::create_dir_all(parent).map_err(|source| io_error("create source archive directory", parent, source))?;
-    let temporary = parent.join(format!(".{}.{}.download", path.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
+    fs::create_dir_all(parent)
+        .map_err(|source| io_error("create source archive directory", parent, source))?;
+    let temporary = parent.join(format!(
+        ".{}.{}.download",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     let result = (|| {
         let mut response = reqwest::blocking::Client::builder()
             .user_agent("Vapor managed Git source builder")
@@ -1235,17 +1366,24 @@ fn acquire_source(path: &Path, url: &str, expected_sha256: &str) -> Result<(), G
             .send()
             .and_then(reqwest::blocking::Response::error_for_status)
             .map_err(|error| GitNativeBuildError::Download(error.to_string()))?;
-        if response.content_length().is_some_and(|size| size > MAX_SOURCE_ARCHIVE_BYTES) {
+        if response
+            .content_length()
+            .is_some_and(|size| size > MAX_SOURCE_ARCHIVE_BYTES)
+        {
             return Err(GitNativeBuildError::SourceArchiveTooLarge(url.to_owned()));
         }
         let mut file = fs::File::create(&temporary)
             .map_err(|source| io_error("create temporary source archive", &temporary, source))?;
-        let bytes = io::copy(&mut response.by_ref().take(MAX_SOURCE_ARCHIVE_BYTES + 1), &mut file)
-            .map_err(|error| GitNativeBuildError::Download(error.to_string()))?;
+        let bytes = io::copy(
+            &mut response.by_ref().take(MAX_SOURCE_ARCHIVE_BYTES + 1),
+            &mut file,
+        )
+        .map_err(|error| GitNativeBuildError::Download(error.to_string()))?;
         if bytes > MAX_SOURCE_ARCHIVE_BYTES {
             return Err(GitNativeBuildError::SourceArchiveTooLarge(url.to_owned()));
         }
-        file.sync_all().map_err(|source| io_error("sync source archive", &temporary, source))?;
+        file.sync_all()
+            .map_err(|source| io_error("sync source archive", &temporary, source))?;
         let actual_sha256 = sha256_file(&temporary)
             .map_err(|error| GitNativeBuildError::Download(error.to_string()))?;
         if actual_sha256 != expected_sha256 {
@@ -1255,7 +1393,8 @@ fn acquire_source(path: &Path, url: &str, expected_sha256: &str) -> Result<(), G
                 actual: actual_sha256,
             });
         }
-        fs::rename(&temporary, path).map_err(|source| io_error("promote verified source archive", path, source))?;
+        fs::rename(&temporary, path)
+            .map_err(|source| io_error("promote verified source archive", path, source))?;
         Ok(())
     })();
     if result.is_err() {
@@ -1282,16 +1421,28 @@ fn extract_source(
     }
     remove_path(destination)?;
     let parent = destination.parent().ok_or_else(|| {
-        GitNativeBuildError::Metadata(format!("source destination has no parent: {}", destination.display()))
+        GitNativeBuildError::Metadata(format!(
+            "source destination has no parent: {}",
+            destination.display()
+        ))
     })?;
-    fs::create_dir_all(parent).map_err(|source| io_error("create source extraction parent", parent, source))?;
+    fs::create_dir_all(parent)
+        .map_err(|source| io_error("create source extraction parent", parent, source))?;
     validate_archive_paths(archive, expected_top_level, xz)?;
-    fs::create_dir_all(destination).map_err(|source| io_error("create source extraction directory", destination, source))?;
+    fs::create_dir_all(destination)
+        .map_err(|source| io_error("create source extraction directory", destination, source))?;
     let archive_arg = if xz { "-xJf" } else { "-xzf" };
     let output = run_output(
         "extract verified upstream source",
         "tar",
-        [archive_arg, &archive.to_string_lossy(), "-C", &destination.to_string_lossy(), "--strip-components=1", "--no-same-owner"],
+        [
+            archive_arg,
+            &archive.to_string_lossy(),
+            "-C",
+            &destination.to_string_lossy(),
+            "--strip-components=1",
+            "--no-same-owner",
+        ],
         None,
         &[],
     )?;
@@ -1331,7 +1482,12 @@ fn validate_archive_paths(
         let first = components.next();
         if path.is_absolute()
             || !matches!(first, Some(Component::Normal(name)) if name == expected_top_level)
-            || components.any(|component| matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            || components.any(|component| {
+                matches!(
+                    component,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
         {
             return Err(GitNativeBuildError::UnsafeArchivePath(entry.to_owned()));
         }
@@ -1346,16 +1502,23 @@ fn prepend_path(directory: &Path) -> Result<String, GitNativeBuildError> {
     }
     env::join_paths(paths)
         .map(|path| path.to_string_lossy().into_owned())
-        .map_err(|error| GitNativeBuildError::Metadata(format!("could not construct compiler PATH: {error}")))
+        .map_err(|error| {
+            GitNativeBuildError::Metadata(format!("could not construct compiler PATH: {error}"))
+        })
 }
 
-fn program_reports_version(path: &Path, arg: &str, expected: &str) -> Result<bool, GitNativeBuildError> {
+fn program_reports_version(
+    path: &Path,
+    arg: &str,
+    expected: &str,
+) -> Result<bool, GitNativeBuildError> {
     if !path.is_file() {
         return Ok(false);
     }
-    let output = Command::new(path).arg(arg).output().map_err(|source| {
-        io_error("inspect cached native build tool", path, source)
-    })?;
+    let output = Command::new(path)
+        .arg(arg)
+        .output()
+        .map_err(|source| io_error("inspect cached native build tool", path, source))?;
     let text = String::from_utf8_lossy(&output.stdout);
     Ok(output.status.success() && text.lines().any(|line| line.contains(expected)))
 }
@@ -1400,10 +1563,9 @@ where
     for (key, value) in environment {
         command.env(key, value);
     }
-    command.output().map_err(|source| GitNativeBuildError::ProcessStart {
-        operation,
-        source,
-    })
+    command
+        .output()
+        .map_err(|source| GitNativeBuildError::ProcessStart { operation, source })
 }
 
 fn command_failed(operation: &'static str, output: Output) -> GitNativeBuildError {
@@ -1418,7 +1580,8 @@ fn command_failed(operation: &'static str, output: Output) -> GitNativeBuildErro
 }
 
 fn inventory_digest(root: &Path) -> Result<String, GitNativeBuildError> {
-    let root = fs::canonicalize(root).map_err(|source| io_error("resolve Git install inventory", root, source))?;
+    let root = fs::canonicalize(root)
+        .map_err(|source| io_error("resolve Git install inventory", root, source))?;
     let mut entries = Vec::new();
     collect_inventory(&root, &root, &mut entries)?;
     entries.sort_by(|left, right| left.0.cmp(&right.0));
@@ -1437,27 +1600,36 @@ fn collect_inventory(
     directory: &Path,
     entries: &mut Vec<(String, String)>,
 ) -> Result<(), GitNativeBuildError> {
-    let children = fs::read_dir(directory).map_err(|source| io_error("read Git install inventory", directory, source))?;
+    let children = fs::read_dir(directory)
+        .map_err(|source| io_error("read Git install inventory", directory, source))?;
     for child in children {
-        let child = child.map_err(|source| io_error("read Git install inventory entry", directory, source))?;
+        let child = child
+            .map_err(|source| io_error("read Git install inventory entry", directory, source))?;
         let path = child.path();
-        let relative = path.strip_prefix(root).map_err(|_| GitNativeBuildError::InventoryEscapesRoot(path.clone()))?;
+        let relative = path
+            .strip_prefix(root)
+            .map_err(|_| GitNativeBuildError::InventoryEscapesRoot(path.clone()))?;
         let relative = relative.to_string_lossy().replace('\\', "/");
-        let kind = child.file_type().map_err(|source| io_error("inspect Git install inventory entry", &path, source))?;
+        let kind = child
+            .file_type()
+            .map_err(|source| io_error("inspect Git install inventory entry", &path, source))?;
         if kind.is_dir() {
             collect_inventory(root, &path, entries)?;
         } else if kind.is_symlink() {
-            let target = fs::read_link(&path).map_err(|source| io_error("read Git install symlink", &path, source))?;
+            let target = fs::read_link(&path)
+                .map_err(|source| io_error("read Git install symlink", &path, source))?;
             if target.is_absolute() {
                 return Err(GitNativeBuildError::InvalidInstallSymlink(path));
             }
-            let resolved = fs::canonicalize(&path).map_err(|source| io_error("resolve Git install symlink", &path, source))?;
+            let resolved = fs::canonicalize(&path)
+                .map_err(|source| io_error("resolve Git install symlink", &path, source))?;
             if !resolved.starts_with(root) {
                 return Err(GitNativeBuildError::InvalidInstallSymlink(path));
             }
             entries.push((relative, format!("symlink:{}", target.to_string_lossy())));
         } else if kind.is_file() {
-            let contents = fs::read(&path).map_err(|source| io_error("read Git install file", &path, source))?;
+            let contents = fs::read(&path)
+                .map_err(|source| io_error("read Git install file", &path, source))?;
             #[cfg(unix)]
             let executable_bits = {
                 use std::os::unix::fs::PermissionsExt;
@@ -1469,7 +1641,10 @@ fn collect_inventory(
             };
             #[cfg(not(unix))]
             let executable_bits = 0;
-            entries.push((relative, format!("file:{executable_bits:o}:{}", sha256_bytes(&contents))));
+            entries.push((
+                relative,
+                format!("file:{executable_bits:o}:{}", sha256_bytes(&contents)),
+            ));
         } else {
             return Err(GitNativeBuildError::UnsupportedInstallEntry(path));
         }
@@ -1480,12 +1655,15 @@ fn collect_inventory(
 fn write_marker(entry_root: &Path, marker: &BuildMarker) -> Result<(), GitNativeBuildError> {
     let marker_path = entry_root.join(MARKER_NAME);
     let temporary = entry_root.join(format!(".{MARKER_NAME}.{}.tmp", std::process::id()));
-    let text = toml::to_string_pretty(marker)
-        .map_err(|error| GitNativeBuildError::Metadata(format!("could not encode build marker: {error}")))?;
+    let text = toml::to_string_pretty(marker).map_err(|error| {
+        GitNativeBuildError::Metadata(format!("could not encode build marker: {error}"))
+    })?;
     let mut file = fs::File::create(&temporary)
         .map_err(|source| io_error("write Git build marker", &temporary, source))?;
-    file.write_all(text.as_bytes()).map_err(|source| io_error("write Git build marker", &temporary, source))?;
-    file.sync_all().map_err(|source| io_error("sync Git build marker", &temporary, source))?;
+    file.write_all(text.as_bytes())
+        .map_err(|source| io_error("write Git build marker", &temporary, source))?;
+    file.sync_all()
+        .map_err(|source| io_error("sync Git build marker", &temporary, source))?;
     fs::rename(&temporary, &marker_path)
         .map_err(|source| io_error("promote Git build marker", &marker_path, source))
 }
@@ -1495,9 +1673,11 @@ fn remove_path(path: &Path) -> Result<(), GitNativeBuildError> {
         return Ok(());
     }
     if path.is_dir() {
-        fs::remove_dir_all(path).map_err(|source| io_error("remove owned Git build output", path, source))
+        fs::remove_dir_all(path)
+            .map_err(|source| io_error("remove owned Git build output", path, source))
     } else {
-        fs::remove_file(path).map_err(|source| io_error("remove owned Git build output", path, source))
+        fs::remove_file(path)
+            .map_err(|source| io_error("remove owned Git build output", path, source))
     }
 }
 
@@ -1578,48 +1758,160 @@ pub enum GitNativeBuildError {
     ManagedCompilerUnavailable(PathBuf),
     BuildAlreadyRunning(PathBuf),
     Download(String),
-    SourceDigestMismatch { source: String, expected: String, actual: String },
+    SourceDigestMismatch {
+        source: String,
+        expected: String,
+        actual: String,
+    },
     SourceArchiveTooLarge(String),
-    IncompleteSourceTree { archive: PathBuf, expected: PathBuf },
+    IncompleteSourceTree {
+        archive: PathBuf,
+        expected: PathBuf,
+    },
     UnsafeArchivePath(String),
     RuntimeDependencyProbe(String),
     MissingStaticDependency(PathBuf),
-    UnexpectedToolVersion { tool: &'static str, expected: String, path: PathBuf },
-    UnexpectedGitVersion { expected: String, actual: String },
-    UnexpectedGitExecPath { expected: PathBuf, actual: String },
+    UnexpectedToolVersion {
+        tool: &'static str,
+        expected: String,
+        path: PathBuf,
+    },
+    UnexpectedGitVersion {
+        expected: String,
+        actual: String,
+    },
+    UnexpectedGitExecPath {
+        expected: PathBuf,
+        actual: String,
+    },
     IncompleteGitInstall(PathBuf),
     InventoryEscapesRoot(PathBuf),
     InvalidInstallSymlink(PathBuf),
     UnsupportedInstallEntry(PathBuf),
-    ProcessStart { operation: &'static str, source: io::Error },
-    ProcessFailed { operation: &'static str, status: String, details: String },
-    Io { operation: &'static str, path: PathBuf, message: String },
+    ProcessStart {
+        operation: &'static str,
+        source: io::Error,
+    },
+    ProcessFailed {
+        operation: &'static str,
+        status: String,
+        details: String,
+    },
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        message: String,
+    },
     Metadata(String),
 }
 
 impl std::fmt::Display for GitNativeBuildError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedHost => formatter.write_str("the Vapor-managed source Git shadow build currently supports x86-64 Linux only"),
-            Self::ManagedCompilerUnavailable(path) => write!(formatter, "Vapor-managed Zig is unavailable or incomplete at '{}'", path.display()),
-            Self::BuildAlreadyRunning(path) => write!(formatter, "a Git native build is already active in '{}'", path.display()),
-            Self::Download(message) => write!(formatter, "could not acquire pinned Git build source: {message}"),
-            Self::SourceDigestMismatch { source, expected, actual } => write!(formatter, "pinned source digest mismatch for {source}: expected {expected}, got {actual}"),
-            Self::SourceArchiveTooLarge(url) => write!(formatter, "pinned source archive exceeds the size limit: {url}"),
-            Self::IncompleteSourceTree { archive, expected } => write!(formatter, "source archive '{}' did not produce required file '{}'", archive.display(), expected.display()),
-            Self::UnsafeArchivePath(path) => write!(formatter, "upstream source archive contains an unsafe path: {path}"),
-            Self::RuntimeDependencyProbe(message) => write!(formatter, "could not verify the pinned static Git dependencies: {message}"),
-            Self::MissingStaticDependency(path) => write!(formatter, "static Git dependency build did not produce '{}'", path.display()),
-            Self::UnexpectedToolVersion { tool, expected, path } => write!(formatter, "{} at '{}' did not report the expected version {expected}", tool, path.display()),
-            Self::UnexpectedGitVersion { expected, actual } => write!(formatter, "source Git reported '{actual}', expected git version {expected}"),
-            Self::UnexpectedGitExecPath { expected, actual } => write!(formatter, "source Git helper path was '{actual}', expected '{}'", expected.display()),
-            Self::IncompleteGitInstall(path) => write!(formatter, "Git shadow build is missing git or its HTTPS remote helper under '{}'", path.display()),
-            Self::InventoryEscapesRoot(path) => write!(formatter, "Git build inventory entry escapes its install root: '{}'", path.display()),
-            Self::InvalidInstallSymlink(path) => write!(formatter, "Git install contains an absolute, broken, or escaping symlink: '{}'", path.display()),
-            Self::UnsupportedInstallEntry(path) => write!(formatter, "Git install contains an unsupported filesystem entry: '{}'", path.display()),
-            Self::ProcessStart { operation, source } => write!(formatter, "could not {operation}: {source}"),
-            Self::ProcessFailed { operation, status, details } => write!(formatter, "could not {operation} ({status}): {details}"),
-            Self::Io { operation, path, message } => write!(formatter, "could not {operation} at '{}': {message}", path.display()),
+            Self::UnsupportedHost => formatter.write_str(
+                "the Vapor-managed source Git shadow build currently supports x86-64 Linux only",
+            ),
+            Self::ManagedCompilerUnavailable(path) => write!(
+                formatter,
+                "Vapor-managed Zig is unavailable or incomplete at '{}'",
+                path.display()
+            ),
+            Self::BuildAlreadyRunning(path) => write!(
+                formatter,
+                "a Git native build is already active in '{}'",
+                path.display()
+            ),
+            Self::Download(message) => write!(
+                formatter,
+                "could not acquire pinned Git build source: {message}"
+            ),
+            Self::SourceDigestMismatch {
+                source,
+                expected,
+                actual,
+            } => write!(
+                formatter,
+                "pinned source digest mismatch for {source}: expected {expected}, got {actual}"
+            ),
+            Self::SourceArchiveTooLarge(url) => write!(
+                formatter,
+                "pinned source archive exceeds the size limit: {url}"
+            ),
+            Self::IncompleteSourceTree { archive, expected } => write!(
+                formatter,
+                "source archive '{}' did not produce required file '{}'",
+                archive.display(),
+                expected.display()
+            ),
+            Self::UnsafeArchivePath(path) => write!(
+                formatter,
+                "upstream source archive contains an unsafe path: {path}"
+            ),
+            Self::RuntimeDependencyProbe(message) => write!(
+                formatter,
+                "could not verify the pinned static Git dependencies: {message}"
+            ),
+            Self::MissingStaticDependency(path) => write!(
+                formatter,
+                "static Git dependency build did not produce '{}'",
+                path.display()
+            ),
+            Self::UnexpectedToolVersion {
+                tool,
+                expected,
+                path,
+            } => write!(
+                formatter,
+                "{} at '{}' did not report the expected version {expected}",
+                tool,
+                path.display()
+            ),
+            Self::UnexpectedGitVersion { expected, actual } => write!(
+                formatter,
+                "source Git reported '{actual}', expected git version {expected}"
+            ),
+            Self::UnexpectedGitExecPath { expected, actual } => write!(
+                formatter,
+                "source Git helper path was '{actual}', expected '{}'",
+                expected.display()
+            ),
+            Self::IncompleteGitInstall(path) => write!(
+                formatter,
+                "Git shadow build is missing git or its HTTPS remote helper under '{}'",
+                path.display()
+            ),
+            Self::InventoryEscapesRoot(path) => write!(
+                formatter,
+                "Git build inventory entry escapes its install root: '{}'",
+                path.display()
+            ),
+            Self::InvalidInstallSymlink(path) => write!(
+                formatter,
+                "Git install contains an absolute, broken, or escaping symlink: '{}'",
+                path.display()
+            ),
+            Self::UnsupportedInstallEntry(path) => write!(
+                formatter,
+                "Git install contains an unsupported filesystem entry: '{}'",
+                path.display()
+            ),
+            Self::ProcessStart { operation, source } => {
+                write!(formatter, "could not {operation}: {source}")
+            }
+            Self::ProcessFailed {
+                operation,
+                status,
+                details,
+            } => write!(formatter, "could not {operation} ({status}): {details}"),
+            Self::Io {
+                operation,
+                path,
+                message,
+            } => write!(
+                formatter,
+                "could not {operation} at '{}': {message}",
+                path.display()
+            ),
             Self::Metadata(message) => formatter.write_str(message),
         }
     }

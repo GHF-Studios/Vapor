@@ -1,14 +1,14 @@
 //! Installation-owned external development tools.
 //!
-//! Managed tools are disposable local realizations of an explicit tool/version
-//! requirement. A discovered PATH executable or user override may satisfy a
-//! command, but it does not become Vapor-owned state merely because it was found.
+//! Managed tools are Vapor-owned realizations of explicit tool/version
+//! requirements. A host PATH executable never satisfies a managed-tool
+//! requirement; external providers must be selected deliberately by a
+//! tool-specific API and cannot satisfy clean setup, release, or CI readiness.
 
 use crate::{HostCapability, HostEnvironment};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::Deserialize;
-use std::env;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read};
@@ -96,10 +96,18 @@ pub fn find_executable(path: &Path, executable_names: &[String]) -> Option<PathB
     None
 }
 
-pub fn find_executable_on_path(executable_names: &[String]) -> Option<PathBuf> {
-    let path = env::var_os("PATH")?;
-
-    env::split_paths(&path).find_map(|directory| find_executable(&directory, executable_names))
+/// Find a managed executable by checking its provider-owned locations in order.
+///
+/// This helper never consults the host `PATH`; callers must supply the roots
+/// that their provider owns and trusts.
+pub fn find_executable_in_roots<I, P>(roots: I, executable_names: &[String]) -> Option<PathBuf>
+where
+    I: IntoIterator<Item = P>,
+    P: AsRef<Path>,
+{
+    roots
+        .into_iter()
+        .find_map(|root| find_executable(root.as_ref(), executable_names))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,10 +263,12 @@ fn sha256_file(path: &Path) -> Result<String, ManagedToolError> {
     let mut buffer = [0_u8; 64 * 1024];
 
     loop {
-        let count = file.read(&mut buffer).map_err(|source| ManagedToolError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
+        let count = file
+            .read(&mut buffer)
+            .map_err(|source| ManagedToolError::Io {
+                path: path.to_path_buf(),
+                source,
+            })?;
         if count == 0 {
             break;
         }

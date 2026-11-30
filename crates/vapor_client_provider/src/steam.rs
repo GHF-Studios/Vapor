@@ -25,24 +25,18 @@ pub fn executable(paths: &EnvironmentPaths) -> Result<PathBuf, String> {
     executable_for_installation(paths.installation())
 }
 
-/// Locate SteamCMD in persistent Vapor User Data, accepting legacy app-local installs.
+/// Locate SteamCMD only in persistent Vapor User Data.
 pub fn executable_for_installation(installation: &InstallationPaths) -> Result<PathBuf, String> {
-    let root = installation.root();
     let user_data = installation.user_data_root();
     let names = if cfg!(windows) {
         vec!["steamcmd.exe"]
     } else {
         vec!["steamcmd", "steamcmd.sh"]
     };
-    [
-        user_data.join("tools/steamcmd"),
-        root.join("tools/steamcmd"),
-        root.join("steam/steamcmd"),
-    ]
-    .into_iter()
-    .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
-    .find(|path| path.is_file())
-    .ok_or_else(|| "SteamCMD is not installed in Vapor User Data".to_owned())
+    let roots = [user_data.join("tools/steamcmd")];
+    let names = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    vapor_core::managed_tool::find_executable_in_roots(roots, &names)
+        .ok_or_else(|| "SteamCMD is not installed in Vapor User Data".to_owned())
 }
 
 /// Options for a SteamPipe publication attempt.

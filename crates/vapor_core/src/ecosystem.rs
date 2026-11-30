@@ -294,17 +294,24 @@ fn prepare_destination(
         source,
     })?;
 
-    let installation =
+    let installation_root =
         fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
 
-    let managed_sources = installation.join("sources");
+    let managed_sources = installation
+        .sources_root()
+        .map_err(EcosystemError::Source)?;
+    let managed_sources = fs::canonicalize(&managed_sources).unwrap_or(managed_sources);
+    let user_data = installation.user_data_root();
+    let user_data_root = fs::canonicalize(&user_data).unwrap_or(user_data);
     let is_managed_source_destination = destination.starts_with(&managed_sources);
-    if (destination.starts_with(&installation) || installation.starts_with(&destination))
-        && !is_managed_source_destination
-    {
+    let overlaps_installation =
+        destination.starts_with(&installation_root) || installation_root.starts_with(&destination);
+    let overlaps_user_data =
+        destination.starts_with(&user_data_root) || user_data_root.starts_with(&destination);
+    if overlaps_user_data || (overlaps_installation && !is_managed_source_destination) {
         return Err(EcosystemError::OverlapsInstallation {
             destination,
-            installation,
+            installation: installation_root,
         });
     }
 
@@ -585,7 +592,6 @@ impl fmt::Display for EcosystemError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Registry(error) => error.fmt(formatter),
-
             Self::CurrentDirectory(error) => {
                 write!(formatter, "failed to determine current directory: {error}")
             }
@@ -684,7 +690,7 @@ impl fmt::Display for EcosystemError {
             } => {
                 write!(
                     formatter,
-                    "source destination `{}` overlaps Vapor home `{}`; only the managed `sources` directory may contain checkouts",
+                    "source destination `{}` overlaps a Vapor runtime or User Data root `{}`; checkouts belong beneath the separate canonical sources directory",
                     destination.display(),
                     installation.display()
                 )

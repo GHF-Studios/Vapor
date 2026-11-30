@@ -67,7 +67,7 @@ pub struct CleanupCandidate {
     pub label: String,
     /// Human-readable group, such as build cache or Cargo registry.
     pub category: String,
-    /// Path relative to Vapor home.
+    /// Path relative to the owning Vapor home or canonical sources root.
     pub relative_path: String,
     /// Measured logical file size.
     pub bytes: u64,
@@ -207,7 +207,10 @@ pub fn inspect(installation: &VaporInstallation) -> Result<StorageInventory, Str
             &mut scan_incomplete,
         );
     }
-    discover_source_targets(&home, &mut candidates, &mut scan_incomplete);
+    let sources_root = installation
+        .sources_root()
+        .map_err(|error| format!("cannot resolve canonical Vapor sources: {error}"))?;
+    discover_source_targets(&sources_root, &mut candidates, &mut scan_incomplete);
     candidates.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
 
     Ok(StorageInventory {
@@ -263,11 +266,23 @@ pub fn remove(
     }
 
     let home = inventory.home;
-    let relative = candidate
-        .path
-        .strip_prefix(&home)
-        .map_err(|_| "cleanup item resolved outside Vapor home; nothing was deleted".to_owned())?;
-    let mut ancestor = home.clone();
+    let sources_root = installation
+        .sources_root()
+        .map_err(|error| format!("cannot resolve canonical Vapor sources: {error}"))?;
+    let allowed_root = if candidate.path.starts_with(&home) {
+        home.clone()
+    } else if candidate.path.starts_with(&sources_root) {
+        fs::canonicalize(&sources_root)
+            .map_err(|error| format!("cannot resolve canonical Vapor sources: {error}"))?
+    } else {
+        return Err(
+            "cleanup item resolved outside Vapor-managed roots; nothing was deleted".to_owned(),
+        );
+    };
+    let relative = candidate.path.strip_prefix(&allowed_root).map_err(|_| {
+        "cleanup item resolved outside its managed root; nothing was deleted".to_owned()
+    })?;
+    let mut ancestor = allowed_root.clone();
     let components = relative.components().collect::<Vec<_>>();
     for (index, component) in components.iter().enumerate() {
         ancestor.push(component.as_os_str());
@@ -287,8 +302,10 @@ pub fn remove(
     }
     let target = fs::canonicalize(&candidate.path)
         .map_err(|error| format!("cannot resolve cleanup item: {error}"))?;
-    if target == home || !target.starts_with(&home) {
-        return Err("cleanup item resolved outside Vapor home; nothing was deleted".to_owned());
+    if target == allowed_root || !target.starts_with(&allowed_root) {
+        return Err(
+            "cleanup item resolved outside its managed root; nothing was deleted".to_owned(),
+        );
     }
 
     let latest_size = tree_size(&target);
@@ -406,15 +423,22 @@ fn add_child_candidates(
     }
 }
 
-fn discover_source_targets(home: &Path, output: &mut Vec<CleanupCandidate>, incomplete: &mut bool) {
-    let sources = home.join("sources");
-    let Ok(metadata) = fs::symlink_metadata(&sources) else {
+fn discover_source_targets(
+    sources: &Path,
+    output: &mut Vec<CleanupCandidate>,
+    incomplete: &mut bool,
+) {
+    let Ok(metadata) = fs::symlink_metadata(sources) else {
         return;
     };
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return;
     }
-    let mut pending = vec![sources];
+    let Ok(sources) = fs::canonicalize(sources) else {
+        *incomplete = true;
+        return;
+    };
+    let mut pending = vec![sources.clone()];
     while let Some(directory) = pending.pop() {
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
@@ -442,8 +466,8 @@ fn discover_source_targets(home: &Path, output: &mut Vec<CleanupCandidate>, inco
                     .is_some_and(|parent| parent.join("Cargo.toml").is_file())
             {
                 let relative_path = path
-                    .strip_prefix(home)
-                    .map(|path| path.to_string_lossy().replace('\\', "/"));
+                    .strip_prefix(&sources)
+                    .map(|path| format!("sources/{}", path.to_string_lossy().replace('\\', "/")));
                 if let Ok(relative_path) = relative_path {
                     let size = tree_size(&path);
                     *incomplete |= size.incomplete;

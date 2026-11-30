@@ -92,7 +92,11 @@ impl RustToolchainCommandEnvironment {
                 command.env_remove(name);
             }
         }
-        let host_target = crate::HostTarget::current()
+        let host = crate::HostTarget::current().ok();
+        let host_target = host
+            .and_then(|target| target.rustup_host_triple())
+            .unwrap_or("unsupported-host");
+        let runtime_target = host
             .map(|target| target.triple())
             .unwrap_or("unsupported-host");
         command
@@ -104,7 +108,8 @@ impl RustToolchainCommandEnvironment {
             .env("RUSTDOC", &self.rustdoc)
             .env(
                 "CARGO_TARGET_DIR",
-                self.data_root.join("cache/build").join(host_target),
+                crate::cargo::core_cargo_target_dir(&self.data_root, host_target, runtime_target)
+                    .expect("managed Cargo host and runtime target form a safe build-cache path"),
             )
             .env("VAPOR_USER_DATA_ROOT", &self.data_root)
             .env_remove("RUSTC_WRAPPER")
@@ -176,6 +181,10 @@ pub struct ManagedToolchain {
 
     pub rustup_home: PathBuf,
     pub cargo_home: PathBuf,
+    /// Rust compiler host triple selected by the pinned toolchain (for example
+    /// Windows MSVC even when Vapor itself uses the GNU/LLVM ABI).
+    pub host_triple: &'static str,
+    /// Runtime target used by this Vapor installation's native operations.
     pub build_target: &'static str,
 
     pub pin: ToolchainPin,
@@ -282,6 +291,7 @@ impl ManagedToolchain {
             installation_source: installation.root_source,
             rustup_home,
             cargo_home,
+            host_triple: host,
             build_target,
             pin,
             cargo_path: bin.join(executable_name("cargo")),
@@ -581,9 +591,7 @@ impl ManagedToolchain {
                     let remaining = MAX_RUSTUP_FAILURE_OUTPUT_BYTES - failure_output.len();
                     let end = entry
                         .char_indices()
-                        .take_while(|(index, character)| {
-                            *index + character.len_utf8() <= remaining
-                        })
+                        .take_while(|(index, character)| *index + character.len_utf8() <= remaining)
                         .map(|(index, character)| index + character.len_utf8())
                         .last()
                         .unwrap_or(0);
@@ -607,10 +615,7 @@ impl ManagedToolchain {
                 )));
             }
 
-            let cargo_rustup = self
-                .cargo_home
-                .join("bin")
-                .join(executable_name("rustup"));
+            let cargo_rustup = self.cargo_home.join("bin").join(executable_name("rustup"));
             if !fs::symlink_metadata(&cargo_rustup)
                 .is_ok_and(|metadata| metadata.file_type().is_file())
             {
@@ -744,10 +749,12 @@ fn install_managed_executable(source: &Path, destination: &Path) -> Result<(), T
             path: staged.clone(),
             source,
         })?;
-        staged_file.sync_all().map_err(|source| ToolchainError::Io {
-            path: staged.clone(),
-            source,
-        })?;
+        staged_file
+            .sync_all()
+            .map_err(|source| ToolchainError::Io {
+                path: staged.clone(),
+                source,
+            })?;
         drop(staged_file);
         make_executable(&staged)?;
 

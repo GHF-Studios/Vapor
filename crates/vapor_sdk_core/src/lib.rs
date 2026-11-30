@@ -40,8 +40,8 @@ pub use vapor_core::ChildContentRef;
 pub use vapor_core::GitNativeBuildReport;
 pub use vapor_core::GitWindowsArchiveReport;
 pub use workspace::{
-    WorkspaceCargoReport, WorkspaceCommand, WorkspaceCommandError, WorkspaceDeployReport,
-    WorkspaceStatusReport, WorkspaceSyncReport, workspace_build, workspace_build_release,
-    workspace_check, workspace_deploy, workspace_fmt, workspace_resolve_lockfile,
-    workspace_status, workspace_sync, workspace_test,
+    LockfileRefreshMode, WorkspaceCargoReport, WorkspaceCommand, WorkspaceCommandError,
+    WorkspaceDeployReport, WorkspaceStatusReport, WorkspaceSyncReport, workspace_build,
+    workspace_build_release, workspace_check, workspace_deploy, workspace_fmt,
+    workspace_resolve_lockfile, workspace_status, workspace_sync, workspace_test,
 };

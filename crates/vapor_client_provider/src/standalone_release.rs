@@ -173,11 +173,7 @@ fn stage_into(
         }
     }
 
-    crate::release::promotion::stage_release_for_targets(
-        manifest,
-        targets,
-        staging_root,
-    )
+    crate::release::promotion::stage_release_for_targets(manifest, targets, staging_root)
 }
 
 #[cfg(unix)]

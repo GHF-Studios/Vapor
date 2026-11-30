@@ -3,17 +3,18 @@
 #![forbid(unsafe_code)]
 
 pub mod authored_manifest;
+pub mod build_snapshot;
 pub mod cargo;
 pub mod cargo_reconciliation;
 pub mod content;
 pub mod cross_target_toolchain;
 pub mod developer_environment;
-pub mod git_provider;
-pub mod git_native_build;
-pub mod git_windows_archive;
 pub mod development;
 pub mod distribution;
 pub mod ecosystem;
+pub mod git_native_build;
+pub mod git_provider;
+pub mod git_windows_archive;
 pub mod host;
 pub mod ide;
 pub mod ide_host;
@@ -21,21 +22,22 @@ pub mod identity;
 pub mod install;
 pub mod installation;
 pub mod local;
-pub mod managed_git;
 pub mod maintenance;
+pub mod managed_git;
 pub mod managed_process;
 pub mod managed_tool;
 pub mod manifest;
 pub mod operation;
-pub mod profiling;
 pub mod product_layout;
-pub mod release;
+pub mod profiling;
 pub mod registry;
+pub mod release;
 pub mod resolution;
 pub mod role;
 pub mod run;
 pub mod source;
 pub mod storage;
+pub mod steamcmd;
 pub mod superworkspace;
 pub mod target;
 pub mod toolchain;
@@ -67,13 +69,13 @@ pub use content::{
 };
 
 pub use development::{
-    BuiltBinary, DeployedBinary, DevelopmentError, DevelopmentOperation, EcosystemBuildReport,
-    EcosystemDeploymentReport, LocalClientDeploymentOutcome, LocalDeploymentAuthority,
-    build_workspace_deployment_authority, build_workspace_deployment_inputs, deploy_client_locally,
-    deploy_workspace, deploy_workspace_from_authority, development_target_dir,
-    local_deployment_authority_active, run_workspace_deployment_authority, run_workspace_operation,
-    run_workspace_operation_at, run_workspace_operation_at_with_context,
-    run_workspace_operation_with_context,
+    BuiltBinary, DeployedBinary, DevelopmentBuildProfile, DevelopmentError, DevelopmentOperation,
+    EcosystemBuildReport, EcosystemDeploymentReport, LocalClientDeploymentOutcome,
+    LocalDeploymentAuthority, build_workspace_deployment_authority,
+    build_workspace_deployment_inputs, deploy_client_locally, deploy_workspace,
+    deploy_workspace_from_authority, development_target_dir, local_deployment_authority_active,
+    run_workspace_deployment_authority, run_workspace_operation, run_workspace_operation_at,
+    run_workspace_operation_at_with_context, run_workspace_operation_with_context,
 };
 
 pub use developer_environment::{
@@ -82,6 +84,7 @@ pub use developer_environment::{
 };
 
 pub use managed_git::{ManagedGitError, ManagedGitReport};
+pub use steamcmd::{ManagedSteamCmd, ManagedSteamCmdRepair, SteamCmdError};
 
 pub use ecosystem::{
     AcquiredRepository, EcosystemAcquisitionReport, EcosystemBootstrap, EcosystemError,
@@ -123,14 +126,12 @@ pub use maintenance::{
 
 pub use managed_tool::{
     ManagedToolError, ManagedToolRequest, ReleaseAssetStatus,
-    download_verified_github_release_asset, find_executable, find_executable_on_path,
-    github_release_client,
+    download_verified_github_release_asset, find_executable, github_release_client,
 };
 
 pub use git_native_build::{GitNativeBuildError, GitNativeBuildReport, build_linux_shadow};
 pub use git_windows_archive::{
-    GitWindowsArchiveError, GitWindowsArchiveReport, MinGitPackageVersion,
-    inspect_windows_mingit,
+    GitWindowsArchiveError, GitWindowsArchiveReport, MinGitPackageVersion, inspect_windows_mingit,
 };
 
 pub use manifest::{ContentHeader, ContentManifest, ManifestError, parse_content_manifest};
@@ -167,8 +168,8 @@ pub use profiling::{
 };
 
 pub use product_layout::{
-    user_data_root, ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError,
-    RELEASES_DIRECTORY, StandaloneProductLayout, VaporUserDataLayout,
+    ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError, RELEASES_DIRECTORY,
+    StandaloneProductLayout, VaporUserDataLayout, user_data_root,
 };
 
 pub use role::{
@@ -197,9 +198,8 @@ pub use tracy::{ManagedTracyRepair, ManagedTracyToolset, TRACY_PROFILER_VERSION,
 pub use uninstall::{
     UninstallError, UninstallOptions, UninstallReport, VaporDataErasurePlan,
     VaporDataErasureReport, erase_all_vapor_data, erase_all_vapor_data_from_plan,
-    plan_vapor_data_erasure,
-    remove_standalone_machine_integration,
-    uninstall_installation, uninstall_installation_for,
+    plan_vapor_data_erasure, remove_standalone_machine_integration, uninstall_installation,
+    uninstall_installation_for,
 };
 
 pub use workspace::{

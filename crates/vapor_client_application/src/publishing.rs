@@ -522,7 +522,9 @@ fn stage_application_release_with_manifest(
                 manifest
                     .application()
                     .depot_id(depot.kind())
-                    .ok_or_else(|| format!("staged {} depot is not configured", depot.kind().label()))
+                    .ok_or_else(|| {
+                        format!("staged {} depot is not configured", depot.kind().label())
+                    })
             })
             .collect::<Result<Vec<_>, _>>()?,
         runtime_targets: runtime_targets.to_vec(),

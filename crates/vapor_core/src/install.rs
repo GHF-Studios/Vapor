@@ -6,7 +6,7 @@
 
 use crate::{
     SourceError, SuperworkspaceError, VAPOR_HOME_ENV, VaporInstallation, VaporSuperworkspace,
-    configure_superworkspace, source_state,
+    configure_superworkspace,
 };
 use std::env;
 use std::fmt;
@@ -54,21 +54,10 @@ pub fn install_installation_for(
 pub fn ensure_canonical_superworkspace(
     installation: &VaporInstallation,
 ) -> Result<VaporSuperworkspace, InstallError> {
-    let state = source_state(installation).map_err(InstallError::Source)?;
-    let root = state
-        .superworkspace
-        .unwrap_or_else(|| installation.root.clone());
-
+    let root = installation
+        .superworkspace_root()
+        .map_err(InstallError::Source)?;
     configure_superworkspace(installation, &root).map_err(InstallError::Source)
-}
-
-fn default_superworkspace_root() -> Result<PathBuf, InstallError> {
-    VaporInstallation::default_home_root()
-        .map(|root| root.join("sources"))
-        .map_err(|error| match error {
-            crate::InstallationError::HomeUnavailable => InstallError::HomeUnavailable,
-            other => InstallError::Installation(other),
-        })
 }
 
 fn install_machine_integration(
@@ -267,13 +256,13 @@ Write-Output 'registered'
     let output = crate::managed_process::background_command(
         crate::managed_process::windows_powershell_executable(),
     )
-        .args(["-NoProfile", "-NonInteractive", "-Command"])
-        .arg(command)
-        .output()
-        .map_err(|source| InstallError::CommandStart {
-            command: "PowerShell user environment setup".to_owned(),
-            source,
-        })?;
+    .args(["-NoProfile", "-NonInteractive", "-Command"])
+    .arg(command)
+    .output()
+    .map_err(|source| InstallError::CommandStart {
+        command: "PowerShell user environment setup".to_owned(),
+        source,
+    })?;
 
     if !output.status.success() {
         return Err(InstallError::CommandFailed {

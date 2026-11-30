@@ -8,7 +8,7 @@ use crate::{
     discovery::{EnvironmentPaths, ensure_contained},
     managed_cargo::ApplicationCargo,
     process_output,
-    target::{host_rust_target, host_runtime_target},
+    target::host_rust_target,
     workspace::{CargoProject, WorkspaceManifest},
 };
 use std::{
@@ -195,7 +195,6 @@ fn run_step(
         Option<String>,
     ),
 ) -> Result<(), String> {
-    let installation = paths.installation();
     let source_manifest = paths.source().root().join(project.manifest());
     let working_directory = source_manifest.parent().ok_or_else(|| {
         format!(
@@ -203,15 +202,8 @@ fn run_step(
             source_manifest.display()
         )
     })?;
-    let output_profile = if matches!(step, BuildStep::Release) {
-        "release"
-    } else {
-        "dev"
-    };
-    let target_directory = installation
-        .output_root()
-        .join(output_profile)
-        .join(project.name());
+    let _cache_lock = crate::workspace_build::lock_project_cargo_targets(paths, project)?;
+    let target_directory = crate::workspace_build::cargo_target_directory(paths, project, target)?;
     let mut command = toolchain.command();
     command.args(step.cargo_args(target));
     if !matches!(step, BuildStep::Fmt) {
@@ -224,7 +216,7 @@ fn run_step(
         .env("CARGO_TARGET_DIR", target_directory);
     if matches!(step, BuildStep::Fmt) {
         command.args(["--", "--check"]);
-    } else if target != host_runtime_target() {
+    } else {
         cross_toolchain::configure_linker_env(
             &mut command,
             paths.installation().user_data_root(),
@@ -269,6 +261,9 @@ fn run_step(
         )
     })?;
     if status.success() {
+        if matches!(step, BuildStep::Release) {
+            crate::workspace_build::materialize_project_outputs(paths, project, target, "release")?;
+        }
         Ok(())
     } else {
         Err(format!(
@@ -340,12 +335,11 @@ fn promote_release_outputs(
 }
 
 fn release_output_root(output: &Path, project: &str, target: &str) -> PathBuf {
-    let root = output.join("release").join(project);
-    if target == host_runtime_target() {
-        root.join("release")
-    } else {
-        root.join(target).join("release")
-    }
+    output
+        .join("release")
+        .join(project)
+        .join(target)
+        .join("release")
 }
 
 fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
@@ -420,12 +414,12 @@ mod target_tests {
     }
 
     #[test]
-    fn release_promotion_uses_triple_layout_for_runtime_targets() {
+    fn release_promotion_uses_explicit_target_layout_for_all_runtime_targets() {
         let installation = Path::new("/vapor");
         let host = crate::host_runtime_target();
         assert_eq!(
             release_output_root(installation, "vapor", &host),
-            Path::new("/vapor/release/vapor/release")
+            Path::new("/vapor/release/vapor/x86_64-unknown-linux-gnu/release")
         );
         assert_eq!(
             release_output_root(installation, "vapor", "x86_64-pc-windows-gnullvm"),

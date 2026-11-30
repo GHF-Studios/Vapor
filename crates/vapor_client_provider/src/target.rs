@@ -1,8 +1,6 @@
 //! Shared Rust runtime target vocabulary for packaging and distribution.
 
 pub use vapor_core::target::{LINUX_GNU_TARGET, WINDOWS_GNU_TARGET};
-#[cfg(test)]
-use vapor_core::target::SUPPORTED_RUNTIME_TARGETS;
 
 /// Resolve the Rust compiler host triple for the installed toolchain.
 pub fn host_rust_target() -> String {
@@ -48,6 +46,7 @@ pub fn validate_runtime_target(target: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{host_runtime_target, host_rust_target, validate_runtime_target};
+    use vapor_core::target::SUPPORTED_RUNTIME_TARGETS;
 
     #[test]
     fn host_mapping_always_produces_an_accepted_target() {

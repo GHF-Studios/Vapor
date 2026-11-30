@@ -273,12 +273,29 @@ fn run_workspace_configuration_with_callbacks(
     let project = select_project(workspace, &configuration)?;
     let toolchain =
         ManagedToolchain::for_workspace(workspace).map_err(DevelopmentRunError::Toolchain)?;
+    let _cache_lock = crate::cargo::lock_cargo_workspace(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        &project.cargo_target_id,
+    )
+    .map_err(|source| DevelopmentRunError::Io {
+        path: toolchain.data_root.join("cache/build-locks"),
+        source,
+    })?;
 
     let mut command = toolchain
         .cargo_command()
         .map_err(DevelopmentRunError::Toolchain)?;
+    crate::cross_target_toolchain::configure_runtime_target_linker_env(
+        &mut command,
+        &toolchain.data_root,
+        toolchain.build_target,
+    )
+    .map_err(|error| DevelopmentRunError::Process(error.to_string()))?;
     command
         .arg("run")
+        .arg("--target")
+        .arg(toolchain.build_target)
         .args(["--manifest-path", "Cargo.toml"])
         .env(
             "CARGO_TARGET_DIR",

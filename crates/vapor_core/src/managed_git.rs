@@ -37,17 +37,18 @@ pub struct ManagedGitReport {
     pub changed: bool,
 }
 
-/// Ensure that Developer setup has a working explicitly selected Git provider.
+/// Ensure that Developer setup has the verified Vapor-managed Git provider.
 ///
-/// A valid environment override or linked provider remains authoritative. If
-/// neither exists, Git is fetched from the signed stable release and installed
-/// transactionally under `User Data/tools/git`.
+/// Explicit environment overrides and linked providers remain available to
+/// operator-directed Git commands, but do not satisfy Developer setup. The
+/// signed stable release is installed transactionally under `User Data/tools/git`
+/// whenever that managed realization is missing or invalid.
 pub fn ensure_installed(
     installation: &VaporInstallation,
     mut report_progress: impl FnMut(&str),
 ) -> Result<ManagedGitReport, ManagedGitError> {
     let user_data = installation.user_data_root();
-    let existing = git_provider::resolve(&user_data, &installation.state_root());
+    let existing = git_provider::resolve_managed(&user_data);
     if let Ok(provider) = &existing {
         return Ok(ManagedGitReport {
             version: provider_version(provider)?,
@@ -56,18 +57,10 @@ pub fn ensure_installed(
         });
     }
 
-    let environment_provider = env::var_os("VAPOR_GIT").is_some_and(|value| !value.is_empty());
-    let linked_provider = git_provider::linked_path(&installation.state_root())
-        .map_err(ManagedGitError::Provider)?
-        .is_some();
-    if environment_provider || linked_provider {
-        return Err(ManagedGitError::Provider(existing.err().unwrap_or_else(|| "explicit provider could not be resolved".to_owned())));
-    }
-
     report_progress("Verifying signed Vapor-managed Git release");
     let client = release_client()?;
-    let platform = vapor_product_layout::current_platform_id()
-        .ok_or(ManagedGitError::UnsupportedPlatform)?;
+    let platform =
+        vapor_product_layout::current_platform_id().ok_or(ManagedGitError::UnsupportedPlatform)?;
     let manifest = fetch_manifest(&client, platform)?;
     let git = manifest
         .managed_git
@@ -84,7 +77,8 @@ pub fn ensure_installed(
     let archive_path = stage.path.join("git.tar.gz");
     download_verified(&client, git, &archive_path)?;
     let payload = stage.path.join("payload");
-    fs::create_dir(&payload).map_err(|source| io_error("create Git extraction staging directory", &payload, source))?;
+    fs::create_dir(&payload)
+        .map_err(|source| io_error("create Git extraction staging directory", &payload, source))?;
 
     report_progress("Extracting and validating Git payload");
     extract_payload(&archive_path, &payload)?;
@@ -92,8 +86,7 @@ pub fn ensure_installed(
 
     report_progress("Activating Vapor-managed Git");
     activate(&payload, &target, &tools_root)?;
-    let provider = git_provider::resolve(&user_data, &installation.state_root())
-        .map_err(ManagedGitError::Provider)?;
+    let provider = git_provider::resolve_managed(&user_data).map_err(ManagedGitError::Provider)?;
     let version = provider_version(&provider)?;
     Ok(ManagedGitReport {
         version,
@@ -111,7 +104,10 @@ fn release_client() -> Result<Client, ManagedGitError> {
         .map_err(ManagedGitError::Network)
 }
 
-fn fetch_manifest(client: &Client, platform: &str) -> Result<VerifiedReleaseManifest, ManagedGitError> {
+fn fetch_manifest(
+    client: &Client,
+    platform: &str,
+) -> Result<VerifiedReleaseManifest, ManagedGitError> {
     let feed = format!(
         "{}/api/updates/v1/vapor/{CHANNEL}/{platform}/latest.json",
         release::RELEASE_ORIGIN
@@ -132,7 +128,10 @@ fn fetch_manifest(client: &Client, platform: &str) -> Result<VerifiedReleaseMani
 
 fn read_bounded(client: &Client, url: &str, limit: u64) -> Result<Vec<u8>, ManagedGitError> {
     let mut response = successful_response(client.get(url).send(), url)?;
-    if response.content_length().is_some_and(|length| length > limit) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
         return Err(ManagedGitError::MetadataTooLarge);
     }
     let mut bytes = Vec::new();
@@ -157,7 +156,9 @@ fn download_verified(
         .content_length()
         .is_some_and(|length| length != git.artifact.size)
     {
-        return Err(ManagedGitError::InvalidPayload("Content-Length differs from the signed size"));
+        return Err(ManagedGitError::InvalidPayload(
+            "Content-Length differs from the signed size",
+        ));
     }
     let mut output = OpenOptions::new()
         .write(true)
@@ -174,10 +175,16 @@ fn download_verified(
         .and_then(|_| output.sync_all())
         .map_err(|source| io_error("flush staged Git archive", destination, source))?;
     if copied != git.artifact.size {
-        return Err(ManagedGitError::InvalidPayload("downloaded size differs from the signed size"));
+        return Err(ManagedGitError::InvalidPayload(
+            "downloaded size differs from the signed size",
+        ));
     }
-    release::verify_artifact(File::open(destination).map_err(|source| io_error("reopen staged Git archive", destination, source))?, &git.artifact)
-        .map_err(ManagedGitError::ReleaseVerification)
+    release::verify_artifact(
+        File::open(destination)
+            .map_err(|source| io_error("reopen staged Git archive", destination, source))?,
+        &git.artifact,
+    )
+    .map_err(ManagedGitError::ReleaseVerification)
 }
 
 fn successful_response(
@@ -185,7 +192,9 @@ fn successful_response(
     url: &str,
 ) -> Result<Response, ManagedGitError> {
     let response = result.map_err(ManagedGitError::Network)?;
-    if response.url().scheme() != "https" || response.url().host_str() != Some("vapor.ghf-studios.site") {
+    if response.url().scheme() != "https"
+        || response.url().host_str() != Some("vapor.ghf-studios.site")
+    {
         return Err(ManagedGitError::UntrustedOrigin);
     }
     if !response.status().is_success() {
@@ -198,7 +207,8 @@ fn successful_response(
 }
 
 fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), ManagedGitError> {
-    let archive = File::open(archive_path).map_err(|source| io_error("open verified Git archive", archive_path, source))?;
+    let archive = File::open(archive_path)
+        .map_err(|source| io_error("open verified Git archive", archive_path, source))?;
     let mut archive = Archive::new(GzDecoder::new(archive));
     let entries = archive.entries().map_err(ManagedGitError::Archive)?;
     let mut seen = HashSet::new();
@@ -218,7 +228,9 @@ fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), Manage
         let path = entry.path().map_err(ManagedGitError::Archive)?;
         let relative = safe_archive_path(&path)?;
         if relative.as_os_str().is_empty() {
-            if kind == EntryType::Directory { continue; }
+            if kind == EntryType::Directory {
+                continue;
+            }
             return Err(ManagedGitError::UnsafeArchivePath);
         }
         let collision_key = relative.to_string_lossy().to_lowercase();
@@ -226,7 +238,8 @@ fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), Manage
             return Err(ManagedGitError::DuplicateArchivePath);
         }
         if kind == EntryType::Regular {
-            total = total.checked_add(entry.header().size().map_err(ManagedGitError::Archive)?)
+            total = total
+                .checked_add(entry.header().size().map_err(ManagedGitError::Archive)?)
                 .filter(|size| *size <= MAX_UNPACKED_BYTES)
                 .ok_or(ManagedGitError::ArchiveLimit)?;
             has_files = true;
@@ -252,13 +265,12 @@ fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), Manage
             }
 
             let output = destination.join(&relative);
-            let parent = output
-                .parent()
-                .ok_or(ManagedGitError::UnsafeArchivePath)?;
+            let parent = output.parent().ok_or(ManagedGitError::UnsafeArchivePath)?;
             fs::create_dir_all(parent)
                 .map_err(|source| io_error("create Git hard-link parent", parent, source))?;
-            let canonical_destination = fs::canonicalize(destination)
-                .map_err(|source| io_error("resolve Git extraction directory", destination, source))?;
+            let canonical_destination = fs::canonicalize(destination).map_err(|source| {
+                io_error("resolve Git extraction directory", destination, source)
+            })?;
             let canonical_parent = fs::canonicalize(parent)
                 .map_err(|source| io_error("resolve Git hard-link parent", parent, source))?;
             if !canonical_parent.starts_with(&canonical_destination) {
@@ -267,7 +279,10 @@ fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), Manage
             fs::hard_link(&link_source, &output)
                 .map_err(|source| io_error("create Git hard link", &output, source))?;
             has_files = true;
-        } else if !entry.unpack_in(destination).map_err(ManagedGitError::Archive)? {
+        } else if !entry
+            .unpack_in(destination)
+            .map_err(ManagedGitError::Archive)?
+        {
             return Err(ManagedGitError::UnsafeArchivePath);
         }
     }
@@ -284,12 +299,16 @@ fn safe_archive_path(path: &Path) -> Result<PathBuf, ManagedGitError> {
     let mut safe = PathBuf::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
-            if matches!(component, Component::CurDir) { continue; }
+            if matches!(component, Component::CurDir) {
+                continue;
+            }
             return Err(ManagedGitError::UnsafeArchivePath);
         };
         let text = part.to_str().ok_or(ManagedGitError::UnsafeArchivePath)?;
         if text.is_empty()
-            || text.chars().any(|character| matches!(character, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*'))
+            || text.chars().any(|character| {
+                matches!(character, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+            })
             || matches!(text.chars().last(), Some('.' | ' '))
             || text.chars().any(char::is_control)
         {
@@ -303,7 +322,9 @@ fn safe_archive_path(path: &Path) -> Result<PathBuf, ManagedGitError> {
 fn validate_provider(root: &Path) -> Result<(), ManagedGitError> {
     let executable = git_executable(root);
     if !executable.is_file() {
-        return Err(ManagedGitError::InvalidPayload("expected Git executable is absent"));
+        return Err(ManagedGitError::InvalidPayload(
+            "expected Git executable is absent",
+        ));
     }
     run_git_health_check(root, &executable)
 }
@@ -313,24 +334,44 @@ fn run_git_health_check(root: &Path, executable: &Path) -> Result<(), ManagedGit
     command.arg("--version").stdin(Stdio::null());
     let mut paths = vec![executable.parent().unwrap_or(root).to_path_buf()];
     #[cfg(windows)]
-    paths.extend([root.join("ucrt64/bin"), root.join("mingw64/bin"), root.join("usr/bin"), root.join("cmd")]);
+    paths.extend([
+        root.join("ucrt64/bin"),
+        root.join("mingw64/bin"),
+        root.join("usr/bin"),
+        root.join("cmd"),
+    ]);
     if let Some(existing) = env::var_os("PATH") {
         paths.extend(env::split_paths(&existing));
     }
-    command.env("PATH", env::join_paths(paths).map_err(|_| ManagedGitError::InvalidPath)?);
-    if let Some(exec_path) = [root.join("libexec/git-core"), root.join("ucrt64/libexec/git-core"), root.join("mingw64/libexec/git-core")]
-        .into_iter().find(|path| path.is_dir())
+    command.env(
+        "PATH",
+        env::join_paths(paths).map_err(|_| ManagedGitError::InvalidPath)?,
+    );
+    if let Some(exec_path) = [
+        root.join("libexec/git-core"),
+        root.join("ucrt64/libexec/git-core"),
+        root.join("mingw64/libexec/git-core"),
+    ]
+    .into_iter()
+    .find(|path| path.is_dir())
     {
         command.env("GIT_EXEC_PATH", exec_path);
     }
-    if let Some(template_path) = [root.join("share/git-core/templates"), root.join("ucrt64/share/git-core/templates"), root.join("mingw64/share/git-core/templates")]
-        .into_iter().find(|path| path.is_dir())
+    if let Some(template_path) = [
+        root.join("share/git-core/templates"),
+        root.join("ucrt64/share/git-core/templates"),
+        root.join("mingw64/share/git-core/templates"),
+    ]
+    .into_iter()
+    .find(|path| path.is_dir())
     {
         command.env("GIT_TEMPLATE_DIR", template_path);
     }
     let output = command.output().map_err(ManagedGitError::NetworkIo)?;
     if !output.status.success() {
-        return Err(ManagedGitError::GitHealthCheck(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        return Err(ManagedGitError::GitHealthCheck(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
     }
     Ok(())
 }
@@ -340,24 +381,35 @@ fn activate(payload: &Path, target: &Path, tools_root: &Path) -> Result<(), Mana
     let backup = tools_root.join(format!(".git-backup-{}-{suffix}", std::process::id()));
     let had_previous = target.exists();
     if had_previous {
-        fs::rename(target, &backup).map_err(|source| io_error("stage previous managed Git", target, source))?;
+        fs::rename(target, &backup)
+            .map_err(|source| io_error("stage previous managed Git", target, source))?;
     }
     if let Err(source) = fs::rename(payload, target) {
-        if had_previous { let _ = fs::rename(&backup, target); }
+        if had_previous {
+            let _ = fs::rename(&backup, target);
+        }
         return Err(io_error("activate managed Git", target, source));
     }
     let executable = git_executable(target);
     if let Err(error) = run_git_health_check(target, &executable) {
         let _ = fs::remove_dir_all(target);
-        if had_previous { let _ = fs::rename(&backup, target); }
+        if had_previous {
+            let _ = fs::rename(&backup, target);
+        }
         return Err(error);
     }
-    if had_previous { let _ = fs::remove_dir_all(&backup); }
+    if had_previous {
+        let _ = fs::remove_dir_all(&backup);
+    }
     Ok(())
 }
 
 fn git_executable(root: &Path) -> PathBuf {
-    if cfg!(windows) { root.join("cmd").join("git.exe") } else { root.join("bin").join("git") }
+    if cfg!(windows) {
+        root.join("cmd").join("git.exe")
+    } else {
+        root.join("bin").join("git")
+    }
 }
 
 fn provider_version(provider: &git_provider::GitProvider) -> Result<String, ManagedGitError> {
@@ -365,12 +417,21 @@ fn provider_version(provider: &git_provider::GitProvider) -> Result<String, Mana
         .run_output(["--version"])
         .map_err(ManagedGitError::NetworkIo)?;
     if !output.status.success() {
-        return Err(ManagedGitError::GitHealthCheck(String::from_utf8_lossy(&output.stderr).trim().to_owned()));
+        return Err(ManagedGitError::GitHealthCheck(
+            String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        ));
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let raw = text.trim().strip_prefix("git version ").ok_or(ManagedGitError::InvalidGitVersion)?;
+    let raw = text
+        .trim()
+        .strip_prefix("git version ")
+        .ok_or(ManagedGitError::InvalidGitVersion)?;
     let version = raw.split_whitespace().next().unwrap_or(raw);
-    if version.is_empty() || !version.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_')) {
+    if version.is_empty()
+        || !version
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_'))
+    {
         return Err(ManagedGitError::InvalidGitVersion);
     }
     Ok(version.to_owned())
@@ -383,9 +444,12 @@ fn ensure_managed_directory(root: &Path, path: &Path) -> Result<(), ManagedGitEr
         }
         return Ok(());
     }
-    fs::create_dir_all(path).map_err(|source| io_error("create Vapor-managed tools directory", path, source))?;
-    let canonical_root = fs::canonicalize(root).map_err(|source| io_error("resolve Vapor User Data", root, source))?;
-    let canonical_path = fs::canonicalize(path).map_err(|source| io_error("resolve Vapor tools directory", path, source))?;
+    fs::create_dir_all(path)
+        .map_err(|source| io_error("create Vapor-managed tools directory", path, source))?;
+    let canonical_root = fs::canonicalize(root)
+        .map_err(|source| io_error("resolve Vapor User Data", root, source))?;
+    let canonical_path = fs::canonicalize(path)
+        .map_err(|source| io_error("resolve Vapor tools directory", path, source))?;
     if !canonical_path.starts_with(canonical_root) {
         return Err(ManagedGitError::UnsafeManagedPath(path.to_path_buf()));
     }
@@ -394,7 +458,9 @@ fn ensure_managed_directory(root: &Path, path: &Path) -> Result<(), ManagedGitEr
 
 fn ensure_safe_existing_directory(path: &Path) -> Result<(), ManagedGitError> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => Err(ManagedGitError::UnsafeManagedPath(path.to_path_buf())),
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            Err(ManagedGitError::UnsafeManagedPath(path.to_path_buf()))
+        }
         Ok(_) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(io_error("inspect managed Git path", path, source)),
@@ -413,20 +479,31 @@ impl StageDirectory {
             match fs::create_dir(&path) {
                 Ok(()) => return Ok(Self { path }),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(source) => return Err(io_error("create managed Git staging directory", &path, source)),
+                Err(source) => {
+                    return Err(io_error(
+                        "create managed Git staging directory",
+                        &path,
+                        source,
+                    ));
+                }
             }
         }
         Err(ManagedGitError::StageCollision)
     }
-
 }
 
 impl Drop for StageDirectory {
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.path); }
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
 }
 
 fn io_error(operation: &'static str, path: &Path, source: io::Error) -> ManagedGitError {
-    ManagedGitError::Io { operation, path: path.to_path_buf(), source }
+    ManagedGitError::Io {
+        operation,
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 #[derive(Debug)]
@@ -438,8 +515,15 @@ pub enum ManagedGitError {
     Network(reqwest::Error),
     NetworkIo(io::Error),
     Archive(io::Error),
-    Io { operation: &'static str, path: PathBuf, source: io::Error },
-    HttpStatus { url: String, status: u16 },
+    Io {
+        operation: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
+    HttpStatus {
+        url: String,
+        status: u16,
+    },
     UntrustedOrigin,
     MetadataTooLarge,
     InvalidSignatureEncoding,
@@ -460,30 +544,66 @@ pub enum ManagedGitError {
 impl std::fmt::Display for ManagedGitError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnsupportedPlatform => f.write_str("Vapor-managed Git is unavailable for this platform"),
+            Self::UnsupportedPlatform => {
+                f.write_str("Vapor-managed Git is unavailable for this platform")
+            }
             Self::Provider(message) => write!(f, "selected Git provider is unavailable: {message}"),
-            Self::ReleaseHasNoGit => f.write_str("the signed stable Vapor release does not include a distributable Git payload"),
-            Self::ReleaseVerification(error) => write!(f, "signed Git release was rejected: {error}"),
+            Self::ReleaseHasNoGit => f.write_str(
+                "the signed stable Vapor release does not include a distributable Git payload",
+            ),
+            Self::ReleaseVerification(error) => {
+                write!(f, "signed Git release was rejected: {error}")
+            }
             Self::Network(error) => write!(f, "Vapor Git download failed: {error}"),
             Self::NetworkIo(error) => write!(f, "Vapor Git executable could not run: {error}"),
             Self::Archive(error) => write!(f, "signed Git archive could not be read: {error}"),
-            Self::Io { operation, path, source } => write!(f, "could not {operation} '{}': {source}", path.display()),
-            Self::HttpStatus { url, status } => write!(f, "Vapor release host returned HTTP {status} for {url}"),
-            Self::UntrustedOrigin => f.write_str("Vapor release request resolved outside the pinned HTTPS origin"),
-            Self::MetadataTooLarge => f.write_str("Vapor Git release metadata exceeded its size limit"),
-            Self::InvalidSignatureEncoding => f.write_str("Vapor returned an invalid signed release signature encoding"),
+            Self::Io {
+                operation,
+                path,
+                source,
+            } => write!(f, "could not {operation} '{}': {source}", path.display()),
+            Self::HttpStatus { url, status } => {
+                write!(f, "Vapor release host returned HTTP {status} for {url}")
+            }
+            Self::UntrustedOrigin => {
+                f.write_str("Vapor release request resolved outside the pinned HTTPS origin")
+            }
+            Self::MetadataTooLarge => {
+                f.write_str("Vapor Git release metadata exceeded its size limit")
+            }
+            Self::InvalidSignatureEncoding => {
+                f.write_str("Vapor returned an invalid signed release signature encoding")
+            }
             Self::InvalidPayload(message) => write!(f, "signed Git payload is invalid: {message}"),
-            Self::ArchiveLimit => f.write_str("signed Git archive exceeded its entry or expanded-size limit"),
-            Self::UnsupportedArchiveEntry => f.write_str("signed Git archive contains a link or unsupported entry type"),
-            Self::UnsafeArchivePath => f.write_str("signed Git archive contains an unsafe or non-portable path"),
-            Self::DuplicateArchivePath => f.write_str("signed Git archive contains duplicate or case-colliding paths"),
+            Self::ArchiveLimit => {
+                f.write_str("signed Git archive exceeded its entry or expanded-size limit")
+            }
+            Self::UnsupportedArchiveEntry => {
+                f.write_str("signed Git archive contains a link or unsupported entry type")
+            }
+            Self::UnsafeArchivePath => {
+                f.write_str("signed Git archive contains an unsafe or non-portable path")
+            }
+            Self::DuplicateArchivePath => {
+                f.write_str("signed Git archive contains duplicate or case-colliding paths")
+            }
             Self::EmptyArchive => f.write_str("signed Git archive contains no files"),
-            Self::UnsafeArchiveLink => f.write_str("signed Git archive contains an unsafe or unresolved hard link"),
+            Self::UnsafeArchiveLink => {
+                f.write_str("signed Git archive contains an unsafe or unresolved hard link")
+            }
             Self::InvalidPath => f.write_str("could not prepare a portable Git runtime path"),
-            Self::GitHealthCheck(message) => write!(f, "staged Vapor Git failed its runtime check: {message}"),
+            Self::GitHealthCheck(message) => {
+                write!(f, "staged Vapor Git failed its runtime check: {message}")
+            }
             Self::InvalidGitVersion => f.write_str("Git returned an unrecognized version string"),
-            Self::UnsafeManagedPath(path) => write!(f, "refusing to replace a non-directory or linked Vapor Git path: {}", path.display()),
-            Self::StageCollision => f.write_str("could not allocate a unique managed Git staging directory"),
+            Self::UnsafeManagedPath(path) => write!(
+                f,
+                "refusing to replace a non-directory or linked Vapor Git path: {}",
+                path.display()
+            ),
+            Self::StageCollision => {
+                f.write_str("could not allocate a unique managed Git staging directory")
+            }
         }
     }
 }

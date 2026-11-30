@@ -480,7 +480,9 @@ impl ClientAction {
                     ActionProfile::new(WorkflowTier::Developer)
                         .with_authority(APPLICATION_PUBLISHER)
                 }
-                PublishingAction::DiscardApplicationReview => ActionProfile::new(WorkflowTier::Developer),
+                PublishingAction::DiscardApplicationReview => {
+                    ActionProfile::new(WorkflowTier::Developer)
+                }
             },
             Self::Developer(action) => {
                 let profile = ActionProfile::new(WorkflowTier::Developer);
@@ -623,7 +625,9 @@ impl ClientAction {
             Self::Publishing(action) => match action {
                 PublishingAction::StageApplication { .. } => "publishing.stage-application",
                 PublishingAction::PublishApplication { .. } => "publishing.publish-application",
-                PublishingAction::DiscardApplicationReview => "publishing.discard-application-review",
+                PublishingAction::DiscardApplicationReview => {
+                    "publishing.discard-application-review"
+                }
             },
             Self::Developer(action) => match action {
                 DeveloperAction::RefreshInstallationRole => "developer.refresh-installation-role",

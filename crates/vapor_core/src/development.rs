@@ -50,6 +50,33 @@ pub enum DevelopmentOperation {
     Clean,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DevelopmentBuildProfile {
+    Debug,
+    Release,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CargoLockPolicy {
+    AllowUpdates,
+    RequireLocked,
+}
+
+fn managed_build_arguments<'a>(
+    runtime_target: &'a str,
+    profile: DevelopmentBuildProfile,
+    lock_policy: CargoLockPolicy,
+) -> Vec<&'a str> {
+    let mut arguments = vec!["build", "--workspace", "--target", runtime_target];
+    if profile == DevelopmentBuildProfile::Release {
+        arguments.push("--release");
+    }
+    if lock_policy == CargoLockPolicy::RequireLocked {
+        arguments.push("--locked");
+    }
+    arguments
+}
+
 impl DevelopmentOperation {
     fn cargo_subcommand(self) -> &'static str {
         match self {
@@ -82,6 +109,9 @@ pub struct EcosystemBuildReport {
     pub launch_script: PathBuf,
     pub activation_script: PathBuf,
     pub toolchain_metadata: PathBuf,
+    // Keep Cargo targets protected while consumers promote the reported
+    // binaries into the active App Instance.
+    _cache_locks: Vec<std::sync::Arc<crate::cargo::CargoWorkspaceLock>>,
 }
 
 #[derive(Debug, Clone)]
@@ -313,6 +343,21 @@ fn build_workspace_deployment_inputs_with_authority(
 
     let mut binaries = Vec::new();
     let projects = deployment_projects(workspace);
+    let cache_locks = projects
+        .iter()
+        .map(|project| {
+            crate::cargo::lock_cargo_workspace(
+                &toolchain.data_root,
+                toolchain.host_triple,
+                &project.cargo_target_id,
+            )
+            .map_err(|source| DevelopmentError::Io {
+                path: toolchain.data_root.join("cache/build-locks"),
+                source,
+            })
+        })
+        .map(|lock| lock.map(std::sync::Arc::new))
+        .collect::<Result<Vec<_>, _>>()?;
 
     for &binary in DISTRIBUTION_BINARIES {
         let source = if binary == "vapor" {
@@ -348,6 +393,7 @@ fn build_workspace_deployment_inputs_with_authority(
         launch_script,
         activation_script,
         toolchain_metadata,
+        _cache_locks: cache_locks,
     })
 }
 
@@ -429,11 +475,13 @@ fn promote_workspace_build(
 }
 
 pub fn development_target_dir(toolchain: &ManagedToolchain, project: &VaporProject) -> PathBuf {
-    let _ = project;
-    toolchain
-        .data_root
-        .join("cache/build")
-        .join(toolchain.build_target)
+    crate::cargo::workspace_cargo_target_dir(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        toolchain.build_target,
+        &project.cargo_target_id,
+    )
+    .expect("workspace identity and managed target form a safe Vapor build-cache path")
 }
 
 fn run_project_operation(
@@ -441,7 +489,81 @@ fn run_project_operation(
     project: &VaporProject,
     operation: DevelopmentOperation,
 ) -> Result<(), DevelopmentError> {
-    let target_dir = development_target_dir(toolchain, project);
+    run_project_operation_for_target(
+        toolchain,
+        project,
+        operation,
+        toolchain.build_target,
+        DevelopmentBuildProfile::Debug,
+        CargoLockPolicy::AllowUpdates,
+    )
+}
+
+/// Build every project in one resolved workspace using the supplied managed
+/// toolchain, runtime target, and Cargo profile. Snapshot bootstrap uses this
+/// same path for local Developer setup and ephemeral CI.
+pub(crate) fn run_workspace_snapshot_build(
+    workspace: &VaporWorkspace,
+    toolchain: &ManagedToolchain,
+    runtime_target: &str,
+    profile: DevelopmentBuildProfile,
+) -> Result<(), DevelopmentError> {
+    crate::target::validate_runtime_target(runtime_target).map_err(DevelopmentError::Workspace)?;
+    if !toolchain.is_installed() {
+        return Err(DevelopmentError::Workspace(
+            "the Vapor-managed Rust toolchain is not installed".to_owned(),
+        ));
+    }
+    if !toolchain.target_is_installed(runtime_target) {
+        return Err(DevelopmentError::Workspace(format!(
+            "runtime target `{runtime_target}` is not installed in Vapor's pinned toolchain"
+        )));
+    }
+    for project in &workspace.projects {
+        run_project_operation_for_target(
+            toolchain,
+            project,
+            DevelopmentOperation::Build,
+            runtime_target,
+            profile,
+            CargoLockPolicy::RequireLocked,
+        )?;
+    }
+    Ok(())
+}
+
+fn development_target_dir_for_target(
+    toolchain: &ManagedToolchain,
+    project: &VaporProject,
+    runtime_target: &str,
+) -> PathBuf {
+    crate::cargo::workspace_cargo_target_dir(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        runtime_target,
+        &project.cargo_target_id,
+    )
+    .expect("workspace identity and managed target form a safe Vapor build-cache path")
+}
+
+fn run_project_operation_for_target(
+    toolchain: &ManagedToolchain,
+    project: &VaporProject,
+    operation: DevelopmentOperation,
+    runtime_target: &str,
+    profile: DevelopmentBuildProfile,
+    lock_policy: CargoLockPolicy,
+) -> Result<(), DevelopmentError> {
+    let target_dir = development_target_dir_for_target(toolchain, project, runtime_target);
+    let _cache_lock = crate::cargo::lock_cargo_workspace(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        &project.cargo_target_id,
+    )
+    .map_err(|source| DevelopmentError::Io {
+        path: toolchain.data_root.join("cache/build-locks"),
+        source,
+    })?;
 
     // Development targets are Vapor-owned disposable state. Clean them
     // directly rather than asking Cargo to infer a target directory from the
@@ -460,18 +582,27 @@ fn run_project_operation(
     let mut command = toolchain
         .cargo_command()
         .map_err(DevelopmentError::Toolchain)?;
-    command.arg(operation.cargo_subcommand());
     if operation == DevelopmentOperation::Fmt {
+        command.arg(operation.cargo_subcommand());
         command.arg("--all");
     } else {
-        command
-            .arg("--workspace")
-            .arg("--target")
-            .arg(toolchain.build_target);
+        if operation == DevelopmentOperation::Build {
+            command.args(managed_build_arguments(
+                runtime_target,
+                profile,
+                lock_policy,
+            ));
+        } else {
+            command
+                .arg(operation.cargo_subcommand())
+                .arg("--workspace")
+                .arg("--target")
+                .arg(runtime_target);
+        }
         crate::cross_target_toolchain::configure_runtime_target_linker_env(
             &mut command,
             &toolchain.data_root,
-            toolchain.build_target,
+            runtime_target,
         )
         .map_err(|error| DevelopmentError::CrossToolchain(error.to_string()))?;
     }
@@ -634,6 +765,15 @@ pub fn build_workspace_deployment_authority(
 
     let projects = deployment_projects(workspace);
     let compiler_wrapper_target = find_binary_target(&toolchain, &projects, "vapor-cc")?;
+    let _compiler_wrapper_lock = crate::cargo::lock_cargo_workspace(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        &compiler_wrapper_target.project.cargo_target_id,
+    )
+    .map_err(|source| DevelopmentError::Io {
+        path: toolchain.data_root.join("cache/build-locks"),
+        source,
+    })?;
     build_binary(&toolchain, &compiler_wrapper_target, "vapor-cc")?;
     let compiler_wrapper_output =
         development_target_dir(&toolchain, &compiler_wrapper_target.project)
@@ -658,8 +798,23 @@ pub fn build_workspace_deployment_authority(
         }
         promote_file(&runtime, &compiler_wrapper.with_file_name("libunwind.dll"))?;
     }
+    drop(_compiler_wrapper_lock);
 
-    let build_output = build_distribution_binary(&toolchain, &projects, "vapor")?;
+    let vapor_target = find_binary_target(&toolchain, &projects, "vapor")?;
+    let _vapor_target_lock = crate::cargo::lock_cargo_workspace(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        &vapor_target.project.cargo_target_id,
+    )
+    .map_err(|source| DevelopmentError::Io {
+        path: toolchain.data_root.join("cache/build-locks"),
+        source,
+    })?;
+    build_binary(&toolchain, &vapor_target, "vapor")?;
+    let build_output = development_target_dir(&toolchain, &vapor_target.project)
+        .join(toolchain.build_target)
+        .join(DEV_PROFILE_DIR)
+        .join(executable_name("vapor"));
     let executable = toolchain
         .vapor_home
         .join(BIN_DIR)
@@ -788,9 +943,7 @@ fn schedule_windows_local_deployment(
     use std::fs::OpenOptions;
     use std::io::Write;
 
-    let handoff_root = authority
-        .installation_root
-        .join("cache/deployment-handoff");
+    let handoff_root = authority.installation_root.join("cache/deployment-handoff");
     let log_root = authority.installation_root.join("data/logs");
     fs::create_dir_all(&handoff_root).map_err(|source| DevelopmentError::Io {
         path: handoff_root.clone(),
@@ -1486,7 +1639,10 @@ impl std::error::Error for DevelopmentError {
 
 #[cfg(test)]
 mod operation_tests {
-    use super::{DevelopmentError, DevelopmentOperation, run_workspace_operation_at};
+    use super::{
+        CargoLockPolicy, DevelopmentBuildProfile, DevelopmentError, DevelopmentOperation,
+        managed_build_arguments, run_workspace_operation_at,
+    };
     use std::path::Path;
 
     #[test]
@@ -1497,6 +1653,60 @@ mod operation_tests {
 
         assert!(
             matches!(result, Err(DevelopmentError::Workspace(message)) if message.contains("workspace"))
+        );
+    }
+
+    #[test]
+    fn managed_build_command_carries_explicit_target_and_profile() {
+        let debug = managed_build_arguments(
+            "x86_64-unknown-linux-gnu",
+            DevelopmentBuildProfile::Debug,
+            CargoLockPolicy::AllowUpdates,
+        );
+        assert_eq!(
+            debug,
+            [
+                "build",
+                "--workspace",
+                "--target",
+                "x86_64-unknown-linux-gnu"
+            ]
+        );
+
+        let release = managed_build_arguments(
+            "x86_64-pc-windows-gnullvm",
+            DevelopmentBuildProfile::Release,
+            CargoLockPolicy::AllowUpdates,
+        );
+        assert_eq!(
+            release,
+            [
+                "build",
+                "--workspace",
+                "--target",
+                "x86_64-pc-windows-gnullvm",
+                "--release"
+            ]
+        );
+    }
+
+    #[test]
+    fn snapshot_build_command_requires_the_existing_lockfile() {
+        let arguments = managed_build_arguments(
+            "x86_64-unknown-linux-gnu",
+            DevelopmentBuildProfile::Debug,
+            CargoLockPolicy::RequireLocked,
+        );
+
+        assert_eq!(
+            arguments,
+            [
+                "build",
+                "--workspace",
+                "--target",
+                "x86_64-unknown-linux-gnu",
+                "--locked"
+            ]
         );
     }
 }

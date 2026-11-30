@@ -17,13 +17,15 @@ pub enum GitCommand {
 
 /// Build upstream Git using Vapor-managed Zig into a non-authoritative cache.
 pub fn git_build() -> Result<GitNativeBuildReport, GitBuildError> {
-    let installation = VaporInstallation::discover().map_err(|error| GitBuildError(error.to_string()))?;
+    let installation =
+        VaporInstallation::discover().map_err(|error| GitBuildError(error.to_string()))?;
     build_linux_shadow(&installation).map_err(|error| GitBuildError(error.to_string()))
 }
 
 /// Acquire, verify, and inventory the pinned official x64 Windows MinGit archive.
 pub fn git_inspect_windows() -> Result<GitWindowsArchiveReport, GitBuildError> {
-    let installation = VaporInstallation::discover().map_err(|error| GitBuildError(error.to_string()))?;
+    let installation =
+        VaporInstallation::discover().map_err(|error| GitBuildError(error.to_string()))?;
     inspect_windows_mingit(&installation).map_err(|error| GitBuildError(error.to_string()))
 }
 

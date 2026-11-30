@@ -45,6 +45,8 @@ pub struct WorkspaceManifest {
 pub struct CargoProject {
     name: String,
     manifest: PathBuf,
+    cargo_target_id: String,
+    legacy_cargo_target_id: String,
     documentation: bool,
     binaries: Vec<String>,
     libraries: BTreeMap<String, Vec<String>>,
@@ -125,8 +127,8 @@ impl WorkspaceManifest {
 
         let runtime_targets = source_runtime_targets(&marker, kind)?;
         let cargo = match kind {
-            SourceRootKind::Root => discover_root_cargo_workspaces(&source_root)?,
-            SourceRootKind::Workspace => discover_workspace_cargo(&source_root, &name)?,
+            SourceRootKind::Root => discover_root_cargo_workspaces(&source_root, &id)?,
+            SourceRootKind::Workspace => discover_workspace_cargo(&source_root, &name, &id)?,
         };
         validate_projects(&cargo)?;
         let projects = match kind {
@@ -193,6 +195,18 @@ impl CargoProject {
         &self.manifest
     }
 
+    /// Stable identity shared by root builds and the declared workspace's
+    /// own Vapor-managed build operations.
+    pub fn cargo_target_id(&self) -> &str {
+        &self.cargo_target_id
+    }
+
+    /// Previous root-relative identity retained only for safe cleanup of
+    /// caches produced before registered submodules shared workspace IDs.
+    pub(crate) fn legacy_cargo_target_id(&self) -> &str {
+        &self.legacy_cargo_target_id
+    }
+
     /// Whether this project contributes installed Rustdoc.
     pub fn documentation(&self) -> bool {
         self.documentation
@@ -256,7 +270,11 @@ impl std::fmt::Display for WorkspaceProjectKind {
     }
 }
 
-fn discover_workspace_cargo(root: &Path, name: &str) -> Result<Vec<CargoProject>, String> {
+fn discover_workspace_cargo(
+    root: &Path,
+    name: &str,
+    identity: &str,
+) -> Result<Vec<CargoProject>, String> {
     let manifest = PathBuf::from("Cargo.toml");
     let absolute = root.join(&manifest);
     if !absolute.is_file() {
@@ -270,6 +288,16 @@ fn discover_workspace_cargo(root: &Path, name: &str) -> Result<Vec<CargoProject>
     Ok(vec![CargoProject {
         name: name.to_owned(),
         manifest,
+        cargo_target_id: vapor_core::cargo::stable_workspace_project_id(
+            identity,
+            Path::new("Cargo.toml"),
+        )
+        .map_err(|error| error.to_string())?,
+        legacy_cargo_target_id: vapor_core::cargo::stable_workspace_project_id(
+            identity,
+            Path::new("Cargo.toml"),
+        )
+        .map_err(|error| error.to_string())?,
         documentation: true,
         binaries: workspace_binaries(&marker)?,
         libraries: workspace_libraries(&marker)?,
@@ -358,7 +386,10 @@ fn validate_runtime_targets(path: &Path, targets: Vec<String>) -> Result<Vec<Str
     Ok(targets)
 }
 
-fn discover_root_cargo_workspaces(root: &Path) -> Result<Vec<CargoProject>, String> {
+fn discover_root_cargo_workspaces(
+    root: &Path,
+    root_identity: &str,
+) -> Result<Vec<CargoProject>, String> {
     root_cargo_workspace_paths(root)?
         .into_iter()
         .filter_map(|path| {
@@ -369,9 +400,9 @@ fn discover_root_cargo_workspaces(root: &Path) -> Result<Vec<CargoProject>, Stri
             let marker = manifest::source_root_marker_candidates(&root.join(&path))
                 .into_iter()
                 .find(|marker| marker.is_file());
-            let name = if let Some(marker) = &marker {
+            let (name, project_identity) = if let Some(marker) = &marker {
                 match manifest::read(marker, root)? {
-                    VaporEntity::Workspace { name, .. } => name,
+                    VaporEntity::Workspace { id, name, .. } => (name, Some(id)),
                     VaporEntity::Root { id, .. } => {
                         return Err(format!(
                             "root submodule '{}' declares nested root '{id}'; direct app children must be [workspace]",
@@ -392,10 +423,10 @@ fn discover_root_cargo_workspaces(root: &Path) -> Result<Vec<CargoProject>, Stri
                     }
                 }
             } else {
-                path.file_name()
+                (path.file_name()
                     .and_then(|name| name.to_str())
                     .ok_or_else(|| format!("invalid submodule path '{}'", path.display()))?
-                    .to_ascii_lowercase()
+                    .to_ascii_lowercase(), None)
             };
 
             let binaries = if let Some(marker) = &marker {
@@ -409,9 +440,26 @@ fn discover_root_cargo_workspaces(root: &Path) -> Result<Vec<CargoProject>, Stri
                 BTreeMap::new()
             };
 
+            let manifest = path.join("Cargo.toml");
+            let legacy_cargo_target_id = vapor_core::cargo::stable_workspace_project_id(
+                root_identity,
+                &manifest,
+            )
+            .map_err(|error| error.to_string())?;
+            let cargo_target_id = match project_identity {
+                Some(identity) => vapor_core::cargo::stable_workspace_project_id(
+                    &identity,
+                    Path::new("Cargo.toml"),
+                ),
+                None => Ok(legacy_cargo_target_id.clone()),
+            }
+            .map_err(|error| error.to_string())?;
+
             Ok(CargoProject {
                 name,
-                manifest: path.join("Cargo.toml"),
+                manifest,
+                cargo_target_id,
+                legacy_cargo_target_id,
                 documentation: true,
                 binaries,
                 libraries,
@@ -596,6 +644,7 @@ fn submodule_paths(root: &Path) -> Result<Vec<PathBuf>, String> {
 
 fn validate_projects(projects: &[CargoProject]) -> Result<(), String> {
     let mut names = HashSet::new();
+    let mut cargo_target_ids = HashSet::new();
     for project in projects {
         if project.name.is_empty()
             || project.name.chars().any(|character| {
@@ -606,6 +655,12 @@ fn validate_projects(projects: &[CargoProject]) -> Result<(), String> {
         }
         if !names.insert(&project.name) {
             return Err(format!("duplicate Cargo workspace name: {}", project.name));
+        }
+        if !cargo_target_ids.insert(&project.cargo_target_id) {
+            return Err(format!(
+                "duplicate Cargo workspace cache identity: {}",
+                project.cargo_target_id
+            ));
         }
         validate_relative(&project.manifest)?;
     }
@@ -705,8 +760,16 @@ fn validate_relative(path: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_runtime_file_names;
-    use std::path::Path;
+    use super::{WorkspaceManifest, validate_runtime_file_names};
+    use std::{fs, path::Path, time::SystemTime};
+
+    fn temporary_root(name: &str) -> std::path::PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("{name}-{}-{nonce}", std::process::id()))
+    }
 
     #[test]
     fn runtime_file_names_are_portable_basenames() {
@@ -731,5 +794,77 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn root_and_registered_workspace_share_the_same_cargo_target_identity() {
+        let root = temporary_root("vapor-root-cache-identity");
+        let workspace = root.join("Vapor");
+        fs::create_dir_all(&workspace).expect("temporary workspace root");
+        fs::write(
+            root.join("App-Source.vapor.toml"),
+            "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
+        )
+        .expect("root identity marker");
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \\\"Vapor\\\"]\npath = Vapor\nurl = https://example.invalid/Vapor.git\n",
+        )
+        .expect("registered source path");
+        fs::write(
+            workspace.join("Workspace.vapor.toml"),
+            "schema = 1\n\n[workspace]\nname = \"vapor\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/vapor\"\n",
+        )
+        .expect("workspace identity marker");
+        fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+            .expect("Cargo workspace manifest");
+
+        let root_manifest =
+            WorkspaceManifest::load_from_source_root(&root).expect("load registered source root");
+        let cargo_project = &root_manifest.cargo_projects()[0];
+        let expected = vapor_core::cargo::stable_workspace_project_id(
+            "ghf-studios/vapor",
+            Path::new("Cargo.toml"),
+        )
+        .expect("registered workspace cache identity");
+
+        assert_eq!(root_manifest.id(), "ghf-studios/loo-cast");
+        assert_eq!(cargo_project.cargo_target_id(), expected);
+        assert_ne!(
+            cargo_project.cargo_target_id(),
+            cargo_project.legacy_cargo_target_id()
+        );
+        fs::remove_dir_all(root).expect("remove temporary root");
+    }
+
+    #[test]
+    fn markerless_root_child_keeps_its_existing_cache_identity() {
+        let root = temporary_root("vapor-root-cache-legacy-identity");
+        let child = root.join("legacy-tool");
+        fs::create_dir_all(&child).expect("temporary child root");
+        fs::write(
+            root.join("App-Source.vapor.toml"),
+            "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
+        )
+        .expect("root identity marker");
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \\\"legacy-tool\\\"]\npath = legacy-tool\nurl = https://example.invalid/legacy-tool.git\n",
+        )
+        .expect("registered source path");
+        fs::write(child.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+            .expect("Cargo workspace manifest");
+
+        let root_manifest =
+            WorkspaceManifest::load_from_source_root(&root).expect("load registered source root");
+        let project = &root_manifest.cargo_projects()[0];
+        let expected = vapor_core::cargo::stable_workspace_project_id(
+            "ghf-studios/loo-cast",
+            Path::new("legacy-tool/Cargo.toml"),
+        )
+        .expect("legacy root-derived identity");
+        assert_eq!(project.cargo_target_id(), expected);
+        assert_eq!(project.legacy_cargo_target_id(), expected);
+        fs::remove_dir_all(root).expect("remove temporary root");
     }
 }

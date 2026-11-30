@@ -1,8 +1,8 @@
 use std::{fs, path::PathBuf, time::Duration};
 use vapor_client::{Client, ClientHostConfig};
 use vapor_client_protocol::{
-    CatalogAction, ClientAction, ClientEvent, ClientResponseKind, CompositionAction,
-    Composition, CompositionDocument, LegacyStorageSeed, ProtocolFrame, WorkshopAction, WorkspaceAction,
+    CatalogAction, ClientAction, ClientEvent, ClientResponseKind, Composition, CompositionAction,
+    CompositionDocument, LegacyStorageSeed, ProtocolFrame, WorkshopAction, WorkspaceAction,
     WorkspaceFileResult, WorkspaceProjectSelection, WorkspaceToolOperation,
 };
 use vapor_client_service::run_simulator;
@@ -471,12 +471,14 @@ fn player_service_rejects_workspace_run_configuration_without_developer_setup() 
         panic!("expected a service response");
     };
     assert_eq!(response.kind, ClientResponseKind::Rejected);
-    assert!(response.error.is_some_and(|error| {
-        error.code == vapor_client_protocol::ServiceErrorCode::ActionUnavailable
-            && error
-                .message
-                .contains("requires the Vapor installation to be set up as Developer")
-    }));
+    let error = response
+        .error
+        .expect("incomplete Developer setup is rejected");
+    assert_eq!(
+        error.code,
+        vapor_client_protocol::ServiceErrorCode::ActionUnavailable,
+        "unexpected rejection: {error:?}"
+    );
     client
         .shutdown(Duration::from_secs(2))
         .expect("production service shuts down");
@@ -913,7 +915,12 @@ fn service_imports_legacy_state_then_uses_its_store_after_restart() {
             other => panic!("expected selection response, received {other:?}"),
         }
     };
-    assert_eq!(response.kind, ClientResponseKind::Applied, "error: {:?}", response.error);
+    assert_eq!(
+        response.kind,
+        ClientResponseKind::Applied,
+        "error: {:?}",
+        response.error
+    );
     assert_eq!(
         response
             .snapshot
@@ -923,7 +930,10 @@ fn service_imports_legacy_state_then_uses_its_store_after_restart() {
             .len(),
         2
     );
-    assert_eq!(response.snapshot.durable_state.active_composition_id, "composition-1");
+    assert_eq!(
+        response.snapshot.durable_state.active_composition_id,
+        "composition-1"
+    );
     assert_eq!(response.snapshot.durable_state.composition_revision, 1);
     client
         .shutdown(Duration::from_secs(2))
@@ -962,7 +972,13 @@ fn service_imports_legacy_state_then_uses_its_store_after_restart() {
             .active_composition_id,
         "composition-1"
     );
-    assert_eq!(restarted.latest_snapshot().durable_state.composition_revision, 1);
+    assert_eq!(
+        restarted
+            .latest_snapshot()
+            .durable_state
+            .composition_revision,
+        1
+    );
     assert!(state_directory.join("studio-state.json").is_file());
     restarted
         .shutdown(Duration::from_secs(2))

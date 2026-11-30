@@ -16,8 +16,8 @@ pub enum SteamCommand {
 /// Parameters for Steam status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamStatusRequest {
-    /// SteamCMD executable path, or `steamcmd` to resolve through PATH.
-    pub steamcmd: PathBuf,
+    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    pub steamcmd: Option<PathBuf>,
 }
 
 /// Parameters for SteamCMD login.
@@ -25,15 +25,16 @@ pub struct SteamStatusRequest {
 pub struct SteamLoginRequest {
     /// Steam account used by SteamCMD.
     pub account: String,
-    /// SteamCMD executable path, or `steamcmd` to resolve through PATH.
-    pub steamcmd: PathBuf,
+    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    pub steamcmd: Option<PathBuf>,
 }
 
 /// Parameters for running one SteamPipe app build through SteamCMD.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamRunAppBuildRequest {
     pub account: String,
-    pub steamcmd: PathBuf,
+    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    pub steamcmd: Option<PathBuf>,
     pub app_build_script: PathBuf,
 }
 
@@ -44,7 +45,7 @@ pub struct SteamStatusReport {
     pub vapor_home: PathBuf,
     pub steam_home: PathBuf,
     pub steamcmd_state_root: PathBuf,
-    pub requested_steamcmd: PathBuf,
+    pub requested_steamcmd: Option<PathBuf>,
     pub resolved_steamcmd: Option<PathBuf>,
     pub steamcmd_source: SteamCmdSource,
     pub auth_model: &'static str,
@@ -71,16 +72,16 @@ pub struct SteamRunAppBuildReport {
 /// How a SteamCMD path was resolved.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SteamCmdSource {
+    VaporManaged,
     ExplicitPath,
-    PathLookup,
     Unavailable,
 }
 
 impl SteamCmdSource {
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::VaporManaged => "vapor_managed",
             Self::ExplicitPath => "explicit_path",
-            Self::PathLookup => "path_lookup",
             Self::Unavailable => "unavailable",
         }
     }
