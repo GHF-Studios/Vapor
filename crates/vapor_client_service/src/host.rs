@@ -48,7 +48,7 @@ mod tests {
                 ("HOME", "/home/player"),
                 ("XDG_DATA_HOME", "/home/player/.local/share"),
                 ("VAPOR_HOME", "/home/player/Vapor"),
-                ("VAPOR_USER_DATA_ROOT", "/home/player/.local/share/vapor"),
+                ("VAPOR_USER_DATA_ROOT", "/home/player/Vapor/user-data"),
             ]),
             HostPlatform::Linux,
         )
@@ -57,7 +57,7 @@ mod tests {
         assert_eq!(context.workspace_root, None);
         assert_eq!(
             context.state_directory,
-            PathBuf::from("/home/player/.local/share/vapor/state/studio")
+            PathBuf::from("/home/player/Vapor/user-data/state/studio")
         );
     }
 

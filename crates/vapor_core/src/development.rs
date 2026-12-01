@@ -1244,17 +1244,10 @@ VAPOR_ROOT="$(
 )"
 
 export VAPOR_HOME="$VAPOR_ROOT"
-export VAPOR_USER_DATA_ROOT="$(
-    case "$(uname -s)" in
-        Darwin) printf '%s/Library/Application Support/Vapor' "$HOME" ;;
-        *)
-            case "${{XDG_DATA_HOME:-}}" in
-                /*) printf '%s/vapor' "$XDG_DATA_HOME" ;;
-                *) printf '%s/.local/share/vapor' "$HOME" ;;
-            esac
-            ;;
-    esac
-)"
+case "${{VAPOR_USER_DATA_ROOT:-}}" in
+    /*) ;;
+    *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/Vapor/user-data" ;;
+esac
 export CARGO_HOME="$VAPOR_USER_DATA_ROOT/tools/cargo/home"
 export RUSTUP_HOME="$VAPOR_USER_DATA_ROOT/tools/rustup/home"
 export RUSTUP_TOOLCHAIN="{toolchain_id}"
@@ -1320,8 +1313,8 @@ fn write_activation_script(
              rem This script is intentionally relocatable with the standalone Vapor home.\r\n\
              set \"VAPOR_HOME=\"\r\n\
              set \"VAPOR_ROOT=%~dp0\"\r\n\
-             if not defined LOCALAPPDATA set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\n\
-             set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\n\
+             if not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\n\
+             if not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\n\
              set \"CARGO_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\cargo\\home\"\r\n\
              set \"RUSTUP_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\home\"\r\n\
              set \"RUSTUP_TOOLCHAIN={toolchain_id}\"\r\n\

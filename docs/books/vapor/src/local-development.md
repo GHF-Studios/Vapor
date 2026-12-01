@@ -15,7 +15,7 @@ registry. Its canonical source directory is `~/Vapor/sources` on Linux and
 `%USERPROFILE%\Vapor\sources` on Windows. The replaceable Steam app owns only
 the shipped runtimes, app payload, and bootstrap entry points. Mutable Vapor
 tools, downloads, documentation, logs, and build output live in Vapor User Data
-(`~/.local/share/vapor` on Linux, `%LOCALAPPDATA%\Vapor` on Windows).
+(`~/Vapor/user-data` on Linux and `%USERPROFILE%\Vapor\user-data` on Windows).
 
 Open a repository directly when you know its path:
 

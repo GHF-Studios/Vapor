@@ -14,6 +14,8 @@ use std::{
 pub const APPLICATION_DIRECTORY: &str = "apps/vapor";
 pub const RELEASES_DIRECTORY: &str = "releases";
 pub const ACTIVE_VERSION_FILE: &str = "active.version";
+pub const USER_DATA_DIRECTORY: &str = "user-data";
+pub const VAPOR_USER_DATA_ROOT_ENV: &str = "VAPOR_USER_DATA_ROOT";
 static NEXT_POINTER_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
@@ -76,24 +78,40 @@ impl fmt::Display for ProductLayoutError {
 
 impl std::error::Error for ProductLayoutError {}
 
-/// Return Vapor's canonical per-user data root using the shared OS policy.
+/// Return the canonical shared Vapor home (`~/Vapor` / `%USERPROFILE%\\Vapor`).
+pub fn canonical_vapor_home_root() -> Option<PathBuf> {
+    vapor_home_root_for(
+        env::consts::OS == "windows",
+        env::var_os("USERPROFILE").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
+}
+
+/// Return Vapor's canonical per-user data root using the shared home policy.
 pub fn user_data_root() -> Option<PathBuf> {
-    match env::consts::OS {
-        "windows" => env::var_os("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Local"))
-            })
-            .map(|root| root.join("Vapor")),
-        "macos" => env::var_os("HOME")
-            .map(PathBuf::from)
-            .map(|home| home.join("Library/Application Support/Vapor")),
-        _ => env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|value| value.is_absolute())
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
-            .map(|root| root.join("vapor")),
+    let vapor_home = canonical_vapor_home_root();
+    let override_root = env::var_os(VAPOR_USER_DATA_ROOT_ENV).map(PathBuf::from);
+    user_data_root_for(vapor_home.as_deref(), override_root.as_deref())
+}
+
+fn vapor_home_root_for(
+    windows: bool,
+    user_profile: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    let root = if windows {
+        user_profile.or(home)
+    } else {
+        home.or(user_profile)
+    }?;
+    Some(PathBuf::from(root).join("Vapor"))
+}
+
+fn user_data_root_for(vapor_home: Option<&Path>, override_root: Option<&Path>) -> Option<PathBuf> {
+    if let Some(root) = override_root.filter(|root| root.is_absolute()) {
+        return Some(root.to_path_buf());
     }
+    vapor_home.map(|root| root.join(USER_DATA_DIRECTORY))
 }
 
 /// Canonical persistent and disposable paths below Vapor User Data.
@@ -569,6 +587,62 @@ mod version_order_tests {
         assert_eq!(
             compare_release_versions("0.5.0-pre-alpha-0.2.0", "0.5.0-pre-alpha-0.1.99"),
             Ordering::Less
+        );
+    }
+}
+
+#[cfg(test)]
+mod user_data_path_tests {
+    use super::{user_data_root_for, vapor_home_root_for};
+    use std::{
+        ffi::OsStr,
+        path::{Path, PathBuf},
+    };
+
+    #[test]
+    fn default_user_data_is_a_child_of_the_shared_vapor_home() {
+        let home = PathBuf::from("/home/example/Vapor");
+        assert_eq!(
+            user_data_root_for(Some(&home), None),
+            Some(home.join("user-data"))
+        );
+    }
+
+    #[test]
+    fn absolute_user_data_override_is_preserved_for_isolated_runs() {
+        let home = PathBuf::from("/home/example/Vapor");
+        let override_root = PathBuf::from("/tmp/vapor-test-data");
+        assert_eq!(
+            user_data_root_for(Some(&home), Some(&override_root)),
+            Some(override_root)
+        );
+    }
+
+    #[test]
+    fn relative_user_data_override_is_ignored() {
+        let home = PathBuf::from("/home/example/Vapor");
+        assert_eq!(
+            user_data_root_for(Some(&home), Some(Path::new("relative/data"))),
+            Some(home.join("user-data"))
+        );
+    }
+
+    #[test]
+    fn no_user_home_means_no_derived_user_data_root() {
+        assert_eq!(user_data_root_for(None, None), None);
+    }
+
+    #[test]
+    fn windows_prefers_userprofile_while_unix_prefers_home() {
+        let profile = OsStr::new("C:\\Users\\leslie");
+        let home = OsStr::new("D:\\unix-home");
+        assert_eq!(
+            vapor_home_root_for(true, Some(profile), Some(home)),
+            Some(PathBuf::from(profile).join("Vapor"))
+        );
+        assert_eq!(
+            vapor_home_root_for(false, Some(profile), Some(home)),
+            Some(PathBuf::from(home).join("Vapor"))
         );
     }
 }

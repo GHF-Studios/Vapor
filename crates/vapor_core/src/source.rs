@@ -333,6 +333,21 @@ fn source_location_is_allowed(
     !roots_overlap(source, installation_root) && !roots_overlap(source, user_data_root)
 }
 
+fn superworkspace_location_is_allowed(
+    candidate: &Path,
+    installation_root: &Path,
+    user_data_root: &Path,
+    canonical_vapor_home: &Path,
+) -> bool {
+    let canonical_managed_child = canonical_vapor_home.join("user-data");
+    let is_shared_home = candidate == canonical_vapor_home
+        && user_data_root == canonical_managed_child
+        && installation_root.starts_with(user_data_root);
+    is_shared_home
+        || (!roots_overlap(candidate, installation_root)
+            && !roots_overlap(candidate, user_data_root))
+}
+
 /// Ensure a registered or requested Superworkspace cannot be erased as part
 /// of the replaceable App Instance or Vapor User Data.
 pub fn validate_superworkspace_location(
@@ -344,7 +359,15 @@ pub fn validate_superworkspace_location(
     let data_root = installation.user_data_root();
     let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
     let candidate = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    if roots_overlap(&candidate, &installation_root) || roots_overlap(&candidate, &user_data_root) {
+    let canonical_home = vapor_product_layout::canonical_vapor_home_root()
+        .map(|root| fs::canonicalize(&root).unwrap_or(root))
+        .unwrap_or_default();
+    if !superworkspace_location_is_allowed(
+        &candidate,
+        &installation_root,
+        &user_data_root,
+        &canonical_home,
+    ) {
         return Err(SourceError::UnsafeSuperworkspace {
             path: candidate,
             installation: installation_root,
@@ -652,8 +675,8 @@ mod tests {
     #[test]
     fn source_under_canonical_superworkspace_is_allowed_outside_release_instance() {
         let home = Path::new("/users/tester");
-        let installation = home.join(".local/share/vapor/apps/vapor/releases/current");
-        let user_data = home.join(".local/share/vapor");
+        let installation = home.join("Vapor/user-data/apps/vapor/releases/current");
+        let user_data = home.join("Vapor/user-data");
         let sources = home.join("Vapor/sources");
         let checkout = sources.join("Vapor-Client");
 
@@ -687,6 +710,38 @@ mod tests {
         assert!(matches!(
             validate_superworkspace_location(&installation, &old_registered_root),
             Err(SourceError::UnsafeSuperworkspace { .. })
+        ));
+    }
+
+    #[test]
+    fn canonical_vapor_superworkspace_may_own_managed_data_child() {
+        let home = Path::new("/users/tester/Vapor");
+        let data = home.join("user-data");
+        let installation = data.join("apps/vapor/releases/current");
+        assert!(superworkspace_location_is_allowed(
+            home,
+            &installation,
+            &data,
+            home,
+        ));
+    }
+
+    #[test]
+    fn only_the_canonical_managed_data_child_may_overlap_superworkspace() {
+        let home = Path::new("/users/tester/Vapor");
+        let installation = home.join("user-data/apps/vapor/releases/current");
+        let canonical_data = home.join("user-data");
+        assert!(!superworkspace_location_is_allowed(
+            &canonical_data.join("nested-workspace"),
+            &installation,
+            &canonical_data,
+            home,
+        ));
+        assert!(!superworkspace_location_is_allowed(
+            home,
+            &installation,
+            &home.join("different-data"),
+            home,
         ));
     }
 }

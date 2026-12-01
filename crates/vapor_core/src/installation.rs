@@ -2193,12 +2193,7 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), Installati
 }
 
 fn platform_home_root() -> Option<PathBuf> {
-    #[cfg(windows)]
-    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
-    #[cfg(not(windows))]
-    let home = env::var_os("HOME").or_else(|| env::var_os("USERPROFILE"));
-
-    home.map(PathBuf::from).map(|home| home.join("Vapor"))
+    vapor_product_layout::canonical_vapor_home_root()
 }
 
 fn home_root_from_executable(executable: &Path) -> Option<PathBuf> {
