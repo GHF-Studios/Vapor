@@ -82,6 +82,7 @@ exited. `git diff --check` passes. The existing Windows candidate run verified
 the signed bootstrap, installed App Instance, managed toolchain, and pinned
 source checkout, then failed at release build because MSVC could not create an
 output under the current long `%LOCALAPPDATA%/Vapor/cache/build/...` path. That
-candidate predates these local provider extensions. Local changes remain
-uncommitted; a fresh cross-machine install candidate is deferred until the
-requested review of canonical home/path changes.
+candidate predates these provider extensions. Vapor commit `1ffafe5` is pushed
+to `dev`; Client commit `09e7774` pins it locally but is not pushed. A fresh
+cross-machine install candidate is deferred until review of the canonical
+home/path proposal and a decision on the known Windows output-path failure.
