@@ -10,9 +10,12 @@ use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::Deserialize;
 use std::fmt;
-use std::fs;
+use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
 const GITHUB_API_ACCEPT: &str = "application/vnd.github+json";
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -23,6 +26,383 @@ pub struct ManagedToolRequest {
     pub version: String,
     pub executable_names: Vec<String>,
     pub required_capabilities: Vec<HostCapability>,
+}
+
+/// Policy for activating a validated provider payload at its managed path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManagedToolActivationPolicy {
+    /// Install only when the managed destination is absent.
+    PreserveExisting,
+    /// Replace the previous managed destination and restore it if validation fails.
+    ReplaceVerified,
+}
+
+/// A provider's typed validation failure retained by the shared lifecycle.
+pub type ManagedToolValidationError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A provider-owned staging transaction beneath Vapor User Data.
+///
+/// Acquisition and trust remain with the provider. This type only owns safe
+/// staging, validation gates, activation, and rollback of a managed directory.
+#[derive(Debug)]
+pub struct ManagedToolStage {
+    path: PathBuf,
+    payload: PathBuf,
+    tools_root: PathBuf,
+    provider_root: PathBuf,
+    _activation_lock: fs::File,
+    cleanup_on_drop: bool,
+}
+
+impl ManagedToolStage {
+    pub fn create(user_data_root: &Path, provider_id: &str) -> Result<Self, ManagedToolError> {
+        if provider_id.is_empty()
+            || provider_id == "."
+            || provider_id == ".."
+            || provider_id == ".staging"
+            || !provider_id
+                .bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+            || !provider_id.bytes().all(|byte| {
+                byte.is_ascii_lowercase()
+                    || byte.is_ascii_digit()
+                    || matches!(byte, b'-' | b'_' | b'.')
+            })
+        {
+            return Err(ManagedToolError::InvalidProviderId(provider_id.to_owned()));
+        }
+
+        fs::create_dir_all(user_data_root).map_err(|source| ManagedToolError::Io {
+            path: user_data_root.to_path_buf(),
+            source,
+        })?;
+        let canonical_user_data =
+            fs::canonicalize(user_data_root).map_err(|source| ManagedToolError::Io {
+                path: user_data_root.to_path_buf(),
+                source,
+            })?;
+        let tools_root = canonical_user_data.join("tools");
+        ensure_managed_directory(&canonical_user_data, &tools_root)?;
+        let staging_root = tools_root.join(".staging");
+        ensure_managed_directory(&canonical_user_data, &staging_root)?;
+        let provider_root = staging_root.join(provider_id);
+        ensure_managed_directory(&canonical_user_data, &provider_root)?;
+        let lock_path = provider_root.join("activation.lock");
+        ensure_no_symlink_entry(&canonical_user_data, &lock_path)?;
+        let activation_lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&lock_path)
+            .map_err(|source| ManagedToolError::Io {
+                path: lock_path,
+                source,
+            })?;
+        activation_lock
+            .lock()
+            .map_err(|source| ManagedToolError::Io {
+                path: provider_root.join("activation.lock"),
+                source,
+            })?;
+
+        for _ in 0..16 {
+            let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let path = provider_root.join(format!("stage-{}-{sequence}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => {
+                    return Ok(Self {
+                        payload: path.join("payload"),
+                        path,
+                        tools_root,
+                        provider_root,
+                        _activation_lock: activation_lock,
+                        cleanup_on_drop: true,
+                    });
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(source) => return Err(ManagedToolError::Io { path, source }),
+            }
+        }
+        Err(ManagedToolError::StageCollision(provider_id.to_owned()))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn payload_path(&self) -> &Path {
+        &self.payload
+    }
+
+    /// Validate the extracted provider payload, promote it, then validate the
+    /// active path. Any failed active-path check restores the previous usable
+    /// destination before returning.
+    pub fn activate_directory<S, A>(
+        &mut self,
+        relative_destination: &Path,
+        policy: ManagedToolActivationPolicy,
+        validate_staged: S,
+        validate_active: A,
+    ) -> Result<(), ManagedToolError>
+    where
+        S: FnOnce(&Path) -> Result<(), ManagedToolValidationError>,
+        A: FnOnce(&Path) -> Result<(), ManagedToolValidationError>,
+    {
+        validate_managed_relative_path(relative_destination)?;
+        let canonical_payload =
+            fs::canonicalize(&self.payload).map_err(|source| ManagedToolError::Io {
+                path: self.payload.clone(),
+                source,
+            })?;
+        let canonical_stage =
+            fs::canonicalize(&self.path).map_err(|source| ManagedToolError::Io {
+                path: self.path.clone(),
+                source,
+            })?;
+        let expected_stage_parent = self
+            .path
+            .parent()
+            .ok_or_else(|| ManagedToolError::UnsafeManagedPath(self.path.clone()))?;
+        let canonical_stage_parent =
+            fs::canonicalize(expected_stage_parent).map_err(|source| ManagedToolError::Io {
+                path: expected_stage_parent.to_path_buf(),
+                source,
+            })?;
+        let user_data = self
+            .tools_root
+            .parent()
+            .ok_or_else(|| ManagedToolError::UnsafeManagedPath(self.tools_root.clone()))?;
+        ensure_managed_directory(user_data, &self.provider_root)?;
+        if fs::symlink_metadata(&self.path)
+            .map_err(|source| ManagedToolError::Io {
+                path: self.path.clone(),
+                source,
+            })?
+            .file_type()
+            .is_symlink()
+            || !canonical_stage.starts_with(&canonical_stage_parent)
+            || !canonical_payload.starts_with(&canonical_stage)
+            || !fs::metadata(&canonical_payload)
+                .map_err(|source| ManagedToolError::Io {
+                    path: canonical_payload.clone(),
+                    source,
+                })?
+                .is_dir()
+        {
+            return Err(ManagedToolError::UnsafeManagedPath(self.payload.clone()));
+        }
+        validate_staged(&canonical_payload).map_err(ManagedToolError::StagedValidation)?;
+
+        let destination = self.tools_root.join(relative_destination);
+        let parent_relative = relative_destination
+            .parent()
+            .unwrap_or_else(|| Path::new(""));
+        if !parent_relative.as_os_str().is_empty() {
+            let parent = self.tools_root.join(parent_relative);
+            let user_data = self
+                .tools_root
+                .parent()
+                .ok_or_else(|| ManagedToolError::UnsafeManagedPath(self.tools_root.clone()))?;
+            ensure_managed_directory(user_data, &parent)?;
+        }
+        ensure_no_symlink_entry(&self.tools_root, &destination)?;
+
+        let backup = self.path.join("previous");
+        let destination_exists = match fs::symlink_metadata(&destination) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(source) => {
+                return Err(ManagedToolError::Io {
+                    path: destination,
+                    source,
+                });
+            }
+        };
+        if destination_exists && policy == ManagedToolActivationPolicy::PreserveExisting {
+            return Err(ManagedToolError::DestinationExists(destination));
+        }
+        if destination_exists {
+            let metadata =
+                fs::symlink_metadata(&destination).map_err(|source| ManagedToolError::Io {
+                    path: destination.clone(),
+                    source,
+                })?;
+            if !metadata.is_dir() {
+                return Err(ManagedToolError::UnsafeManagedPath(destination));
+            }
+            fs::rename(&destination, &backup).map_err(|source| ManagedToolError::Io {
+                path: destination.clone(),
+                source,
+            })?;
+        }
+
+        if let Err(source) = fs::rename(&self.payload, &destination) {
+            if destination_exists {
+                if let Err(restore_source) = fs::rename(&backup, &destination) {
+                    self.cleanup_on_drop = false;
+                    return Err(ManagedToolError::RollbackFailed {
+                        destination,
+                        backup,
+                        source: restore_source,
+                    });
+                }
+            }
+            return Err(ManagedToolError::Io {
+                path: destination,
+                source,
+            });
+        }
+
+        if let Err(detail) = validate_active(&destination) {
+            if let Err(cleanup_source) = fs::remove_dir_all(&destination) {
+                if !destination_exists {
+                    return Err(ManagedToolError::ActiveCleanupFailed {
+                        destination,
+                        source: cleanup_source,
+                    });
+                }
+            }
+            if destination_exists {
+                if let Err(source) = fs::rename(&backup, &destination) {
+                    self.cleanup_on_drop = false;
+                    return Err(ManagedToolError::RollbackFailed {
+                        destination,
+                        backup,
+                        source,
+                    });
+                }
+            }
+            return Err(ManagedToolError::ActiveValidation(detail));
+        }
+
+        if destination_exists {
+            fs::remove_dir_all(&backup).map_err(|source| ManagedToolError::Io {
+                path: backup,
+                source,
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ManagedToolStage {
+    fn drop(&mut self) {
+        if self.cleanup_on_drop {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+fn validate_managed_relative_path(path: &Path) -> Result<(), ManagedToolError> {
+    if path.as_os_str().is_empty()
+        || path.is_absolute()
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+        || path.components().next().is_some_and(|component| {
+            component
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(".staging")
+        })
+    {
+        return Err(ManagedToolError::InvalidManagedPath(path.to_path_buf()));
+    }
+    Ok(())
+}
+
+fn ensure_managed_directory(root: &Path, path: &Path) -> Result<(), ManagedToolError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| ManagedToolError::UnsafeManagedPath(path.to_path_buf()))?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ManagedToolError::UnsafeManagedPath(path.to_path_buf()));
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                return Err(ManagedToolError::UnsafeManagedPath(current));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs::create_dir(&current) {
+                    Ok(()) => {}
+                    // Another setup process may have created this directory
+                    // between our metadata check and mkdir. Re-read it below
+                    // and still reject a link or non-directory entry.
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(source) => {
+                        return Err(ManagedToolError::Io {
+                            path: current,
+                            source,
+                        });
+                    }
+                }
+                let metadata =
+                    fs::symlink_metadata(&current).map_err(|source| ManagedToolError::Io {
+                        path: current.clone(),
+                        source,
+                    })?;
+                if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                    return Err(ManagedToolError::UnsafeManagedPath(current));
+                }
+            }
+            Err(source) => {
+                return Err(ManagedToolError::Io {
+                    path: current,
+                    source,
+                });
+            }
+        }
+        let canonical = fs::canonicalize(&current).map_err(|source| ManagedToolError::Io {
+            path: current.clone(),
+            source,
+        })?;
+        if !canonical.starts_with(root) {
+            return Err(ManagedToolError::UnsafeManagedPath(current));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_no_symlink_entry(root: &Path, path: &Path) -> Result<(), ManagedToolError> {
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| ManagedToolError::UnsafeManagedPath(path.to_path_buf()))?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(ManagedToolError::UnsafeManagedPath(path.to_path_buf()));
+        };
+        current.push(name);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(ManagedToolError::UnsafeManagedPath(current));
+            }
+            Ok(_) if current != path => {
+                let metadata = fs::metadata(&current).map_err(|source| ManagedToolError::Io {
+                    path: current.clone(),
+                    source,
+                })?;
+                if !metadata.is_dir() {
+                    return Err(ManagedToolError::UnsafeManagedPath(current));
+                }
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            Err(source) => {
+                return Err(ManagedToolError::Io {
+                    path: current,
+                    source,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 impl ManagedToolRequest {
@@ -322,6 +702,22 @@ pub enum ManagedToolError {
         source: io::Error,
     },
     InvalidDestination(PathBuf),
+    InvalidProviderId(String),
+    InvalidManagedPath(PathBuf),
+    UnsafeManagedPath(PathBuf),
+    DestinationExists(PathBuf),
+    StageCollision(String),
+    StagedValidation(ManagedToolValidationError),
+    ActiveValidation(ManagedToolValidationError),
+    ActiveCleanupFailed {
+        destination: PathBuf,
+        source: io::Error,
+    },
+    RollbackFailed {
+        destination: PathBuf,
+        backup: PathBuf,
+        source: io::Error,
+    },
     MissingDigest {
         repository: String,
         tag: String,
@@ -363,6 +759,59 @@ impl fmt::Display for ManagedToolError {
                     path.display()
                 )
             }
+            Self::InvalidProviderId(id) => write!(
+                formatter,
+                "managed-tool provider ID `{id}` must be a single safe path component"
+            ),
+            Self::InvalidManagedPath(path) => write!(
+                formatter,
+                "managed-tool destination `{}` must be a confined relative path",
+                path.display()
+            ),
+            Self::UnsafeManagedPath(path) => write!(
+                formatter,
+                "managed-tool path `{}` crosses an unsafe filesystem entry",
+                path.display()
+            ),
+            Self::DestinationExists(path) => write!(
+                formatter,
+                "managed-tool destination `{}` already exists and is preserved",
+                path.display()
+            ),
+            Self::StageCollision(id) => write!(
+                formatter,
+                "could not allocate a unique staging directory for managed tool `{id}`"
+            ),
+            Self::StagedValidation(detail) => {
+                write!(
+                    formatter,
+                    "managed-tool staged payload validation failed: {detail}"
+                )
+            }
+            Self::ActiveValidation(detail) => {
+                write!(
+                    formatter,
+                    "managed-tool active payload validation failed: {detail}"
+                )
+            }
+            Self::ActiveCleanupFailed {
+                destination,
+                source,
+            } => write!(
+                formatter,
+                "managed-tool validation failed and the unverified payload at `{}` could not be removed: {source}",
+                destination.display()
+            ),
+            Self::RollbackFailed {
+                destination,
+                backup,
+                source,
+            } => write!(
+                formatter,
+                "managed-tool activation failed and the prior payload at `{}` could not be restored from `{}`: {source}",
+                destination.display(),
+                backup.display()
+            ),
             Self::MissingDigest {
                 repository,
                 tag,
@@ -407,8 +856,295 @@ impl std::error::Error for ManagedToolError {
             Self::Http(error) => Some(error),
             Self::Json(error) => Some(error),
             Self::Io { source, .. } => Some(source),
+            Self::StagedValidation(source) | Self::ActiveValidation(source) => {
+                Some(source.as_ref())
+            }
+            Self::ActiveCleanupFailed { source, .. } | Self::RollbackFailed { source, .. } => {
+                Some(source)
+            }
             Self::DigestTool { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod lifecycle_tests {
+    use super::{
+        ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, ManagedToolValidationError,
+    };
+    use std::{fs, path::Path};
+
+    fn stage(root: &Path) -> ManagedToolStage {
+        ManagedToolStage::create(root, "unit-test-tool").unwrap()
+    }
+
+    fn payload(stage: &ManagedToolStage, contents: &str) {
+        fs::create_dir(stage.payload_path()).unwrap();
+        fs::write(stage.payload_path().join("tool.txt"), contents).unwrap();
+    }
+
+    #[test]
+    fn stage_is_cleaned_up_after_drop() {
+        let temporary = tempfile::tempdir().unwrap();
+        let stage_path = {
+            let stage = stage(temporary.path());
+            let path = stage.path().to_path_buf();
+            assert!(path.starts_with(temporary.path().join("tools/.staging/unit-test-tool")));
+            path
+        };
+        assert!(!stage_path.exists());
+    }
+
+    #[test]
+    fn provider_identity_and_destination_must_be_confined() {
+        let temporary = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            ManagedToolStage::create(temporary.path(), "../escape"),
+            Err(ManagedToolError::InvalidProviderId(_))
+        ));
+
+        let mut stage = stage(temporary.path());
+        payload(&stage, "new");
+        assert!(matches!(
+            stage.activate_directory(
+                Path::new("../outside"),
+                ManagedToolActivationPolicy::PreserveExisting,
+                |_| Ok(()),
+                |_| Ok(())
+            ),
+            Err(ManagedToolError::InvalidManagedPath(_))
+        ));
+
+        assert!(matches!(
+            stage.activate_directory(
+                Path::new(".STAGING/escape"),
+                ManagedToolActivationPolicy::PreserveExisting,
+                |_| Ok(()),
+                |_| Ok(())
+            ),
+            Err(ManagedToolError::InvalidManagedPath(_))
+        ));
+    }
+
+    #[test]
+    fn preserve_existing_refuses_to_replace_any_entry() {
+        let temporary = tempfile::tempdir().unwrap();
+        let destination = temporary.path().join("tools/example");
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("keep.txt"), "existing").unwrap();
+        let mut stage = stage(temporary.path());
+        payload(&stage, "new");
+
+        assert!(matches!(
+            stage.activate_directory(
+                Path::new("example"),
+                ManagedToolActivationPolicy::PreserveExisting,
+                |_| Ok(()),
+                |_| Ok(())
+            ),
+            Err(ManagedToolError::DestinationExists(path)) if path == destination
+        ));
+        assert_eq!(
+            fs::read_to_string(destination.join("keep.txt")).unwrap(),
+            "existing"
+        );
+    }
+
+    #[test]
+    fn verified_replacement_rolls_back_if_post_activation_check_fails() {
+        let temporary = tempfile::tempdir().unwrap();
+        let destination = temporary.path().join("tools/example");
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("tool.txt"), "old").unwrap();
+        let mut stage = stage(temporary.path());
+        payload(&stage, "new");
+
+        let result = stage.activate_directory(
+            Path::new("example"),
+            ManagedToolActivationPolicy::ReplaceVerified,
+            |staged| {
+                assert_eq!(fs::read_to_string(staged.join("tool.txt")).unwrap(), "new");
+                Ok(())
+            },
+            |_| Err(Box::new(std::io::Error::other("health check failed"))),
+        );
+        assert!(matches!(result, Err(ManagedToolError::ActiveValidation(_))));
+        assert_eq!(
+            fs::read_to_string(destination.join("tool.txt")).unwrap(),
+            "old"
+        );
+    }
+
+    #[test]
+    fn failed_rollback_keeps_the_previous_payload_for_recovery() {
+        let temporary = tempfile::tempdir().unwrap();
+        let destination = temporary.path().join("tools/example");
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("tool.txt"), "old").unwrap();
+        let mut stage = stage(temporary.path());
+        payload(&stage, "new");
+
+        let result = stage.activate_directory(
+            Path::new("example"),
+            ManagedToolActivationPolicy::ReplaceVerified,
+            |_| Ok(()),
+            |active| {
+                // Simulate an external filesystem change that prevents both
+                // cleanup of the new payload and restoration to its path.
+                fs::remove_dir_all(active).unwrap();
+                fs::write(active, "occupying the destination").unwrap();
+                Err(Box::new(std::io::Error::other("health check failed")))
+            },
+        );
+
+        let ManagedToolError::RollbackFailed { backup, .. } = result.unwrap_err() else {
+            panic!("expected a surfaced rollback failure");
+        };
+        assert_eq!(fs::read_to_string(backup.join("tool.txt")).unwrap(), "old");
+        drop(stage);
+        assert!(
+            backup.exists(),
+            "failed rollback must retain the only good copy"
+        );
+    }
+
+    #[test]
+    fn verified_replacement_promotes_new_payload_after_validation() {
+        let temporary = tempfile::tempdir().unwrap();
+        let destination = temporary.path().join("tools/example");
+        fs::create_dir_all(&destination).unwrap();
+        fs::write(destination.join("tool.txt"), "old").unwrap();
+        let mut stage = stage(temporary.path());
+        payload(&stage, "new");
+
+        stage
+            .activate_directory(
+                Path::new("example"),
+                ManagedToolActivationPolicy::ReplaceVerified,
+                |installed| {
+                    (fs::read_to_string(installed.join("tool.txt")).unwrap() == "new")
+                        .then_some(())
+                        .ok_or_else(|| {
+                            Box::new(std::io::Error::other("unexpected staged payload"))
+                                as ManagedToolValidationError
+                        })
+                },
+                |installed| {
+                    (fs::read_to_string(installed.join("tool.txt")).unwrap() == "new")
+                        .then_some(())
+                        .ok_or_else(|| {
+                            Box::new(std::io::Error::other("unexpected installed payload"))
+                                as ManagedToolValidationError
+                        })
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(destination.join("tool.txt")).unwrap(),
+            "new"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_provider_staging_root() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let user_data = temporary.path().join("data");
+        let outside = temporary.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(user_data.join("tools")).unwrap();
+        symlink(&outside, user_data.join("tools/.staging")).unwrap();
+
+        assert!(matches!(
+            ManagedToolStage::create(&user_data, "git"),
+            Err(ManagedToolError::UnsafeManagedPath(_))
+        ));
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_provider_activation_lock() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let user_data = temporary.path().join("data");
+        let outside = temporary.path().join("outside-lock");
+        fs::write(&outside, "untouched").unwrap();
+        let provider_root = user_data.join("tools/.staging/git");
+        fs::create_dir_all(&provider_root).unwrap();
+        symlink(&outside, provider_root.join("activation.lock")).unwrap();
+
+        assert!(matches!(
+            ManagedToolStage::create(&user_data, "git"),
+            Err(ManagedToolError::UnsafeManagedPath(_))
+        ));
+        assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
+    }
+
+    #[test]
+    fn provider_stages_serialize_until_the_first_transaction_finishes() {
+        use std::{sync::mpsc, thread, time::Duration};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let user_data = temporary.path().to_path_buf();
+        let (first_created_tx, first_created_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+        let first_root = user_data.clone();
+        let first = thread::spawn(move || {
+            let stage = ManagedToolStage::create(&first_root, "unit-test-tool").unwrap();
+            first_created_tx.send(()).unwrap();
+            release_first_rx.recv().unwrap();
+            drop(stage);
+        });
+        first_created_rx.recv().unwrap();
+
+        let (second_created_tx, second_created_rx) = mpsc::channel();
+        let second_root = user_data;
+        let second = thread::spawn(move || {
+            let stage = ManagedToolStage::create(&second_root, "unit-test-tool").unwrap();
+            second_created_tx.send(()).unwrap();
+            drop(stage);
+        });
+
+        assert!(
+            second_created_rx
+                .recv_timeout(Duration::from_millis(100))
+                .is_err()
+        );
+        release_first_tx.send(()).unwrap();
+        first.join().unwrap();
+        second_created_rx
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap();
+        second.join().unwrap();
+    }
+
+    #[test]
+    fn simultaneous_first_use_creates_managed_roots_without_losing_a_race() {
+        use std::{sync::Barrier, thread};
+
+        let temporary = tempfile::tempdir().unwrap();
+        let user_data = temporary.path().join("brand-new-user-data");
+        let start = std::sync::Arc::new(Barrier::new(8));
+        let workers: Vec<_> = (0..8)
+            .map(|_| {
+                let start = start.clone();
+                let user_data = user_data.clone();
+                thread::spawn(move || {
+                    start.wait();
+                    let stage = ManagedToolStage::create(&user_data, "cold-start-tool").unwrap();
+                    drop(stage);
+                })
+            })
+            .collect();
+
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert!(user_data.join("tools/.staging/cold-start-tool").is_dir());
     }
 }

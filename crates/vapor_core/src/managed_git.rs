@@ -4,7 +4,7 @@
 //! bytes. The resulting provider lives under Vapor User Data and is never
 //! copied into the replaceable App Instance or Steam installation.
 
-use crate::{VaporInstallation, git_provider};
+use crate::{ManagedToolActivationPolicy, ManagedToolStage, VaporInstallation, git_provider};
 use flate2::read::GzDecoder;
 use reqwest::blocking::{Client, Response};
 use semver::Version;
@@ -15,7 +15,6 @@ use std::{
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 use tar::{Archive, EntryType};
@@ -28,7 +27,6 @@ const MAX_SIGNATURE_BYTES: u64 = 128;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MANAGED_GIT_PATH: &str = "tools/git";
-static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub struct ManagedGitReport {
@@ -48,6 +46,11 @@ pub fn ensure_installed(
     mut report_progress: impl FnMut(&str),
 ) -> Result<ManagedGitReport, ManagedGitError> {
     let user_data = installation.user_data_root();
+    // Hold the provider lock across readiness inspection and any repair so a
+    // concurrent setup cannot observe a half-activated directory or race the
+    // download/promotion transaction.
+    let mut stage =
+        ManagedToolStage::create(&user_data, "git").map_err(ManagedGitError::ManagedTool)?;
     let existing = git_provider::resolve_managed(&user_data);
     if let Ok(provider) = &existing {
         return Ok(ManagedGitReport {
@@ -73,19 +76,30 @@ pub fn ensure_installed(
     let target = user_data.join(MANAGED_GIT_PATH);
     ensure_safe_existing_directory(&target)?;
 
-    let stage = StageDirectory::create(&tools_root)?;
-    let archive_path = stage.path.join("git.tar.gz");
+    let archive_path = stage.path().join("git.tar.gz");
     download_verified(&client, git, &archive_path)?;
-    let payload = stage.path.join("payload");
+    let payload = stage.payload_path();
     fs::create_dir(&payload)
-        .map_err(|source| io_error("create Git extraction staging directory", &payload, source))?;
+        .map_err(|source| io_error("create Git extraction staging directory", payload, source))?;
 
     report_progress("Extracting and validating Git payload");
-    extract_payload(&archive_path, &payload)?;
-    validate_provider(&payload)?;
+    extract_payload(&archive_path, payload)?;
 
     report_progress("Activating Vapor-managed Git");
-    activate(&payload, &target, &tools_root)?;
+    stage
+        .activate_directory(
+            Path::new("git"),
+            ManagedToolActivationPolicy::ReplaceVerified,
+            |staged| {
+                validate_provider(staged)
+                    .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
+            },
+            |active| {
+                run_git_health_check(active, &git_executable(active))
+                    .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
+            },
+        )
+        .map_err(ManagedGitError::ManagedTool)?;
     let provider = git_provider::resolve_managed(&user_data).map_err(ManagedGitError::Provider)?;
     let version = provider_version(&provider)?;
     Ok(ManagedGitReport {
@@ -376,34 +390,6 @@ fn run_git_health_check(root: &Path, executable: &Path) -> Result<(), ManagedGit
     Ok(())
 }
 
-fn activate(payload: &Path, target: &Path, tools_root: &Path) -> Result<(), ManagedGitError> {
-    let suffix = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-    let backup = tools_root.join(format!(".git-backup-{}-{suffix}", std::process::id()));
-    let had_previous = target.exists();
-    if had_previous {
-        fs::rename(target, &backup)
-            .map_err(|source| io_error("stage previous managed Git", target, source))?;
-    }
-    if let Err(source) = fs::rename(payload, target) {
-        if had_previous {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(io_error("activate managed Git", target, source));
-    }
-    let executable = git_executable(target);
-    if let Err(error) = run_git_health_check(target, &executable) {
-        let _ = fs::remove_dir_all(target);
-        if had_previous {
-            let _ = fs::rename(&backup, target);
-        }
-        return Err(error);
-    }
-    if had_previous {
-        let _ = fs::remove_dir_all(&backup);
-    }
-    Ok(())
-}
-
 fn git_executable(root: &Path) -> PathBuf {
     if cfg!(windows) {
         root.join("cmd").join("git.exe")
@@ -467,37 +453,6 @@ fn ensure_safe_existing_directory(path: &Path) -> Result<(), ManagedGitError> {
     }
 }
 
-struct StageDirectory {
-    path: PathBuf,
-}
-
-impl StageDirectory {
-    fn create(parent: &Path) -> Result<Self, ManagedGitError> {
-        for _ in 0..8 {
-            let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
-            let path = parent.join(format!(".git-stage-{}-{sequence}", std::process::id()));
-            match fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(source) => {
-                    return Err(io_error(
-                        "create managed Git staging directory",
-                        &path,
-                        source,
-                    ));
-                }
-            }
-        }
-        Err(ManagedGitError::StageCollision)
-    }
-}
-
-impl Drop for StageDirectory {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
-
 fn io_error(operation: &'static str, path: &Path, source: io::Error) -> ManagedGitError {
     ManagedGitError::Io {
         operation,
@@ -510,6 +465,7 @@ fn io_error(operation: &'static str, path: &Path, source: io::Error) -> ManagedG
 pub enum ManagedGitError {
     UnsupportedPlatform,
     Provider(String),
+    ManagedTool(crate::managed_tool::ManagedToolError),
     ReleaseHasNoGit,
     ReleaseVerification(crate::release::ReleaseVerificationError),
     Network(reqwest::Error),
@@ -538,7 +494,6 @@ pub enum ManagedGitError {
     GitHealthCheck(String),
     InvalidGitVersion,
     UnsafeManagedPath(PathBuf),
-    StageCollision,
 }
 
 impl std::fmt::Display for ManagedGitError {
@@ -548,6 +503,7 @@ impl std::fmt::Display for ManagedGitError {
                 f.write_str("Vapor-managed Git is unavailable for this platform")
             }
             Self::Provider(message) => write!(f, "selected Git provider is unavailable: {message}"),
+            Self::ManagedTool(error) => write!(f, "managed Git lifecycle failed: {error}"),
             Self::ReleaseHasNoGit => f.write_str(
                 "the signed stable Vapor release does not include a distributable Git payload",
             ),
@@ -601,11 +557,15 @@ impl std::fmt::Display for ManagedGitError {
                 "refusing to replace a non-directory or linked Vapor Git path: {}",
                 path.display()
             ),
-            Self::StageCollision => {
-                f.write_str("could not allocate a unique managed Git staging directory")
-            }
         }
     }
 }
 
-impl std::error::Error for ManagedGitError {}
+impl std::error::Error for ManagedGitError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ManagedTool(error) => Some(error),
+            _ => None,
+        }
+    }
+}

@@ -4,8 +4,8 @@
 
 pub(crate) mod archive_extract;
 pub mod authored_manifest;
-pub mod build_toolchain;
 pub mod build_snapshot;
+pub mod build_toolchain;
 pub mod cargo;
 pub mod cargo_reconciliation;
 pub mod content;
@@ -38,8 +38,8 @@ pub mod resolution;
 pub mod role;
 pub mod run;
 pub mod source;
-pub mod storage;
 pub mod steamcmd;
+pub mod storage;
 pub mod superworkspace;
 pub mod target;
 pub mod toolchain;
@@ -131,8 +131,9 @@ pub use maintenance::{
 };
 
 pub use managed_tool::{
-    ManagedToolError, ManagedToolRequest, ReleaseAssetStatus,
-    download_verified_github_release_asset, find_executable, github_release_client,
+    ManagedToolActivationPolicy, ManagedToolError, ManagedToolRequest, ManagedToolStage,
+    ManagedToolValidationError, ReleaseAssetStatus, download_verified_github_release_asset,
+    find_executable, github_release_client,
 };
 
 pub use git_native_build::{GitNativeBuildError, GitNativeBuildReport, build_linux_shadow};
