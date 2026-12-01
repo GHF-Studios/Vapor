@@ -9,7 +9,8 @@
 
 use crate::{
     DisplayServer, HostCapability, HostEnvironment, HostOperatingSystem, HostTarget,
-    ManagedToolError, ManagedToolRequest, ReleaseAssetStatus,
+    ManagedToolActivationPolicy, ManagedToolError, ManagedToolRequest, ManagedToolStage,
+    ManagedToolValidationError, ReleaseAssetStatus,
     download_verified_github_release_asset, github_release_client,
 };
 use reqwest::blocking::Client;
@@ -83,16 +84,17 @@ impl ManagedTracyToolset {
     }
 
     pub fn profiler_installed(&self) -> bool {
-        self.profiler.is_file()
-            && self
+        installed_tracy_executable(
+            &self.request,
+            &self
                 .request
-                .install_root(&self.user_data_root, &self.environment)
-                .join("LICENSE.tracy")
-                .is_file()
+                .install_root(&self.user_data_root, &self.environment),
+        )
+        .is_some()
     }
 
     pub fn analysis_installed(&self) -> bool {
-        self.csvexport.is_file()
+        csvexport_payload_is_installed(&self.csvexport)
     }
 
     pub fn is_installed(&self) -> bool {
@@ -153,62 +155,59 @@ fn install_managed_tracy_csvexport(
     environment: &HostEnvironment,
 ) -> Result<PathBuf, TracyError> {
     let destination_root = tracy_analysis_root(user_data_root, environment);
-    fs::create_dir_all(&destination_root)
-        .map_err(|source| TracyError::io(destination_root.clone(), source))?;
     let destination = destination_root.join(csvexport_executable_name());
-    if destination.is_file() {
+    let tools_root = user_data_root.join("tools");
+    let relative_root = destination_root.strip_prefix(&tools_root).map_err(|_| {
+        TracyError::message(format!(
+            "Tracy analysis path `{}` is outside Vapor tools root `{}`",
+            destination_root.display(),
+            tools_root.display()
+        ))
+    })?;
+    let mut stage = ManagedToolStage::create(user_data_root, "tracy-csvexport")
+        .map_err(TracyError::managed)?;
+    if validate_csvexport_payload(&destination_root).is_ok() {
         return Ok(destination);
     }
+
+    let payload = stage.payload_path();
+    fs::create_dir(payload).map_err(|source| TracyError::io(payload.to_path_buf(), source))?;
+    let staged_executable = payload.join(csvexport_executable_name());
 
     if environment.target.operating_system == HostOperatingSystem::Windows {
         let asset_target = tracy_release_target(environment)?;
         let asset = format!("tracy-csvexport-{TRACY_PROFILER_VERSION}-{asset_target}.exe");
         let client = github_release_client().map_err(TracyError::managed)?;
-        return match download_verified_github_release_asset(
+        match download_verified_github_release_asset(
             &client,
             MANAGED_RELEASE_REPOSITORY,
             &format!("{MANAGED_RELEASE_TAG_PREFIX}{TRACY_PROFILER_VERSION}"),
             &asset,
-            &destination,
+            &staged_executable,
             true,
         )
         .map_err(TracyError::managed)?
         {
-            ReleaseAssetStatus::Downloaded => Ok(destination),
-            ReleaseAssetStatus::Missing => Err(TracyError::message(format!(
-                "no managed Tracy analysis artifact is available for {}; Vapor developer-environment provisioning for this target is incomplete",
-                environment.target.triple(),
-            ))),
-        };
-    }
-
-    if environment.target != HostTarget::LINUX_X86_64_GNU {
+            ReleaseAssetStatus::Downloaded => {}
+            ReleaseAssetStatus::Missing => {
+                return Err(TracyError::message(format!(
+                    "no managed Tracy analysis artifact is available for {}; Vapor developer-environment provisioning for this target is incomplete",
+                    environment.target.triple(),
+                )));
+            }
+        }
+    } else if environment.target != HostTarget::LINUX_X86_64_GNU {
         return Err(TracyError::message(format!(
             "no managed Tracy analysis artifact is available for {}; Vapor developer-environment provisioning for this target is incomplete",
             environment.target.triple(),
         )));
-    }
-
-    let staging_root = user_data_root.join("tools").join(".staging").join(format!(
-        "tracy-csvexport-{}-{}",
-        TRACY_PROFILER_VERSION,
-        std::process::id()
-    ));
-
-    if staging_root.exists() {
-        fs::remove_dir_all(&staging_root)
-            .map_err(|source| TracyError::io(staging_root.clone(), source))?;
-    }
-    fs::create_dir_all(&staging_root)
-        .map_err(|source| TracyError::io(staging_root.clone(), source))?;
-
-    let client = github_release_client().map_err(TracyError::managed)?;
-    let result = (|| {
+    } else {
+        let client = github_release_client().map_err(TracyError::managed)?;
         ensure_command_available("cmake")?;
 
-        let archive_path = staging_root.join("tracy-source.tar.gz");
-        let unpack_root = staging_root.join("source");
-        let build_root = staging_root.join("build");
+        let archive_path = stage.path().join("tracy-source.tar.gz");
+        let unpack_root = stage.path().join("source");
+        let build_root = stage.path().join("build");
         fs::create_dir_all(&unpack_root)
             .map_err(|source| TracyError::io(unpack_root.clone(), source))?;
 
@@ -259,31 +258,36 @@ fn install_managed_tracy_csvexport(
                 ))
             })?;
 
-        let temporary = destination.with_extension("partial");
-        fs::copy(&built, &temporary).map_err(|source| TracyError::io(temporary.clone(), source))?;
+        fs::copy(&built, &staged_executable)
+            .map_err(|source| TracyError::io(staged_executable.clone(), source))?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mut permissions = fs::metadata(&temporary)
-                .map_err(|source| TracyError::io(temporary.clone(), source))?
+            let mut permissions = fs::metadata(&staged_executable)
+                .map_err(|source| TracyError::io(staged_executable.clone(), source))?
                 .permissions();
             permissions.set_mode(0o755);
-            fs::set_permissions(&temporary, permissions)
-                .map_err(|source| TracyError::io(temporary.clone(), source))?;
+            fs::set_permissions(&staged_executable, permissions)
+                .map_err(|source| TracyError::io(staged_executable.clone(), source))?;
         }
+    }
 
-        if destination.exists() {
-            fs::remove_file(&destination)
-                .map_err(|source| TracyError::io(destination.clone(), source))?;
-        }
-        fs::rename(&temporary, &destination)
-            .map_err(|source| TracyError::io(destination.clone(), source))?;
-        Ok(destination.clone())
-    })();
-
-    let _ = fs::remove_dir_all(&staging_root);
-    result
+    stage
+        .activate_directory(
+            relative_root,
+            ManagedToolActivationPolicy::ReplaceVerified,
+            |staged| {
+                validate_csvexport_payload(staged)
+                    .map_err(|error| Box::new(error) as ManagedToolValidationError)
+            },
+            |active| {
+                validate_csvexport_payload(active)
+                    .map_err(|error| Box::new(error) as ManagedToolValidationError)
+            },
+        )
+        .map_err(TracyError::managed)?;
+    Ok(destination)
 }
 
 fn tracy_analysis_root(user_data_root: &Path, environment: &HostEnvironment) -> PathBuf {
@@ -391,7 +395,19 @@ fn acquire_managed_tracy(
     request: &ManagedToolRequest,
 ) -> Result<ResolvedTracyProfiler, TracyError> {
     let root = request.install_root(user_data_root, environment);
-    fs::create_dir_all(&root).map_err(|source| TracyError::io(root.clone(), source))?;
+    let tools_root = user_data_root.join("tools");
+    let relative_root = root.strip_prefix(&tools_root).map_err(|_| {
+        TracyError::message(format!(
+            "Tracy managed path `{}` is outside Vapor tools root `{}`",
+            root.display(),
+            tools_root.display()
+        ))
+    })?;
+    let mut stage = ManagedToolStage::create(user_data_root, "tracy")
+        .map_err(TracyError::managed)?;
+    if let Some(executable) = installed_tracy_executable(request, &root) {
+        return Ok(resolved(executable));
+    }
 
     let variant = tracy_variant(environment)?;
     let executable_name = match environment.target.operating_system {
@@ -415,10 +431,12 @@ fn acquire_managed_tracy(
     let release_tag = format!("{MANAGED_RELEASE_TAG_PREFIX}{TRACY_PROFILER_VERSION}");
     let client = github_release_client().map_err(TracyError::managed)?;
 
-    let license_destination = root.join("LICENSE.tracy");
-    let executable_destination = root.join(executable_name);
+    let payload = stage.payload_path();
+    fs::create_dir(payload).map_err(|source| TracyError::io(payload.to_path_buf(), source))?;
+    let license_destination = payload.join("LICENSE.tracy");
+    let executable_destination = payload.join(executable_name);
 
-    match download_verified_github_release_asset(
+    let release_payload = match download_verified_github_release_asset(
         &client,
         MANAGED_RELEASE_REPOSITORY,
         &release_tag,
@@ -440,15 +458,20 @@ fn acquire_managed_tracy(
             .map_err(TracyError::managed)?
             {
                 ReleaseAssetStatus::Downloaded => {
-                    return Ok(resolved(executable_destination));
+                    true
                 }
-                ReleaseAssetStatus::Missing => {}
+                ReleaseAssetStatus::Missing => false,
             }
         }
-        ReleaseAssetStatus::Missing => {}
+        ReleaseAssetStatus::Missing => false,
+    };
+
+    if !release_payload {
+        let _ = fs::remove_file(&license_destination);
+        let _ = fs::remove_file(&executable_destination);
     }
 
-    if environment.target != HostTarget::LINUX_X86_64_GNU {
+    if !release_payload && environment.target != HostTarget::LINUX_X86_64_GNU {
         return Err(TracyError::message(format!(
             "no managed Tracy {} artifact is published for {} / {}; \
              Vapor developer-environment provisioning for this target is incomplete",
@@ -458,16 +481,89 @@ fn acquire_managed_tracy(
         )));
     }
 
-    build_tracy_from_source(
-        &client,
-        user_data_root,
-        &root,
-        environment.display_server().ok_or_else(|| {
-            TracyError::message("Linux Tracy source build requires X11 or Wayland".to_owned())
-        })?,
-    )?;
+    if !release_payload {
+        build_tracy_from_source(
+            &client,
+            stage.path(),
+            payload,
+            environment.display_server().ok_or_else(|| {
+                TracyError::message("Linux Tracy source build requires X11 or Wayland".to_owned())
+            })?,
+        )?;
+    }
 
-    Ok(resolved(executable_destination))
+    let validate = |directory: &Path| {
+        validate_tracy_payload(directory, executable_name)
+            .map_err(|error| Box::new(error) as ManagedToolValidationError)
+    };
+    stage
+        .activate_directory(
+            relative_root,
+            ManagedToolActivationPolicy::ReplaceVerified,
+            validate,
+            |active| {
+                validate_tracy_payload(active, executable_name)
+                    .map_err(|error| Box::new(error) as ManagedToolValidationError)
+            },
+        )
+        .map_err(TracyError::managed)?;
+
+    Ok(resolved(root.join(executable_name)))
+}
+
+fn validate_tracy_payload(root: &Path, executable_name: &str) -> io::Result<()> {
+    validate_managed_executable(root, executable_name)?;
+    if !root.join("LICENSE.tracy").is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Tracy payload is missing `LICENSE.tracy`",
+        ));
+    }
+    Ok(())
+}
+
+fn installed_tracy_executable(
+    request: &ManagedToolRequest,
+    root: &Path,
+) -> Option<PathBuf> {
+    let executable = request.installed_executable(root)?;
+    let name = executable.file_name()?.to_str()?;
+    validate_tracy_payload(root, name).ok()?;
+    Some(executable)
+}
+
+fn validate_csvexport_payload(root: &Path) -> io::Result<()> {
+    validate_managed_executable(root, csvexport_executable_name())
+}
+
+fn csvexport_payload_is_installed(executable: &Path) -> bool {
+    executable
+        .parent()
+        .is_some_and(|root| validate_csvexport_payload(root).is_ok())
+}
+
+fn validate_managed_executable(root: &Path, executable_name: &str) -> io::Result<()> {
+    let executable = root.join(executable_name);
+    if !executable.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("managed Tracy payload is missing `{executable_name}`"),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&executable)?
+            .permissions()
+            .mode();
+        if mode & 0o111 == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("managed Tracy payload `{executable_name}` is not executable"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn tracy_variant(environment: &HostEnvironment) -> Result<&'static str, TracyError> {
@@ -485,24 +581,10 @@ fn tracy_variant(environment: &HostEnvironment) -> Result<&'static str, TracyErr
 
 fn build_tracy_from_source(
     client: &Client,
-    user_data_root: &Path,
+    staging_root: &Path,
     destination_root: &Path,
     display: DisplayServer,
 ) -> Result<(), TracyError> {
-    let staging_root = user_data_root.join("tools").join(".staging").join(format!(
-        "tracy-{}-{}",
-        TRACY_PROFILER_VERSION,
-        std::process::id()
-    ));
-
-    if staging_root.exists() {
-        fs::remove_dir_all(&staging_root)
-            .map_err(|source| TracyError::io(staging_root.clone(), source))?;
-    }
-
-    fs::create_dir_all(&staging_root)
-        .map_err(|source| TracyError::io(staging_root.clone(), source))?;
-
     let result = (|| {
         ensure_command_available("cmake")?;
 
@@ -604,8 +686,6 @@ fn build_tracy_from_source(
 
         Ok(())
     })();
-
-    let _ = fs::remove_dir_all(&staging_root);
     result
 }
 
@@ -769,5 +849,134 @@ impl std::error::Error for TracyError {
             return Some(error);
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracy_payload_requires_profiler_and_license() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let profiler = root.join("tracy-profiler");
+        fs::write(&profiler, b"profiler").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profiler, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        fs::write(root.join("LICENSE.tracy"), b"license").unwrap();
+
+        validate_tracy_payload(root, "tracy-profiler").expect("complete Tracy payload");
+    }
+
+    #[test]
+    fn existing_tracy_is_ready_only_when_payload_and_license_are_valid() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path();
+        let profiler = root.join("tracy-profiler");
+        fs::write(&profiler, b"profiler").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profiler, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let request = ManagedToolRequest::new(
+            "tracy",
+            TRACY_PROFILER_VERSION,
+            ["tracy-profiler"],
+            [],
+        );
+
+        assert!(installed_tracy_executable(&request, root).is_none());
+        fs::write(root.join("LICENSE.tracy"), b"license").unwrap();
+        assert_eq!(
+            installed_tracy_executable(&request, root),
+            Some(profiler)
+        );
+    }
+
+    #[test]
+    fn tracy_payload_rejects_missing_license() {
+        let temporary = tempfile::tempdir().unwrap();
+        let profiler = temporary.path().join("tracy-profiler");
+        fs::write(&profiler, b"profiler").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&profiler, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let error = validate_tracy_payload(temporary.path(), "tracy-profiler")
+            .expect_err("license is required");
+
+        assert!(error.to_string().contains("LICENSE.tracy"));
+    }
+
+    #[test]
+    fn tracy_payload_rejects_missing_profiler() {
+        let temporary = tempfile::tempdir().unwrap();
+        fs::write(temporary.path().join("LICENSE.tracy"), b"license").unwrap();
+
+        let error = validate_tracy_payload(temporary.path(), "tracy-profiler")
+            .expect_err("profiler is required");
+
+        assert!(error.to_string().contains("tracy-profiler"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tracy_payload_rejects_non_executable_profiler() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let profiler = temporary.path().join("tracy-profiler");
+        fs::write(&profiler, b"profiler").unwrap();
+        fs::set_permissions(&profiler, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::write(temporary.path().join("LICENSE.tracy"), b"license").unwrap();
+
+        let error = validate_tracy_payload(temporary.path(), "tracy-profiler")
+            .expect_err("profiler must be executable");
+
+        assert!(error.to_string().contains("not executable"));
+    }
+
+    #[test]
+    fn csvexport_payload_requires_its_versioned_executable() {
+        let temporary = tempfile::tempdir().unwrap();
+        let executable = temporary.path().join(csvexport_executable_name());
+        fs::write(&executable, b"csvexport").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        validate_csvexport_payload(temporary.path()).expect("complete csvexport payload");
+    }
+
+    #[test]
+    fn csvexport_payload_rejects_missing_executable() {
+        let temporary = tempfile::tempdir().unwrap();
+
+        let error = validate_csvexport_payload(temporary.path())
+            .expect_err("csvexport binary is required");
+
+        assert!(error.to_string().contains(csvexport_executable_name()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn csvexport_readiness_rejects_non_executable_existing_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let executable = temporary.path().join(csvexport_executable_name());
+        fs::write(&executable, b"not executable").unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(!csvexport_payload_is_installed(&executable));
     }
 }

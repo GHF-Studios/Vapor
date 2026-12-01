@@ -44,14 +44,21 @@ staged and active readiness checks. Validation errors preserve their typed
 source chain. This is a shared filesystem lifecycle, not a universal provider
 registry or shared acquisition/compatibility engine.
 
-The first consumers are managed Git and SteamCMD. They both acquire complete
-directory payloads and need the same staged validation, activation, and
-rollback boundary while retaining distinct signed versus mutable-upstream
-trust policies. Tracy's profiler and analysis tools have separate file-level
-and source-build destinations, so its existing download helper remains in use
-until a shared lifecycle can cover those contracts without flattening them.
-Rustup/Cargo and cross-toolchains retain their existing specialized contracts
-until a concrete shared lifecycle boundary is demonstrated.
+The lifecycle is now used by managed Git, SteamCMD, Tracy profiler, Tracy
+csvexport, and LLVM-MinGW. These consumers share directory staging,
+per-provider serialization, staged and active readiness validation, and
+replacement rollback. Their acquisition remains separate: Git verifies the
+signed Vapor release, SteamCMD safely extracts Valve's mutable HTTPS archive,
+Tracy uses its verified GitHub assets or a Linux source build, and LLVM-MinGW
+checks its pinned archive digest and UCRT bundle marker.
+
+This is deliberately a shared lifecycle, not a provider registry or a
+universal installer. Rustup/Cargo remains specialized because it provisions a
+stateful Rustup home and toolchain through Rustup's own command protocol. Zig
+remains specialized because its compiler payload and target wrapper scripts
+are currently installed at separate paths; combining them transactionally
+would first require an explicit bundle/path contract. Do not force either into
+the directory lifecycle solely for uniformity.
 
 ## Invariants
 
@@ -77,8 +84,14 @@ until a concrete shared lifecycle boundary is demonstrated.
 
 Focused tests cover unique staging, path confinement, symlink rejection,
 concurrent setup, preserve-existing, verified replacement, successful rollback,
-and retaining the previous payload if rollback itself is obstructed. Git and
-SteamCMD keep their acquisition-specific trust and archive checks. The Vapor
-SDK workspace test run compiled all workspace test targets: 170 passed, and
-one unrelated Build Cache snapshot recipe test failed against a stale expected
-Zig provider identity. No release or cross-machine runtime validation has run.
+and retaining the previous payload if rollback itself is obstructed. Adapter
+tests cover Git and SteamCMD acquisition constraints, Tracy payload/license
+readiness (including post-lock readiness and executable validation for
+csvexport), and LLVM-MinGW verified activation. The latest Vapor SDK workspace
+test compiled all targets: 182 passed, 0 failed. The stale Client snapshot
+recipe identity was updated to the current glibc-2.35 Zig provider pin. The
+3.5 GB test-generated Vapor output was removed after test completion. An
+existing Windows candidate reached bootstrap, managed toolchain setup, and
+pinned source checkout, but failed in release build at a long `%LOCALAPPDATA%`
+output path; it predates the latest local provider changes. No fresh-install
+candidate for these changes has been published.

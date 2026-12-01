@@ -2,7 +2,7 @@
 
 > **For agentic workers:** Follow this plan task by task; keep all Cargo work behind Vapor.
 
-**Goal:** Add a reusable safe lifecycle for Vapor-managed external tool providers and use it for Git and SteamCMD.
+**Goal:** Add and apply a reusable safe lifecycle for Vapor-managed external tools while preserving per-tool acquisition and readiness contracts.
 
 **Architecture:** Core owns provider identity, managed path/staging rules, and transactional promotion. Each provider keeps its own acquisition and validation strategy. Existing Developer reconciliation remains the role/bootstrap entry point.
 
@@ -42,13 +42,15 @@
 
 ### Task 2: Provider adapters
 
-**Files:** Core `managed_git.rs`, `steamcmd.rs`.
+**Files:** Core `managed_git.rs`, `steamcmd.rs`, `tracy.rs`, and `cross_target_toolchain.rs`.
 
 - Move each provider's temporary directory and final promotion through the shared transaction.
 - Keep downloads, signatures/digests, archive parsing, runtime checks, and license handling in each provider.
 - Preserve SteamCMD's incomplete-install refusal and Git's verified replacement behavior.
-- Add adapter tests proving existing readiness and trust behavior is unchanged.
-- Keep Tracy's verified single-file release helper and source-build staging as-is; its profiler/analysis payloads have different destination and fallback contracts.
+- Tracy profiler and csvexport use distinct provider IDs and retain their verified release asset/source-build routes and license/readiness checks.
+- LLVM-MinGW uses the shared transaction after its own pinned archive verification, extraction, and UCRT marker validation.
+- Add adapter tests proving provider readiness, license, replacement, and trust behavior.
+- Keep Zig's split compiler/wrapper installation and Rustup/Cargo's stateful toolchain installation specialized until their resource contracts can be represented without hiding partial readiness or broadening this directory transaction.
 
 ### Task 3: Developer lifecycle integration
 
@@ -68,3 +70,18 @@
 - Record shared lifecycle evidence on Vapor#8; keep Git/Vapor#4 ACTIVE until
   managed Git is legally distributable and blank-machine bootstrap is proven.
 - Push/publish only after local checks and review confirm no release trust gate is bypassed.
+
+**Current checkpoint (2026-12-01):** Vapor SDK workspace test compiled all
+targets and reported 182 passed, 0 failed. The stale Client snapshot recipe
+identity was updated to Vapor's current glibc-2.35 Zig provider identity. The
+Tracy csvexport readiness regression passes: an existing non-executable file
+is not considered installed, so normal reconciliation repairs it. The shared
+per-provider lock was exercised across two Vapor test processes and serialized
+correctly. The 3.5 GB test-generated Vapor output was removed after the process
+exited. `git diff --check` passes. The existing Windows candidate run verified
+the signed bootstrap, installed App Instance, managed toolchain, and pinned
+source checkout, then failed at release build because MSVC could not create an
+output under the current long `%LOCALAPPDATA%/Vapor/cache/build/...` path. That
+candidate predates these local provider extensions. Local changes remain
+uncommitted; a fresh cross-machine install candidate is deferred until the
+requested review of canonical home/path changes.

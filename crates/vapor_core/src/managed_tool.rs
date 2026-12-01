@@ -1124,6 +1124,81 @@ mod lifecycle_tests {
     }
 
     #[test]
+    fn provider_stages_serialize_across_processes() {
+        use std::{
+            io::{BufRead, BufReader, Write},
+            process::{Command, Stdio},
+            sync::mpsc,
+            thread,
+            time::Duration,
+        };
+
+        const CHILD_ROOT: &str = "VAPOR_PROVIDER_LOCK_CHILD_ROOT";
+
+        if let Some(root) = std::env::var_os(CHILD_ROOT) {
+            println!("VAPOR_PROVIDER_LOCK_ATTEMPTING");
+            std::io::stdout().flush().unwrap();
+            let _stage = stage(Path::new(&root));
+            println!("VAPOR_PROVIDER_LOCK_ACQUIRED");
+            std::io::stdout().flush().unwrap();
+            return;
+        }
+
+        let temporary = tempfile::tempdir().unwrap();
+        let first = stage(temporary.path());
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "managed_tool::lifecycle_tests::provider_stages_serialize_across_processes",
+                "--nocapture",
+            ])
+            .env(CHILD_ROOT, temporary.path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (line_tx, line_rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let Ok(line) = line else { break };
+                if line_tx.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let receive_marker = |expected: &str| {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                let line = line_rx
+                    .recv_timeout(remaining)
+                    .expect("child process should report provider-lock progress before timeout");
+                if line == expected {
+                    return;
+                }
+            }
+        };
+
+        receive_marker("VAPOR_PROVIDER_LOCK_ATTEMPTING");
+        assert!(
+            line_rx.recv_timeout(Duration::from_millis(500)).is_err(),
+            "a second process acquired the provider lock before the first transaction ended"
+        );
+        assert!(
+            child.try_wait().unwrap().is_none(),
+            "the child should remain blocked until the first transaction ends"
+        );
+        drop(first);
+        receive_marker("VAPOR_PROVIDER_LOCK_ACQUIRED");
+
+        let status = child.wait().unwrap();
+        reader.join().unwrap();
+        assert!(status.success(), "child provider-lock process failed");
+    }
+
+    #[test]
     fn simultaneous_first_use_creates_managed_roots_without_losing_a_race() {
         use std::{sync::Barrier, thread};
 

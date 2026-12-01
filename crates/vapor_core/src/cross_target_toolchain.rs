@@ -1,6 +1,9 @@
 //! Vapor User Data-owned native tools required to build foreign targets.
 
-use crate::{ManagedToolError, VaporInstallation, managed_tool::verify_sha256_file};
+use crate::{
+    ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, ManagedToolValidationError,
+    VaporInstallation, managed_tool::verify_sha256_file,
+};
 use reqwest::blocking::Client;
 use std::{
     env,
@@ -553,95 +556,81 @@ pub fn install_windows_gnu_linker(
     };
 
     let data_root = installation.user_data_root();
-    let final_root = data_root.join("tools/llvm-mingw");
-
-    let tools_root = data_root.join("tools");
-    let downloads = data_root.join("downloads");
-    fs::create_dir_all(&tools_root).map_err(|error| CrossTargetToolchainError::Io {
-        path: tools_root.clone(),
-        message: error.to_string(),
-    })?;
-    fs::create_dir_all(&downloads).map_err(|error| CrossTargetToolchainError::Io {
-        path: downloads.clone(),
-        message: error.to_string(),
-    })?;
-
-    let archive = downloads.join(archive_name);
-    let temporary = downloads.join(format!(".llvm-mingw-{}.download", std::process::id()));
-    let staging = tools_root.join(format!(".llvm-mingw-{}.extracting", std::process::id()));
-    let result = (|| {
-        let mut response = Client::builder()
-            .user_agent("Vapor managed cross-target toolchain")
-            .build()
-            .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?
-            .get(url)
-            .send()
-            .and_then(reqwest::blocking::Response::error_for_status)
-            .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?;
-        if response
-            .content_length()
-            .is_some_and(|length| length > MAX_TOOLCHAIN_ARCHIVE_BYTES)
-        {
-            return Err(CrossTargetToolchainError::ArchiveTooLarge(
-                MAX_TOOLCHAIN_ARCHIVE_BYTES,
-            ));
-        }
-        let mut file =
-            fs::File::create(&temporary).map_err(|error| CrossTargetToolchainError::Io {
-                path: temporary.clone(),
-                message: error.to_string(),
-            })?;
-        let bytes = io::copy(
-            &mut response.by_ref().take(MAX_TOOLCHAIN_ARCHIVE_BYTES + 1),
-            &mut file,
-        )
-        .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?;
-        if bytes > MAX_TOOLCHAIN_ARCHIVE_BYTES {
-            return Err(CrossTargetToolchainError::ArchiveTooLarge(
-                MAX_TOOLCHAIN_ARCHIVE_BYTES,
-            ));
-        }
-        file.sync_all()
-            .map_err(|error| CrossTargetToolchainError::Io {
-                path: temporary.clone(),
-                message: error.to_string(),
-            })?;
-        drop(file);
-        verify_sha256_file(&temporary, checksum, url)
-            .map_err(CrossTargetToolchainError::Integrity)?;
-        fs::rename(&temporary, &archive).map_err(|error| CrossTargetToolchainError::Io {
-            path: archive.clone(),
-            message: error.to_string(),
-        })?;
-        fs::create_dir(&staging).map_err(|error| CrossTargetToolchainError::Io {
-            path: staging.clone(),
-            message: error.to_string(),
-        })?;
-        extract_archive(&archive, &staging)?;
-        flatten_single_root(&staging)?;
-
-        let staged_installation = VaporInstallation {
-            root: staging.clone(),
-            root_source: installation.root_source,
-        };
-        if !linker_files_installed(&staged_installation.root.join("bin")) {
-            return Err(CrossTargetToolchainError::IncompleteArchive {
-                tool: "LLVM-MinGW",
-                path: staging.clone(),
-            });
-        }
-        write_toolchain_marker(&staging, checksum)?;
-
-        promote_staged_bundle(&staging, &final_root, &tools_root)?;
-        let _ = fs::remove_file(&archive);
-        Ok(())
-    })();
-
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary);
-        let _ = fs::remove_dir_all(&staging);
+    let mut stage = ManagedToolStage::create(&data_root, "llvm-mingw")
+        .map_err(CrossTargetToolchainError::ManagedTool)?;
+    if windows_gnu_linker_installed(installation) {
+        return Ok(false);
     }
-    result.map(|()| true)
+    let payload = stage.payload_path();
+    fs::create_dir(payload).map_err(|error| CrossTargetToolchainError::Io {
+        path: payload.to_path_buf(),
+        message: error.to_string(),
+    })?;
+    let temporary = stage.path().join(archive_name);
+
+    let mut response = Client::builder()
+        .user_agent("Vapor managed cross-target toolchain")
+        .build()
+        .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?
+        .get(url)
+        .send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?;
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_TOOLCHAIN_ARCHIVE_BYTES)
+    {
+        return Err(CrossTargetToolchainError::ArchiveTooLarge(
+            MAX_TOOLCHAIN_ARCHIVE_BYTES,
+        ));
+    }
+    let mut file = fs::File::create(&temporary).map_err(|error| {
+        CrossTargetToolchainError::Io {
+            path: temporary.clone(),
+            message: error.to_string(),
+        }
+    })?;
+    let bytes = io::copy(
+        &mut response.by_ref().take(MAX_TOOLCHAIN_ARCHIVE_BYTES + 1),
+        &mut file,
+    )
+    .map_err(|error| CrossTargetToolchainError::Download(error.to_string()))?;
+    if bytes > MAX_TOOLCHAIN_ARCHIVE_BYTES {
+        return Err(CrossTargetToolchainError::ArchiveTooLarge(
+            MAX_TOOLCHAIN_ARCHIVE_BYTES,
+        ));
+    }
+    file.sync_all().map_err(|error| CrossTargetToolchainError::Io {
+        path: temporary.clone(),
+        message: error.to_string(),
+    })?;
+    drop(file);
+    verify_sha256_file(&temporary, checksum, url)
+        .map_err(CrossTargetToolchainError::Integrity)?;
+    extract_archive(&temporary, payload)?;
+    flatten_single_root(payload)?;
+    write_toolchain_marker(payload, checksum)?;
+
+    activate_llvm_mingw(&mut stage)?;
+    Ok(true)
+}
+
+fn activate_llvm_mingw(stage: &mut ManagedToolStage) -> Result<(), CrossTargetToolchainError> {
+    stage
+        .activate_directory(
+            Path::new("llvm-mingw"),
+            ManagedToolActivationPolicy::ReplaceVerified,
+            |root| {
+                validate_ucrt_bundle(root)
+                    .map_err(|error| Box::new(error) as ManagedToolValidationError)
+            },
+            |root| {
+                validate_ucrt_bundle(root)
+                    .map_err(|error| Box::new(error) as ManagedToolValidationError)
+            },
+        )
+        .map_err(CrossTargetToolchainError::ManagedTool)?;
+    Ok(())
 }
 
 fn executable_in(directory: &Path, stem: &str) -> bool {
@@ -677,6 +666,17 @@ fn is_supported_ucrt_bundle(root: &Path) -> bool {
     .into_iter()
     .all(|required| marker.lines().any(|line| line.trim() == required))
         && linker_files_installed(&root.join("bin"))
+}
+
+fn validate_ucrt_bundle(root: &Path) -> io::Result<()> {
+    if is_supported_ucrt_bundle(root) {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "LLVM-MinGW payload is missing its pinned UCRT marker or required tools",
+        ))
+    }
 }
 
 fn write_toolchain_marker(root: &Path, checksum: &str) -> Result<(), CrossTargetToolchainError> {
@@ -832,6 +832,7 @@ fn powershell_quote(value: &str) -> String {
 #[derive(Debug)]
 pub enum CrossTargetToolchainError {
     UnsupportedHost,
+    ManagedTool(ManagedToolError),
     IncompleteArchive { tool: &'static str, path: PathBuf },
     ArchiveTooLarge(u64),
     Download(String),
@@ -847,6 +848,7 @@ impl std::fmt::Display for CrossTargetToolchainError {
                 formatter,
                 "cross-target build tools are available only on x86-64 Linux and Windows hosts"
             ),
+            Self::ManagedTool(error) => error.fmt(formatter),
             Self::IncompleteArchive { tool, path } => write!(
                 formatter,
                 "the downloaded {tool} archive did not contain the expected tool files at '{}'",
@@ -884,6 +886,7 @@ mod tests {
         LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
         LINUX_ZIG_CC_WRAPPER, configure_runtime_target_linker_env, is_supported_ucrt_bundle,
         linux_gnu_linker_installed_in, linux_wrapper_executable_path, promote_staged_bundle,
+        activate_llvm_mingw,
     };
     use std::{env, ffi::OsStr, fs, process::Command};
 
@@ -1134,6 +1137,49 @@ mod tests {
             "previous"
         );
         fs::remove_dir_all(root).expect("remove test toolchains");
+    }
+
+    #[test]
+    fn llvm_mingw_activation_uses_the_shared_verified_tool_lifecycle() {
+        let temporary = tempfile::tempdir().expect("create temporary Vapor User Data");
+        let user_data = temporary.path();
+        let active = user_data.join("tools/llvm-mingw");
+        fs::create_dir_all(&active).expect("create previous toolchain");
+        fs::write(active.join("previous.txt"), "previous")
+            .expect("write previous toolchain marker");
+
+        let mut stage = crate::ManagedToolStage::create(user_data, "llvm-mingw")
+            .expect("create shared provider stage");
+        let payload = stage.payload_path();
+        fs::create_dir(payload).expect("create staged payload");
+        let bin = payload.join("bin");
+        fs::create_dir_all(&bin).expect("create staged tools");
+        for tool in [
+            "x86_64-w64-mingw32-clang",
+            "x86_64-w64-mingw32-dlltool",
+            "llvm-dlltool",
+            "x86_64-w64-mingw32-ar",
+        ] {
+            fs::write(
+                bin.join(format!("{tool}{}", env::consts::EXE_SUFFIX)),
+                "managed tool",
+            )
+            .expect("write staged executable");
+        }
+        let runtime = payload.join("x86_64-w64-mingw32/bin");
+        fs::create_dir_all(&runtime).expect("create staged runtime");
+        fs::write(runtime.join("libunwind.dll"), "runtime")
+            .expect("write staged runtime dependency");
+        fs::write(
+            payload.join("vapor-toolchain.toml"),
+            "schema = 1\nversion = \"20260616\"\nruntime = \"ucrt\"\ntarget = \"x86_64-pc-windows-gnullvm\"\n",
+        )
+        .expect("write staged provider marker");
+
+        activate_llvm_mingw(&mut stage).expect("activate validated toolchain");
+
+        assert!(is_supported_ucrt_bundle(&active));
+        assert!(!active.join("previous.txt").exists());
     }
 
     fn unique_suffix() -> u128 {
