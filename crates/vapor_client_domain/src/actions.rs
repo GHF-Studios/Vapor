@@ -427,6 +427,11 @@ impl ClientAction {
             Self::Workspace(action) => {
                 let profile = ActionProfile::developer();
                 match action {
+                    // Opening a workspace only selects source context. The
+                    // action itself does not mutate workspace files or invoke
+                    // developer tooling; those actions enforce their own
+                    // capabilities when dispatched.
+                    WorkspaceAction::Open { .. } => ActionProfile::new(WorkflowTier::Developer),
                     WorkspaceAction::RunTool {
                         operation: WorkspaceToolOperation::BuildRelease,
                         ..
@@ -724,6 +729,14 @@ mod workflow_tests {
 
     #[test]
     fn release_build_uses_build_toolchain_without_requiring_developer_role() {
+        let open_workspace = ClientAction::Workspace(WorkspaceAction::Open {
+            root: "/workspace".to_owned(),
+        })
+        .profile();
+        assert_eq!(open_workspace.workflow_tier, WorkflowTier::Developer);
+        assert!(!open_workspace.requires_developer_role);
+        assert!(open_workspace.local_capabilities.is_empty());
+
         let profile = ClientAction::Workspace(WorkspaceAction::RunTool {
             operation: super::WorkspaceToolOperation::BuildRelease,
             project_selection: Default::default(),

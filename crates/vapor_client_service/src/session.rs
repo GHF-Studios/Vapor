@@ -2312,6 +2312,13 @@ mod tests {
             rust_ready: true,
             ..Default::default()
         });
+        let open_workspace = ClientAction::Workspace(WorkspaceAction::Open {
+            root: "/workspace".to_owned(),
+        });
+        assert!(session
+            .validate_action_capabilities(&open_workspace)
+            .is_ok());
+
         let release_build = ClientAction::Workspace(WorkspaceAction::RunTool {
             operation: vapor_client_domain::WorkspaceToolOperation::BuildRelease,
             project_selection: Default::default(),
