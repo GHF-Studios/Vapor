@@ -69,7 +69,7 @@ impl CanonicalArchivePath {
 /// suffixes (`/`) must be removed by the archive parser before calling.
 ///
 /// This validates path syntax only. An index parser must additionally enforce
-/// the declared `core/` or `projects/<stable-id>/` root and reject duplicate
+/// the declared `core/` or full stable workspace-id root and reject duplicate
 /// `windows_collision_key` values across entries.
 pub fn canonicalize_archive_path(path: &str) -> Result<CanonicalArchivePath, BuildSnapshotError> {
     let reject = |reason| BuildSnapshotError::InvalidArchivePath {
@@ -929,7 +929,7 @@ fn registered_snapshot_roots(
         .workspaces
         .iter()
         .flat_map(|workspace| workspace.projects.iter())
-        .map(|project| format!("projects/{}", project.cargo_target_id))
+        .map(|project| project.cargo_target_id.clone())
         .collect::<Vec<_>>();
     roots.sort();
     validate_snapshot_roots(&roots)?;
@@ -2526,7 +2526,7 @@ fn inspect_local_snapshot_inventory_for_projects(
         ));
     }
     for project in projects {
-        let logical_root = format!("projects/{}", project.cargo_target_id);
+        let logical_root = project.cargo_target_id.clone();
         let source_root = crate::cargo::workspace_cargo_target_dir(
             user_data_root,
             build_host_triple,
@@ -3269,6 +3269,14 @@ pub fn activate_prepared_snapshot(
     let destination =
         crate::cargo::cargo_snapshot_parent(user_data_root, build_host, target_triple)
             .map_err(|error| BuildSnapshotError::Activation(error.to_string()))?;
+    let target_component = destination
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            BuildSnapshotError::Activation(
+                "canonical target directory name is not valid UTF-8".to_owned(),
+            )
+        })?;
     let build_parent = destination.parent().ok_or_else(|| {
         BuildSnapshotError::Activation("canonical target parent has no parent".to_owned())
     })?;
@@ -3277,7 +3285,7 @@ pub fn activate_prepared_snapshot(
         || !staging_root
             .file_name()
             .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with(&format!("{target_triple}.vapor-staging-")))
+            .is_some_and(|name| name.starts_with(&format!("{target_component}.vapor-staging-")))
     {
         return Err(BuildSnapshotError::Activation(
             "prepared snapshot staging path is outside its canonical sibling location".to_owned(),
@@ -3289,12 +3297,12 @@ pub fn activate_prepared_snapshot(
     let transaction_id = staging_root
         .file_name()
         .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_prefix(&format!("{target_triple}.vapor-staging-")));
+        .and_then(|name| name.strip_prefix(&format!("{target_component}.vapor-staging-")));
     let transaction_id = transaction_id.ok_or_else(|| {
         BuildSnapshotError::Activation("invalid staging transaction identifier".to_owned())
     })?;
     validate_transaction_id(transaction_id)?;
-    let backup_name = format!("{target_triple}.vapor-backup-{transaction_id}");
+    let backup_name = format!("{target_component}.vapor-backup-{transaction_id}");
     let backup_root = build_parent.join(&backup_name);
     match fs::symlink_metadata(&backup_root) {
         Ok(_) => {
@@ -3521,8 +3529,15 @@ fn validate_activation_journal(
             "activation journal filename does not match its target".to_owned(),
         ));
     }
-    let stage_prefix = format!("{}.vapor-staging-", journal.target_triple);
-    let backup_prefix = format!("{}.vapor-backup-", journal.target_triple);
+    let target_component = crate::target::cargo_cache_component(&journal.target_triple)
+        .ok_or_else(|| {
+            BuildSnapshotError::ActivationRecovery(format!(
+                "unsupported target in activation journal: {}",
+                journal.target_triple
+            ))
+        })?;
+    let stage_prefix = format!("{target_component}.vapor-staging-");
+    let backup_prefix = format!("{target_component}.vapor-backup-");
     let stage_id = journal
         .staging_name
         .strip_prefix(&stage_prefix)
@@ -4319,11 +4334,7 @@ fn validate_snapshot_roots(roots: &[String]) -> Result<(), BuildSnapshotError> {
         if root == "core" {
             continue;
         }
-        let Some(id) = root.strip_prefix("projects/") else {
-            return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-                "unsupported snapshot root: {root}"
-            )));
-        };
+        let id = root;
         if id.len() != 64
             || !id
                 .bytes()
@@ -5571,10 +5582,7 @@ version = "0.5.0"
         );
         assert_eq!(
             registered_snapshot_roots(&context).expect("registered roots"),
-            vec![format!(
-                "projects/{}",
-                context.workspaces[0].projects[0].cargo_target_id
-            )]
+            vec![context.workspaces[0].projects[0].cargo_target_id.clone()]
         );
     }
     use crate::VaporWorkspace;
@@ -5832,7 +5840,7 @@ version = "0.5.0"
             inventory.roots(),
             &[
                 "core".to_owned(),
-                format!("projects/{}", workspace.projects[0].cargo_target_id),
+                workspace.projects[0].cargo_target_id.clone(),
             ]
         );
         assert_eq!(inventory.total_file_bytes(), 29);
@@ -6281,17 +6289,17 @@ version = "0.5.0"
     #[test]
     fn accepts_portable_canonical_snapshot_paths_and_returns_collision_key() {
         let path = canonicalize_archive_path(
-            "projects/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/debug/deps/libvapor-abc.rlib",
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/debug/deps/libvapor-abc.rlib",
         )
         .expect("portable snapshot path");
 
         assert_eq!(
             path.as_str(),
-            "projects/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/debug/deps/libvapor-abc.rlib"
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef/debug/deps/libvapor-abc.rlib"
         );
         assert_eq!(
             path.windows_collision_key(),
-            "PROJECTS/0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF/DEBUG/DEPS/LIBVAPOR-ABC.RLIB"
+            "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF/DEBUG/DEPS/LIBVAPOR-ABC.RLIB"
         );
 
         let mixed_case = canonicalize_archive_path("core/Debug/Deps/Library.Rlib")
@@ -6300,6 +6308,15 @@ version = "0.5.0"
             mixed_case.windows_collision_key(),
             "CORE/DEBUG/DEPS/LIBRARY.RLIB"
         );
+    }
+
+    #[test]
+    fn snapshot_roots_use_flat_full_hash_workspace_directories() {
+        let project_id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        validate_snapshot_roots(&[project_id.to_owned()])
+            .expect("a full stable workspace hash is a canonical root");
+        assert!(validate_snapshot_roots(&[format!("projects/{project_id}")]).is_err());
     }
 
     #[test]
@@ -7123,7 +7140,7 @@ version = "0.5.0"
         let root = tempfile::tempdir().expect("Vapor User Data root");
         let initial = RegisteredSnapshotRestoreInputs {
             compatibility,
-            roots: vec!["projects/engine".to_owned()],
+            roots: vec!["engine".to_owned()],
             user_data_root: root.path().to_owned(),
         };
         let mut current = initial.clone();
@@ -7335,11 +7352,13 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let build_parent = data_root.path().join("cache/build").join(host);
+        let target_component = crate::target::cargo_cache_component(target).unwrap();
+        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
+            .expect("host Cargo cache root");
         fs::create_dir_all(&build_parent).expect("create target parent");
-        let destination = build_parent.join(target);
-        let backup_name = format!("{target}.vapor-backup-test");
-        let staging_name = format!("{target}.vapor-staging-test");
+        let destination = build_parent.join(target_component);
+        let backup_name = format!("{target_component}.vapor-backup-test");
+        let staging_name = format!("{target_component}.vapor-staging-test");
         fs::create_dir(&destination).expect("initial active cache");
         fs::write(destination.join("old"), b"old").expect("initial artifact");
         fs::rename(&destination, build_parent.join(&backup_name))
@@ -7376,11 +7395,13 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let build_parent = data_root.path().join("cache/build").join(host);
+        let target_component = crate::target::cargo_cache_component(target).unwrap();
+        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
+            .expect("host Cargo cache root");
         fs::create_dir_all(&build_parent).expect("create target parent");
-        let destination = build_parent.join(target);
-        let backup_name = format!("{target}.vapor-backup-test");
-        let staging_name = format!("{target}.vapor-staging-test");
+        let destination = build_parent.join(target_component);
+        let backup_name = format!("{target_component}.vapor-backup-test");
+        let staging_name = format!("{target_component}.vapor-staging-test");
         fs::create_dir(&destination).expect("candidate already active");
         fs::write(destination.join("new"), b"new").expect("candidate artifact");
         fs::create_dir(build_parent.join(&backup_name)).expect("previous tree backup");
@@ -7414,10 +7435,12 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let build_parent = data_root.path().join("cache/build").join(host);
-        let destination = build_parent.join(target);
-        let staging_name = format!("{target}.vapor-staging-test");
-        let backup_name = format!("{target}.vapor-backup-test");
+        let target_component = crate::target::cargo_cache_component(target).unwrap();
+        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
+            .expect("host Cargo cache root");
+        let destination = build_parent.join(target_component);
+        let staging_name = format!("{target_component}.vapor-staging-test");
+        let backup_name = format!("{target_component}.vapor-backup-test");
         fs::create_dir_all(&destination).expect("active path");
         fs::create_dir(build_parent.join(&staging_name)).expect("staged path");
         fs::create_dir(build_parent.join(&backup_name)).expect("backup path");
@@ -7457,13 +7480,15 @@ version = "0.5.0"
     fn recovery_handles_activation_with_no_previous_cache_on_both_sides_of_rename() {
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
+        let target_component = crate::target::cargo_cache_component(target).unwrap();
         for candidate_is_active in [false, true] {
             let data_root = tempfile::tempdir().expect("Vapor User Data root");
-            let build_parent = data_root.path().join("cache/build").join(host);
+            let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
+                .expect("host Cargo cache root");
             fs::create_dir_all(&build_parent).expect("create target parent");
-            let destination = build_parent.join(target);
-            let staging_name = format!("{target}.vapor-staging-test");
-            let backup_name = format!("{target}.vapor-backup-test");
+            let destination = build_parent.join(target_component);
+            let staging_name = format!("{target_component}.vapor-staging-test");
+            let backup_name = format!("{target_component}.vapor-backup-test");
             if candidate_is_active {
                 fs::create_dir(&destination).expect("candidate active");
                 fs::write(destination.join("new"), b"new").expect("candidate marker");

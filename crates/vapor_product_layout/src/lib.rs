@@ -166,6 +166,12 @@ impl VaporUserDataLayout {
         self.root.join("cache/build")
     }
 
+    /// Dedicated Cargo target roots, kept close to the User Data root so
+    /// Windows build tools do not inherit redundant cache/project path layers.
+    pub fn cargo_targets(&self) -> PathBuf {
+        self.root.join("targets")
+    }
+
     pub fn output_root(&self) -> PathBuf {
         self.root.join("output")
     }
@@ -593,7 +599,7 @@ mod version_order_tests {
 
 #[cfg(test)]
 mod user_data_path_tests {
-    use super::{user_data_root_for, vapor_home_root_for};
+    use super::{VaporUserDataLayout, user_data_root_for, vapor_home_root_for};
     use std::{
         ffi::OsStr,
         path::{Path, PathBuf},
@@ -630,6 +636,16 @@ mod user_data_path_tests {
     #[test]
     fn no_user_home_means_no_derived_user_data_root() {
         assert_eq!(user_data_root_for(None, None), None);
+    }
+
+    #[test]
+    fn cargo_targets_use_a_short_dedicated_user_data_root() {
+        let layout = VaporUserDataLayout::from_root(PathBuf::from("/home/example/Vapor/user-data"));
+
+        assert_eq!(
+            layout.cargo_targets(),
+            Path::new("/home/example/Vapor/user-data/targets")
+        );
     }
 
     #[test]

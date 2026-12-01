@@ -167,6 +167,14 @@ pub fn inspect(installation: &VaporInstallation) -> Result<StorageInventory, Str
     let mut candidates = Vec::new();
     add_child_candidates(
         &home,
+        "targets",
+        CleanupCost::Rebuild,
+        "Close active builds first. Clears Vapor-managed Cargo target trees and incremental state; source checkouts and toolchain installations are kept.",
+        &mut candidates,
+        &mut scan_incomplete,
+    );
+    add_child_candidates(
+        &home,
         "cache/build",
         CleanupCost::Rebuild,
         "Close active builds first. Clears compiled artifacts, incremental state, and cached native build inputs; Vapor may need to re-download those inputs and rebuild. Authored source checkouts and installed tools are kept.",
@@ -342,7 +350,7 @@ fn validate_home(root: &Path) -> Result<PathBuf, String> {
 
 fn area_importance(name: &str) -> (StorageImportance, &'static str) {
     match name.to_ascii_lowercase().as_str() {
-        "cache" | "output" | "sources" => (
+        "cache" | "output" | "sources" | "targets" => (
             StorageImportance::Mixed,
             "Contains individually listed generated items; this folder itself cannot be deleted here.",
         ),
@@ -498,6 +506,7 @@ fn discover_source_targets(
 
 fn candidate_category(relative_parent: &str) -> &'static str {
     match relative_parent {
+        "targets" => "Cargo build cache",
         "cache/build" => "Build cache",
         "cache/repositories" => "Repository cache",
         "tools/cargo/home/registry/cache"

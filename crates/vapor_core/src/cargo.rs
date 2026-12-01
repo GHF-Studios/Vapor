@@ -49,12 +49,31 @@ pub fn cargo_snapshot_parent(
     build_host: &str,
     runtime_target: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
-    validate_target_segment(build_host)?;
-    validate_target_segment(runtime_target)?;
-    Ok(user_data_root
-        .join("cache/build")
-        .join(build_host)
-        .join(runtime_target))
+    let build_host_component = crate::target::cargo_cache_component(build_host)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
+    let runtime_target_component = crate::target::cargo_cache_component(runtime_target)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(runtime_target.to_owned()))?;
+    Ok(
+        vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
+            .cargo_targets()
+            .join(build_host_component)
+            .join(runtime_target_component),
+    )
+}
+
+/// Return the abbreviated host directory containing this host's Cargo target
+/// trees. Only explicitly supported Vapor toolchain hosts are accepted.
+pub fn cargo_host_targets_root(
+    user_data_root: &Path,
+    build_host: &str,
+) -> Result<PathBuf, WorkspaceCargoPathError> {
+    let component = crate::target::cargo_cache_component(build_host)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
+    Ok(
+        vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
+            .cargo_targets()
+            .join(component),
+    )
 }
 
 /// Hold a workspace's Cargo targets against concurrent workspace builds,
@@ -255,11 +274,7 @@ pub fn workspace_cargo_target_dir(
             project_id.to_owned(),
         ));
     }
-    Ok(
-        cargo_snapshot_parent(user_data_root, build_host, runtime_target)?
-            .join("projects")
-            .join(project_id),
-    )
+    Ok(cargo_snapshot_parent(user_data_root, build_host, runtime_target)?.join(project_id))
 }
 
 fn normalized_relative_manifest(path: &Path) -> Result<String, WorkspaceCargoPathError> {
@@ -1056,9 +1071,7 @@ mod tests {
                 "x86_64-unknown-linux-gnu",
                 "x86_64-unknown-linux-gnu"
             ),
-            Path::new(
-                "/vapor-user-data/cache/build/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/core"
-            )
+            Path::new("/vapor-user-data/targets/linux-gnu/linux-gnu/core")
         );
     }
 
@@ -1090,8 +1103,6 @@ mod tests {
             host.triple(),
             &project_id,
         )
-        .unwrap()
-        .parent()
         .unwrap()
         .parent()
         .unwrap()
@@ -1142,9 +1153,38 @@ mod tests {
 
         assert_eq!(first, same_workspace);
         assert_ne!(first, sibling_workspace);
-        assert!(first.starts_with(
-            "/vapor-user-data/cache/build/x86_64-unknown-linux-gnu/x86_64-unknown-linux-gnu/projects"
-        ));
+        assert_eq!(
+            first,
+            Path::new(&format!(
+                "/vapor-user-data/targets/linux-gnu/linux-gnu/{first_id}"
+            ))
+        );
+    }
+
+    #[test]
+    fn canonical_shared_home_keeps_the_windows_linker_output_below_legacy_path_limit() {
+        let user_data = Path::new(r"C:\Users\runneradmin\Vapor\user-data");
+        let target_root = workspace_cargo_target_dir(
+            user_data,
+            "x86_64-pc-windows-msvc",
+            "x86_64-pc-windows-gnullvm",
+            "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5",
+        )
+        .unwrap();
+        let linker_output = target_root.join(
+            "debug/build/icu_normalizer_data-d35608bed61ed569/build_script_build-d35608bed61ed569.exe",
+        );
+
+        assert!(
+            linker_output.to_string_lossy().len() < 240,
+            "Cargo build-script output path is {} characters: {}",
+            linker_output.to_string_lossy().len(),
+            linker_output.display()
+        );
+        assert!(target_root.ends_with(format!(
+            "targets/win-msvc/win-gnu/{}",
+            "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5"
+        )));
     }
 
     #[test]

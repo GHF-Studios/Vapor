@@ -401,7 +401,9 @@ pub fn clean_development_cache(
     let legacy_output_root = paths.installation().output_root().join("dev");
     let user_data_root = paths.installation().user_data_root();
     let build_host = host_rust_target();
-    let host_cache_root = user_data_root.join("cache/build").join(&build_host);
+    let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&user_data_root, &build_host)
+        .map_err(|error| error.to_string())?;
+    let legacy_host_cache_root = user_data_root.join("cache/build").join(&build_host);
     ensure_real_directory_chain(&user_data_root, &host_cache_root)?;
     let total = projects.len();
     for (index, project) in projects.iter().enumerate() {
@@ -423,18 +425,37 @@ pub fn clean_development_cache(
         // Read targets only after taking the workspace lock. A build that was
         // creating its first target tree must finish before this enumeration,
         // so clean cannot miss the directory and leave the cache behind.
-        let targets = read_cache_target_directories(&host_cache_root, &user_data_root)?;
         let legacy_project_output = legacy_output_root.join(project.name());
         if let Some(parent) = legacy_project_output.parent() {
             ensure_real_directory_chain(&user_data_root, parent)?;
         }
         remove_named_build_cache(&legacy_output_root, project.name())?;
-        for target in &targets {
-            let parent =
-                vapor_core::cargo::cargo_snapshot_parent(&user_data_root, &build_host, target)
-                    .map_err(|error| error.to_string())?;
-            ensure_real_directory_chain(&user_data_root, &parent.join("projects"))?;
-            remove_build_target_caches(&parent, &cache_ids)?;
+        for (host_root, is_legacy) in [
+            (host_cache_root.as_path(), false),
+            (legacy_host_cache_root.as_path(), true),
+        ] {
+            for target in read_cache_target_directories(host_root, &user_data_root)? {
+                let parent = if is_legacy {
+                    host_root.join(&target)
+                } else {
+                    let runtime_target =
+                        vapor_core::target::runtime_target_for_cargo_cache_component(&target)
+                            .ok_or_else(|| {
+                                format!("unsupported Cargo cache target directory `{target}`")
+                            })?;
+                    vapor_core::cargo::cargo_snapshot_parent(
+                        &user_data_root,
+                        &build_host,
+                        runtime_target,
+                    )
+                    .map_err(|error| error.to_string())?
+                };
+                if is_legacy {
+                    remove_legacy_build_target_caches(&parent, &cache_ids)?;
+                } else {
+                    remove_build_target_caches(&parent, &cache_ids)?;
+                }
+            }
         }
         report_progress(index + 1, total, project.name());
     }
@@ -451,6 +472,16 @@ fn cargo_cache_ids_for_cleanup<'a>(canonical: &'a str, legacy: &'a str) -> Vec<&
 fn remove_build_target_caches(cache_root: &Path, project_ids: &[&str]) -> Result<(), String> {
     for project_id in project_ids {
         remove_build_target_cache(cache_root, project_id)?;
+    }
+    Ok(())
+}
+
+fn remove_legacy_build_target_caches(
+    cache_root: &Path,
+    project_ids: &[&str],
+) -> Result<(), String> {
+    for project_id in project_ids {
+        remove_legacy_build_target_cache(cache_root, project_id)?;
     }
     Ok(())
 }
@@ -557,7 +588,7 @@ fn read_cache_target_directories(
         let Some(target) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if validate_runtime_target(&target).is_err() {
+        if vapor_core::target::runtime_target_for_cargo_cache_component(&target).is_none() {
             // Older Core installs placed `debug/` and `release/` directly
             // below this host directory. They are legacy profile roots, not
             // target-specific workspace caches, and remain untouched here.
@@ -617,6 +648,15 @@ fn ensure_real_directory_chain(root: &Path, directory: &Path) -> Result<(), Stri
 }
 
 fn remove_build_target_cache(cache_root: &Path, project_id: &str) -> Result<(), String> {
+    if project_id.len() != 64 || !project_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(format!(
+            "build cache project ID must be a 64-character hexadecimal identity: {project_id}"
+        ));
+    }
+    remove_named_build_cache(cache_root, project_id)
+}
+
+fn remove_legacy_build_target_cache(cache_root: &Path, project_id: &str) -> Result<(), String> {
     if project_id.len() != 64 || !project_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(format!(
             "build cache project ID must be a 64-character hexadecimal identity: {project_id}"
@@ -1011,7 +1051,7 @@ mod tests {
     use super::{
         BuildMode, CargoStep, SnapshotRestoreOutcome, cargo_args, cargo_artifact_profile_root,
         cargo_cache_ids_for_cleanup, cargo_invocation_args, ensure_real_directory_chain,
-        read_cache_target_directories, remove_build_target_cache, remove_build_target_caches,
+        read_cache_target_directories, remove_build_target_cache, remove_legacy_build_target_cache,
         restore_then_run_build, run_plan_steps, snapshot_restore_targets,
         staged_project_profile_root, validation_steps, validation_steps_with_build,
     };
@@ -1151,8 +1191,8 @@ mod tests {
                 .as_nanos()
         ));
         let project_id = "a".repeat(64);
-        let project_cache = cache_root.join("projects").join(&project_id);
-        let other_project = cache_root.join("projects").join("b".repeat(64));
+        let project_cache = cache_root.join(&project_id);
+        let other_project = cache_root.join("b".repeat(64));
         let other_target = cache_root.join("x86_64-pc-windows-gnullvm");
         let smoke_output = cache_root.join("vapor-smoke-20261019");
         let release_output = cache_root.join("release");
@@ -1192,16 +1232,17 @@ mod tests {
         let canonical_id = "a".repeat(64);
         let legacy_id = "b".repeat(64);
         let unrelated_id = "c".repeat(64);
-        let canonical_cache = cache_root.join("projects").join(&canonical_id);
+        let canonical_cache = cache_root.join(&canonical_id);
         let legacy_cache = cache_root.join("projects").join(&legacy_id);
-        let unrelated_cache = cache_root.join("projects").join(&unrelated_id);
+        let unrelated_cache = cache_root.join(&unrelated_id);
         std::fs::create_dir_all(&canonical_cache).unwrap();
         std::fs::create_dir_all(&legacy_cache).unwrap();
         std::fs::create_dir_all(&unrelated_cache).unwrap();
 
         let cleanup_ids = cargo_cache_ids_for_cleanup(&canonical_id, &legacy_id);
         assert_eq!(cleanup_ids, vec![canonical_id.as_str(), legacy_id.as_str()]);
-        remove_build_target_caches(&cache_root, &cleanup_ids).unwrap();
+        remove_build_target_cache(&cache_root, &cleanup_ids[0]).unwrap();
+        remove_legacy_build_target_cache(&cache_root, &cleanup_ids[1]).unwrap();
 
         assert!(!canonical_cache.exists());
         assert!(!legacy_cache.exists());
@@ -1255,10 +1296,10 @@ mod tests {
         let outside = root.join("outside");
         std::fs::create_dir_all(&user_data).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        symlink(&outside, user_data.join("cache")).unwrap();
+        symlink(&outside, user_data.join("targets")).unwrap();
 
         let error =
-            ensure_real_directory_chain(&user_data, &user_data.join("cache/build")).unwrap_err();
+            ensure_real_directory_chain(&user_data, &user_data.join("targets/build")).unwrap_err();
         assert!(error.contains("real directory"));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1273,18 +1314,15 @@ mod tests {
             "vapor-cache-target-discovery-{}-{stamp}",
             std::process::id()
         ));
-        let host_root = user_data.join("cache/build/x86_64-unknown-linux-gnu");
-        std::fs::create_dir_all(host_root.join("x86_64-pc-windows-gnullvm")).unwrap();
-        std::fs::create_dir_all(host_root.join("x86_64-unknown-linux-gnu")).unwrap();
+        let host_root = user_data.join("targets/linux-gnu");
+        std::fs::create_dir_all(host_root.join("win-gnu")).unwrap();
+        std::fs::create_dir_all(host_root.join("linux-gnu")).unwrap();
         std::fs::create_dir_all(host_root.join("debug")).unwrap();
         std::fs::create_dir_all(host_root.join("release")).unwrap();
 
         let targets = read_cache_target_directories(&host_root, &user_data).unwrap();
 
-        assert_eq!(
-            targets,
-            ["x86_64-pc-windows-gnullvm", "x86_64-unknown-linux-gnu"]
-        );
+        assert_eq!(targets, ["linux-gnu", "win-gnu"]);
         assert!(host_root.join("debug").is_dir());
         assert!(host_root.join("release").is_dir());
         std::fs::remove_dir_all(user_data).unwrap();
@@ -1292,11 +1330,11 @@ mod tests {
 
     #[test]
     fn cargo_outputs_use_the_explicit_target_and_staging_convention() {
-        let target_root = Path::new("/vapor-user-data/cache/build/windows/linux/projects/id");
+        let target_root = Path::new("/vapor-user-data/targets/win-msvc/win-gnu/id");
         assert_eq!(
             cargo_artifact_profile_root(target_root, "x86_64-unknown-linux-gnu", "release"),
             Path::new(
-                "/vapor-user-data/cache/build/windows/linux/projects/id/x86_64-unknown-linux-gnu/release"
+                "/vapor-user-data/targets/win-msvc/win-gnu/id/x86_64-unknown-linux-gnu/release"
             )
         );
         assert_eq!(
