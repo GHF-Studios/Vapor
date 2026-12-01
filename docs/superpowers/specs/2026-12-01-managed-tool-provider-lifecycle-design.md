@@ -93,6 +93,6 @@ recipe identity was updated to the current glibc-2.35 Zig provider pin. The
 3.5 GB test-generated Vapor output was removed after test completion. An
 existing Windows candidate reached bootstrap, managed toolchain setup, and
 pinned source checkout, but failed in release build at a long `%LOCALAPPDATA%`
-output path; it predates provider commit `1ffafe5`, now pushed to `dev`. Client
-commit `09e7774` pins it locally but is not pushed. No fresh-install candidate
-for these changes has been published.
+output path; it predates provider commit `1ffafe5`, now pushed to `dev`, and
+docs checkpoint `a38f38c`. The Client parent pointer is committed locally but
+not pushed. No fresh-install candidate for these changes has been published.
