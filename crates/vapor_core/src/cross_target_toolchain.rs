@@ -99,9 +99,9 @@ pub fn configure_runtime_target_linker_env(
             }
             let bin = tools.join("cross/bin");
             (
-                executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
-                executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
-                executable_path(&bin, "zig-ar"),
+                linux_wrapper_executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
+                linux_wrapper_executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
+                linux_wrapper_executable_path(&bin, "zig-ar"),
             )
         }
         "x86_64-unknown-linux-gnu" => {
@@ -155,6 +155,14 @@ fn prepend_managed_path(
 
 fn executable_path(directory: &Path, stem: &str) -> PathBuf {
     directory.join(format!("{stem}{}", env::consts::EXE_SUFFIX))
+}
+
+fn linux_wrapper_executable_path(directory: &Path, stem: &str) -> PathBuf {
+    #[cfg(windows)]
+    let suffix = ".cmd";
+    #[cfg(not(windows))]
+    let suffix = "";
+    directory.join(format!("{stem}{suffix}"))
 }
 
 /// Whether the selected installation has the pinned Zig compiler and Linux
@@ -875,9 +883,24 @@ mod tests {
     use super::{
         LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
         LINUX_ZIG_CC_WRAPPER, configure_runtime_target_linker_env, is_supported_ucrt_bundle,
-        linux_gnu_linker_installed_in, promote_staged_bundle,
+        linux_gnu_linker_installed_in, linux_wrapper_executable_path, promote_staged_bundle,
     };
     use std::{env, ffi::OsStr, fs, process::Command};
+
+    #[test]
+    fn linux_gnu_wrapper_command_path_uses_the_host_script_extension() {
+        let directory = std::path::Path::new("/vapor-user-data/tools/cross/bin");
+        #[cfg(windows)]
+        assert_eq!(
+            linux_wrapper_executable_path(directory, "zig-ar"),
+            directory.join("zig-ar.cmd")
+        );
+        #[cfg(not(windows))]
+        assert_eq!(
+            linux_wrapper_executable_path(directory, "zig-ar"),
+            directory.join("zig-ar")
+        );
+    }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     fn install_fake_linux_gnu_toolchain(user_data: &std::path::Path, checksum: &str) {
