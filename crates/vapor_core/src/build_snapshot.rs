@@ -3529,11 +3529,10 @@ fn validate_activation_journal(
             "activation journal filename does not match its target".to_owned(),
         ));
     }
-    let target_component = crate::target::cargo_cache_component(&journal.target_triple)
+    let target_component = crate::target::cargo_host_component(build_host)
         .ok_or_else(|| {
             BuildSnapshotError::ActivationRecovery(format!(
-                "unsupported target in activation journal: {}",
-                journal.target_triple
+                "unsupported build host in activation journal: {build_host}"
             ))
         })?;
     let stage_prefix = format!("{target_component}.vapor-staging-");
@@ -7352,11 +7351,11 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let target_component = crate::target::cargo_cache_component(target).unwrap();
-        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
-            .expect("host Cargo cache root");
+        let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
+            .expect("canonical snapshot parent");
+        let build_parent = destination.parent().expect("target parent").to_path_buf();
         fs::create_dir_all(&build_parent).expect("create target parent");
-        let destination = build_parent.join(target_component);
+        let target_component = destination.file_name().unwrap().to_str().unwrap();
         let backup_name = format!("{target_component}.vapor-backup-test");
         let staging_name = format!("{target_component}.vapor-staging-test");
         fs::create_dir(&destination).expect("initial active cache");
@@ -7395,11 +7394,11 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let target_component = crate::target::cargo_cache_component(target).unwrap();
-        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
-            .expect("host Cargo cache root");
+        let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
+            .expect("canonical snapshot parent");
+        let build_parent = destination.parent().expect("target parent").to_path_buf();
         fs::create_dir_all(&build_parent).expect("create target parent");
-        let destination = build_parent.join(target_component);
+        let target_component = destination.file_name().unwrap().to_str().unwrap();
         let backup_name = format!("{target_component}.vapor-backup-test");
         let staging_name = format!("{target_component}.vapor-staging-test");
         fs::create_dir(&destination).expect("candidate already active");
@@ -7435,10 +7434,10 @@ version = "0.5.0"
         let data_root = tempfile::tempdir().expect("Vapor User Data root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let target_component = crate::target::cargo_cache_component(target).unwrap();
-        let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
-            .expect("host Cargo cache root");
-        let destination = build_parent.join(target_component);
+        let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
+            .expect("canonical snapshot parent");
+        let build_parent = destination.parent().expect("target parent").to_path_buf();
+        let target_component = destination.file_name().unwrap().to_str().unwrap();
         let staging_name = format!("{target_component}.vapor-staging-test");
         let backup_name = format!("{target_component}.vapor-backup-test");
         fs::create_dir_all(&destination).expect("active path");
@@ -7480,13 +7479,13 @@ version = "0.5.0"
     fn recovery_handles_activation_with_no_previous_cache_on_both_sides_of_rename() {
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
-        let target_component = crate::target::cargo_cache_component(target).unwrap();
         for candidate_is_active in [false, true] {
             let data_root = tempfile::tempdir().expect("Vapor User Data root");
-            let build_parent = crate::cargo::cargo_host_targets_root(data_root.path(), host)
-                .expect("host Cargo cache root");
+            let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
+                .expect("canonical snapshot parent");
+            let build_parent = destination.parent().expect("target parent").to_path_buf();
             fs::create_dir_all(&build_parent).expect("create target parent");
-            let destination = build_parent.join(target_component);
+            let target_component = destination.file_name().unwrap().to_str().unwrap();
             let staging_name = format!("{target_component}.vapor-staging-test");
             let backup_name = format!("{target_component}.vapor-backup-test");
             if candidate_is_active {

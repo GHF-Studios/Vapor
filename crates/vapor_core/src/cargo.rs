@@ -43,31 +43,32 @@ pub fn stable_workspace_project_id(
         .collect())
 }
 
-/// Resolve the shared parent for one declared build-host/runtime-target pair.
+/// Resolve the compact Cargo target root for one supported build host and
+/// runtime target. Exact triples remain part of the compatibility identity;
+/// Cargo creates its own target-triple subdirectories beneath this root.
 pub fn cargo_snapshot_parent(
     user_data_root: &Path,
     build_host: &str,
     runtime_target: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
-    let build_host_component = crate::target::cargo_cache_component(build_host)
+    let build_host_component = crate::target::cargo_host_component(build_host)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
-    let runtime_target_component = crate::target::cargo_cache_component(runtime_target)
+    crate::target::cargo_cache_component(runtime_target)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(runtime_target.to_owned()))?;
     Ok(
         vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
             .cargo_targets()
             .join(build_host_component)
-            .join(runtime_target_component),
     )
 }
 
-/// Return the abbreviated host directory containing this host's Cargo target
+/// Return the operating-system directory containing this host's Cargo target
 /// trees. Only explicitly supported Vapor toolchain hosts are accepted.
 pub fn cargo_host_targets_root(
     user_data_root: &Path,
     build_host: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
-    let component = crate::target::cargo_cache_component(build_host)
+    let component = crate::target::cargo_host_component(build_host)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
     Ok(
         vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
@@ -1071,7 +1072,29 @@ mod tests {
                 "x86_64-unknown-linux-gnu",
                 "x86_64-unknown-linux-gnu"
             ),
-            Path::new("/vapor-user-data/targets/linux-gnu/linux-gnu/core")
+            Path::new("/vapor-user-data/targets/linux/core")
+        );
+    }
+
+    #[test]
+    fn cargo_roots_use_os_and_workspace_identity_while_preserving_triples() {
+        let user_data = Path::new("/vapor-user-data");
+        let windows_host = "x86_64-pc-windows-msvc";
+        let windows_runtime = crate::target::WINDOWS_GNU_TARGET;
+        let project_id = "a".repeat(64);
+
+        assert_eq!(
+            cargo_snapshot_parent(user_data, windows_host, windows_runtime).unwrap(),
+            Path::new("/vapor-user-data/targets/windows")
+        );
+        assert_eq!(
+            workspace_cargo_target_dir(user_data, windows_host, windows_runtime, &project_id)
+                .unwrap(),
+            Path::new(&format!("/vapor-user-data/targets/windows/{project_id}"))
+        );
+        assert_eq!(
+            cargo_host_targets_root(user_data, windows_host).unwrap(),
+            Path::new("/vapor-user-data/targets/windows")
         );
     }
 
@@ -1156,7 +1179,7 @@ mod tests {
         assert_eq!(
             first,
             Path::new(&format!(
-                "/vapor-user-data/targets/linux-gnu/linux-gnu/{first_id}"
+                "/vapor-user-data/targets/linux/{first_id}"
             ))
         );
     }
@@ -1182,7 +1205,7 @@ mod tests {
             linker_output.display()
         );
         assert!(target_root.ends_with(format!(
-            "targets/win-msvc/win-gnu/{}",
+            "targets/windows/{}",
             "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5"
         )));
     }

@@ -7,10 +7,9 @@ pub const WINDOWS_GNU_TARGET: &str = "x86_64-pc-windows-gnullvm";
 /// The only runtime targets supported by Vapor's current build matrix.
 pub const SUPPORTED_RUNTIME_TARGETS: &[&str] = &[LINUX_GNU_TARGET, WINDOWS_GNU_TARGET];
 
-/// Short, stable directory labels for Cargo target roots. These are storage
-/// names only; manifests, compatibility records, and Cargo invocations always
-/// retain the exact Rust triples above. Add a mapping deliberately whenever
-/// Vapor adds a supported build host or runtime target.
+/// Legacy directory labels used by earlier Cargo cache layouts and retained
+/// only for recognizing and cleaning those paths. Canonical target roots use
+/// [`cargo_host_component`] and Cargo's own target-triple subdirectories.
 pub fn cargo_cache_component(triple: &str) -> Option<&'static str> {
     match triple {
         LINUX_GNU_TARGET => Some("linux-gnu"),
@@ -19,6 +18,17 @@ pub fn cargo_cache_component(triple: &str) -> Option<&'static str> {
         // runtime payload. Keep both identities in the path, in abbreviated
         // form, because Cargo host build scripts and target artifacts differ.
         "x86_64-pc-windows-msvc" => Some("win-msvc"),
+        _ => None,
+    }
+}
+
+/// Short host operating-system directory name for Vapor-managed Cargo roots.
+/// Rust triples remain in Cargo metadata and its target-specific output path;
+/// this component keeps machine-local roots compact without merging OS hosts.
+pub fn cargo_host_component(triple: &str) -> Option<&'static str> {
+    match triple {
+        "x86_64-unknown-linux-gnu" => Some("linux"),
+        "x86_64-pc-windows-msvc" => Some("windows"),
         _ => None,
     }
 }
@@ -56,6 +66,9 @@ mod cargo_cache_component_tests {
             "pre-alias target directories remain resolvable for cleanup"
         );
         assert_eq!(cargo_cache_component("unknown-target"), None);
+        assert_eq!(cargo_host_component("x86_64-pc-windows-msvc"), Some("windows"));
+        assert_eq!(cargo_host_component(LINUX_GNU_TARGET), Some("linux"));
+        assert_eq!(cargo_host_component("unknown-host"), None);
     }
 }
 

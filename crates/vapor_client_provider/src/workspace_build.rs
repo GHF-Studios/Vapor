@@ -403,6 +403,12 @@ pub fn clean_development_cache(
     let build_host = host_rust_target();
     let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&user_data_root, &build_host)
         .map_err(|error| error.to_string())?;
+    let legacy_abbreviated_host_cache_root = user_data_root
+        .join("targets")
+        .join(
+            vapor_core::target::cargo_cache_component(&build_host)
+                .ok_or_else(|| format!("unsupported Cargo build host `{build_host}`"))?,
+        );
     let legacy_host_cache_root = user_data_root.join("cache/build").join(&build_host);
     ensure_real_directory_chain(&user_data_root, &host_cache_root)?;
     let total = projects.len();
@@ -430,8 +436,9 @@ pub fn clean_development_cache(
             ensure_real_directory_chain(&user_data_root, parent)?;
         }
         remove_named_build_cache(&legacy_output_root, project.name())?;
+        remove_build_target_caches(&host_cache_root, &cache_ids)?;
         for (host_root, is_legacy) in [
-            (host_cache_root.as_path(), false),
+            (legacy_abbreviated_host_cache_root.as_path(), false),
             (legacy_host_cache_root.as_path(), true),
         ] {
             for target in read_cache_target_directories(host_root, &user_data_root)? {
@@ -1329,13 +1336,32 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_removes_flat_os_workspace_cache_roots() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let user_data = std::env::temp_dir().join(format!(
+            "vapor-cache-flat-target-cleanup-{}-{stamp}",
+            std::process::id()
+        ));
+        let workspace_id = "a".repeat(64);
+        let host_root = user_data.join("targets/windows");
+        std::fs::create_dir_all(host_root.join(&workspace_id)).unwrap();
+        std::fs::write(host_root.join(&workspace_id).join("marker"), b"cache").unwrap();
+
+        remove_build_target_cache(&host_root, &workspace_id).unwrap();
+
+        assert!(!host_root.join(&workspace_id).exists());
+        std::fs::remove_dir_all(user_data).unwrap();
+    }
+
+    #[test]
     fn cargo_outputs_use_the_explicit_target_and_staging_convention() {
-        let target_root = Path::new("/vapor-user-data/targets/win-msvc/win-gnu/id");
+        let target_root = Path::new("/vapor-user-data/targets/windows/id");
         assert_eq!(
             cargo_artifact_profile_root(target_root, "x86_64-unknown-linux-gnu", "release"),
-            Path::new(
-                "/vapor-user-data/targets/win-msvc/win-gnu/id/x86_64-unknown-linux-gnu/release"
-            )
+            Path::new("/vapor-user-data/targets/windows/id/x86_64-unknown-linux-gnu/release")
         );
         assert_eq!(
             staged_project_profile_root(
