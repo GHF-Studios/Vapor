@@ -1244,7 +1244,7 @@ fn remove_managed_profile_blocks_under_root(
 #[cfg(windows)]
 fn remove_windows_user_vapor_integration(user_data_root: &Path) -> Result<bool, UninstallError> {
     let script = r#"
-$root = [IO.Path]::GetFullPath($args[0]).TrimEnd([IO.Path]::DirectorySeparatorChar)
+$root = [IO.Path]::GetFullPath($env:VAPOR_UNINSTALL_USER_DATA_ROOT).TrimEnd([IO.Path]::DirectorySeparatorChar)
 function Test-InVaporRoot($value) {
     if ([string]::IsNullOrWhiteSpace($value)) { return $false }
     try { $path = [IO.Path]::GetFullPath([Environment]::ExpandEnvironmentVariables($value)) } catch { return $false }
@@ -1272,7 +1272,7 @@ if ($changed) { Write-Output 'removed' }
 "#;
     let output = crate::managed_process::background_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .arg(user_data_root)
+        .env("VAPOR_UNINSTALL_USER_DATA_ROOT", user_data_root)
         .output()
         .map_err(|source| UninstallError::CommandStart {
             command: "PowerShell Vapor user integration cleanup".to_owned(),
