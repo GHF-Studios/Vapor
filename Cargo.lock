@@ -4005,6 +4005,8 @@ dependencies = [
 name = "vapor_client_application"
 version = "0.5.0"
 dependencies = [
+ "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "syn 2.0.118",

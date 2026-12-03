@@ -13,6 +13,9 @@ const MAX_ARTIFACT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_GIT_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_GIT_SOURCE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_GIT_NOTICES_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_OPENSSH_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_OPENSSH_SOURCE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_OPENSSH_NOTICES_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_SIGNATURE_HEX_BYTES: usize = 128;
 pub const RELEASE_ORIGIN: &str = "https://vapor.ghf-studios.site";
 
@@ -39,6 +42,7 @@ pub struct VerifiedReleaseManifest {
     pub artifact: VerifiedArtifact,
     pub setup: VerifiedArtifact,
     pub managed_git: Option<VerifiedManagedGitRelease>,
+    pub managed_openssh: Option<VerifiedManagedOpenSshRelease>,
     pub release_notes_url: String,
 }
 
@@ -60,6 +64,17 @@ pub struct VerifiedManagedGitRelease {
     pub notices: VerifiedArtifact,
 }
 
+/// OpenSSH versions are kept as exact upstream labels (`10.6p2`, etc.); they
+/// are not SemVer and must not be normalized.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedManagedOpenSshRelease {
+    pub version: String,
+    pub platform: String,
+    pub artifact: VerifiedArtifact,
+    pub source: VerifiedArtifact,
+    pub notices: VerifiedArtifact,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ReleaseManifest {
@@ -73,6 +88,8 @@ struct ReleaseManifest {
     setup: ReleaseArtifact,
     #[serde(default)]
     managed_git: Option<ManagedGitRelease>,
+    #[serde(default)]
+    managed_openssh: Option<ManagedOpenSshRelease>,
     release_notes_url: String,
 }
 
@@ -87,6 +104,16 @@ struct ReleaseArtifact {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ManagedGitRelease {
+    version: String,
+    platform: String,
+    artifact: ReleaseArtifact,
+    source: ReleaseArtifact,
+    notices: ReleaseArtifact,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ManagedOpenSshRelease {
     version: String,
     platform: String,
     artifact: ReleaseArtifact,
@@ -118,14 +145,15 @@ pub fn verify_manifest(
 
     let manifest: ReleaseManifest = serde_json::from_slice(manifest_bytes)
         .map_err(|_| error("manifest JSON does not match the release schema"))?;
-    if !matches!(manifest.schema, 1 | 2) {
+    if !matches!(manifest.schema, 1 | 2 | 3) {
         return Err(error("unsupported release manifest schema"));
     }
-    if (manifest.schema == 1 && manifest.managed_git.is_some())
-        || (manifest.schema == 2 && manifest.managed_git.is_none())
+    if (manifest.schema == 1 && (manifest.managed_git.is_some() || manifest.managed_openssh.is_some()))
+        || (manifest.schema == 2 && (manifest.managed_git.is_none() || manifest.managed_openssh.is_some()))
+        || (manifest.schema == 3 && manifest.managed_openssh.is_none())
     {
         return Err(error(
-            "managed Git metadata does not match the release schema",
+            "managed-tool metadata does not match the release schema",
         ));
     }
     if !valid_key_id(&manifest.key_id) {
@@ -222,6 +250,10 @@ pub fn verify_manifest(
         .managed_git
         .map(|git| validate_managed_git(git, &version, &manifest.platform))
         .transpose()?;
+    let managed_openssh = manifest
+        .managed_openssh
+        .map(|openssh| validate_managed_openssh(openssh, &version, &manifest.platform))
+        .transpose()?;
 
     Ok(VerifiedReleaseManifest {
         key_id: manifest.key_id,
@@ -240,8 +272,55 @@ pub fn verify_manifest(
             sha256: manifest.setup.sha256,
         },
         managed_git,
+        managed_openssh,
         release_notes_url: manifest.release_notes_url,
     })
+}
+
+fn validate_managed_openssh(
+    openssh: ManagedOpenSshRelease,
+    release_version: &Version,
+    release_platform: &str,
+) -> Result<VerifiedManagedOpenSshRelease, ReleaseVerificationError> {
+    if !valid_openssh_version(&openssh.version) {
+        return Err(error("managed OpenSSH version is invalid"));
+    }
+    if openssh.platform != release_platform {
+        return Err(error("managed OpenSSH platform does not match the release platform"));
+    }
+    let base = format!(
+        "{RELEASE_ORIGIN}/api/updates/v1/vapor/releases/{release_version}/{release_platform}"
+    );
+    validate_managed_git_artifact(
+        &openssh.artifact,
+        &format!("{base}/openssh.tar.gz"),
+        MAX_OPENSSH_ARTIFACT_BYTES,
+    )?;
+    validate_managed_git_artifact(
+        &openssh.source,
+        &format!("{base}/openssh-source.tar.gz"),
+        MAX_OPENSSH_SOURCE_BYTES,
+    )?;
+    validate_managed_git_artifact(
+        &openssh.notices,
+        &format!("{base}/openssh-notices.tar.gz"),
+        MAX_OPENSSH_NOTICES_BYTES,
+    )?;
+    Ok(VerifiedManagedOpenSshRelease {
+        version: openssh.version,
+        platform: openssh.platform,
+        artifact: into_verified_artifact(openssh.artifact),
+        source: into_verified_artifact(openssh.source),
+        notices: into_verified_artifact(openssh.notices),
+    })
+}
+
+fn valid_openssh_version(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
 }
 
 fn validate_managed_git(
@@ -403,4 +482,54 @@ fn encode_hex(bytes: &[u8]) -> String {
         encoded.push(DIGITS[(byte & 0x0f) as usize] as char);
     }
     encoded
+}
+
+#[cfg(test)]
+mod managed_openssh_tests {
+    use super::*;
+
+    fn artifact(path: &str) -> ReleaseArtifact {
+        ReleaseArtifact {
+            url: format!("{RELEASE_ORIGIN}/api/updates/v1/vapor/releases/0.5.0-pre-alpha-0.1.2/linux-x86_64/{path}"),
+            size: 12,
+            sha256: "a".repeat(64),
+        }
+    }
+
+    fn record(version: &str) -> ManagedOpenSshRelease {
+        ManagedOpenSshRelease {
+            version: version.to_owned(),
+            platform: "linux-x86_64".to_owned(),
+            artifact: artifact("openssh.tar.gz"),
+            source: artifact("openssh-source.tar.gz"),
+            notices: artifact("openssh-notices.tar.gz"),
+        }
+    }
+
+    #[test]
+    fn managed_openssh_accepts_upstream_version_labels_and_canonical_assets() {
+        let verified = validate_managed_openssh(
+            record("10.6p2"),
+            &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(),
+            "linux-x86_64",
+        )
+        .unwrap();
+        assert_eq!(verified.version, "10.6p2");
+        assert!(verified.artifact.url.ends_with("/openssh.tar.gz"));
+    }
+
+    #[test]
+    fn managed_openssh_rejects_bad_version_platform_url_digest_and_size() {
+        assert!(validate_managed_openssh(record("../ssh"), &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(), "linux-x86_64").is_err());
+        assert!(validate_managed_openssh(record("10.6p2"), &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(), "windows-x86_64").is_err());
+        let mut bad_url = record("10.6p2");
+        bad_url.artifact.url.push_str("?redirect=1");
+        assert!(validate_managed_openssh(bad_url, &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(), "linux-x86_64").is_err());
+        let mut bad_digest = record("10.6p2");
+        bad_digest.source.sha256 = "A".repeat(64);
+        assert!(validate_managed_openssh(bad_digest, &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(), "linux-x86_64").is_err());
+        let mut bad_size = record("10.6p2");
+        bad_size.notices.size = 0;
+        assert!(validate_managed_openssh(bad_size, &Version::parse("0.5.0-pre-alpha-0.1.2").unwrap(), "linux-x86_64").is_err());
+    }
 }

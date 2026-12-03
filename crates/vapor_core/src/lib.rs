@@ -28,6 +28,7 @@ pub mod maintenance;
 pub mod managed_git;
 pub mod managed_process;
 pub mod managed_tool;
+pub mod openssh;
 pub mod manifest;
 pub mod operation;
 pub mod product_layout;
@@ -90,6 +91,7 @@ pub use build_toolchain::{
 };
 
 pub use managed_git::{ManagedGitError, ManagedGitReport};
+pub use openssh::{OpenSshError, OpenSshInstallReport, OpenSshProvider, OpenSshTools};
 pub use steamcmd::{ManagedSteamCmd, ManagedSteamCmdRepair, SteamCmdError};
 
 pub use ecosystem::{

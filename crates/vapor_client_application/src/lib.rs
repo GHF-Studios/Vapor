@@ -10,6 +10,8 @@ mod deployment;
 mod documentation;
 mod journey;
 mod operation;
+/// Shared local SSH access request and managed connection operations.
+pub mod platform_access;
 mod publishing;
 mod workspace;
 mod workspace_files;
@@ -37,6 +39,10 @@ pub use content::{
     run_source_composition_with_context, update_composition, verify_installation,
 };
 pub use deployment::{deploy_application_with_context, package_application_with_context};
+pub use platform_access::{
+    AuthorizationFlow, AuthorizationProgress, PlatformAccess, PlatformAccessError,
+    SshAccessRequest, SshCommandResult, SshRequestReceipt, SshRequestStatus,
+};
 pub use documentation::build_documentation_with_context;
 pub use documentation::publish_documentation_with_context;
 pub use journey::{
