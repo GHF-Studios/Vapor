@@ -97,6 +97,7 @@ impl fmt::Display for InstallationRootSource {
 pub struct VaporInstallation {
     pub root: PathBuf,
     pub root_source: InstallationRootSource,
+    pub(crate) user_data_root_override: Option<PathBuf>,
 }
 
 impl VaporInstallation {
@@ -111,6 +112,7 @@ impl VaporInstallation {
         Ok(Self {
             root: canonical_root,
             root_source: InstallationRootSource::Explicit,
+            user_data_root_override: None,
         })
     }
 
@@ -170,6 +172,7 @@ impl VaporInstallation {
         Ok(Self {
             root: canonical_root,
             root_source: InstallationRootSource::Explicit,
+            user_data_root_override: None,
         })
     }
 
@@ -854,7 +857,15 @@ impl VaporInstallation {
 
     /// Vapor owns its complete mutable state tree inside this independent home.
     pub fn user_data_root(&self) -> PathBuf {
-        vapor_product_layout::user_data_root().unwrap_or_else(Self::user_data_root_fallback)
+        self.user_data_root_override.clone().unwrap_or_else(|| {
+            vapor_product_layout::user_data_root().unwrap_or_else(Self::user_data_root_fallback)
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_user_data_root(mut self, root: PathBuf) -> Self {
+        self.user_data_root_override = Some(root);
+        self
     }
 
     fn user_data_root_fallback() -> PathBuf {
@@ -1111,6 +1122,7 @@ fn validate_bundle(root: &Path) -> Result<(), InstallationError> {
     for executable in [
         "vapor",
         "vapor-client-service",
+        "vapor-steam-provider",
         "vapor-gui",
         "vapor-installer-gui",
     ] {

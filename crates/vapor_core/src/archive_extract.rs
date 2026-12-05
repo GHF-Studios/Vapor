@@ -15,6 +15,7 @@ use xz_native::XzReader;
 
 const MAX_ENTRY_COUNT: usize = 500_000;
 const MAX_EXPANDED_TAR_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+const MAX_PAX_GLOBAL_HEADER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TarExtractionPolicy {
@@ -22,6 +23,8 @@ pub(crate) struct TarExtractionPolicy {
     pub(crate) max_entries: usize,
     pub(crate) max_unpacked_bytes: u64,
     pub(crate) allow_internal_symlinks: bool,
+    pub(crate) require_single_root: bool,
+    pub(crate) allow_dot_prefix: bool,
 }
 
 impl TarExtractionPolicy {
@@ -31,6 +34,8 @@ impl TarExtractionPolicy {
             max_entries: MAX_ENTRY_COUNT,
             max_unpacked_bytes: MAX_EXPANDED_TAR_BYTES,
             allow_internal_symlinks: true,
+            require_single_root: true,
+            allow_dot_prefix: false,
         }
     }
 
@@ -40,6 +45,22 @@ impl TarExtractionPolicy {
             max_entries: 100_000,
             max_unpacked_bytes: 2 * 1024 * 1024 * 1024,
             allow_internal_symlinks: true,
+            require_single_root: true,
+            allow_dot_prefix: false,
+        }
+    }
+
+    /// Keep a provider-owned flat payload layout while accepting distinct
+    /// top-level paths such as `config.sh`, `bin/`, and `externals/`. Some
+    /// upstream tar producers prefix every entry with the harmless `./`.
+    pub(crate) const fn flat_tool() -> Self {
+        Self {
+            strip_components: 0,
+            max_entries: 20_000,
+            max_unpacked_bytes: 2 * 1024 * 1024 * 1024,
+            allow_internal_symlinks: true,
+            require_single_root: false,
+            allow_dot_prefix: true,
         }
     }
 }
@@ -73,6 +94,15 @@ pub(crate) fn extract_tar_gz(
         ))
     })?;
     extract_tar(GzDecoder::new(file), destination, policy)
+}
+
+/// Extract a digest-verified, flat managed-tool tarball into an empty staging directory.
+///
+/// The caller owns acquisition and digest verification. This boundary owns
+/// path, link, entry-count, and expanded-size validation.
+pub fn extract_managed_tool_tar_gz(archive_path: &Path, destination: &Path) -> Result<(), String> {
+    extract_tar_gz(archive_path, destination, TarExtractionPolicy::flat_tool())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn extract_tar_xz(
@@ -134,21 +164,62 @@ fn extract_tar<R: Read>(
             return Err(ArchiveExtractError::new("archive has too many entries"));
         }
 
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            let size = entry.header().size().map_err(|error| {
+                ArchiveExtractError::new(format!(
+                    "global PAX header has an invalid size: {error}"
+                ))
+            })?;
+            if size > MAX_PAX_GLOBAL_HEADER_BYTES {
+                return Err(ArchiveExtractError::new(
+                    "global PAX header exceeds its 64 KiB limit",
+                ));
+            }
+            let extensions = entry
+                .pax_extensions()
+                .map_err(|error| {
+                    ArchiveExtractError::new(format!(
+                        "could not read global PAX header: {error}"
+                    ))
+                })?
+                .ok_or_else(|| ArchiveExtractError::new("global PAX header has no fields"))?;
+            for extension in extensions {
+                let extension = extension.map_err(|error| {
+                    ArchiveExtractError::new(format!(
+                        "global PAX header contains an invalid field: {error}"
+                    ))
+                })?;
+                if extension.key_bytes() != b"comment" {
+                    return Err(ArchiveExtractError::new(format!(
+                        "global PAX field `{}` is not permitted",
+                        String::from_utf8_lossy(extension.key_bytes())
+                    )));
+                }
+            }
+            continue;
+        }
+
         let archive_path = entry.path().map_err(|error| {
             ArchiveExtractError::new(format!("archive entry has an invalid path: {error}"))
         })?;
-        let (root_name, relative) = strip_archive_root(&archive_path, policy.strip_components)?;
-        if let Some(existing) = &root_component {
-            if existing != &root_name {
-                return Err(ArchiveExtractError::new(
-                    "archive entries do not share one expected top-level directory",
-                ));
+        let (root_name, relative) = strip_archive_root(
+            &archive_path,
+            policy.strip_components,
+            policy.allow_dot_prefix,
+        )?;
+        if policy.require_single_root {
+            if let Some(existing) = &root_component {
+                if existing != &root_name {
+                    return Err(ArchiveExtractError::new(
+                        "archive entries do not share one expected top-level directory",
+                    ));
+                }
+            } else {
+                root_component = Some(root_name);
             }
-        } else {
-            root_component = Some(root_name);
         }
 
-        let kind = entry.header().entry_type();
         if relative.as_os_str().is_empty() {
             if kind == EntryType::Directory {
                 continue;
@@ -206,9 +277,11 @@ fn extract_tar<R: Read>(
                 symlinks.push(target);
             }
             _ => {
-                return Err(ArchiveExtractError::new(
-                    "archive contains an unsupported entry type",
-                ));
+                return Err(ArchiveExtractError::new(format!(
+                    "archive contains unsupported entry type 0x{:02x} for `{}`",
+                    kind.as_byte(),
+                    archive_path.display(),
+                )));
             }
         }
     }
@@ -252,14 +325,33 @@ fn extract_tar<R: Read>(
 fn strip_archive_root(
     path: &Path,
     strip_components: usize,
+    allow_dot_prefix: bool,
 ) -> Result<(String, PathBuf), ArchiveExtractError> {
     if path.as_os_str().is_empty() || path.is_absolute() {
-        return Err(ArchiveExtractError::new("archive contains an unsafe path"));
+        return Err(ArchiveExtractError::new(format!(
+            "archive contains an unsafe path `{}`",
+            path.display()
+        )));
     }
     let mut components = Vec::new();
+    let mut leading_dot_prefix = true;
+    let mut saw_dot_prefix = false;
     for component in path.components() {
-        let Component::Normal(part) = component else {
-            return Err(ArchiveExtractError::new("archive contains an unsafe path"));
+        let part = match component {
+            Component::CurDir if allow_dot_prefix && leading_dot_prefix => {
+                saw_dot_prefix = true;
+                continue;
+            }
+            Component::Normal(part) => {
+                leading_dot_prefix = false;
+                part
+            }
+            _ => {
+                return Err(ArchiveExtractError::new(format!(
+                    "archive contains an unsafe path `{}`",
+                    path.display()
+                )));
+            }
         };
         let text = part
             .to_str()
@@ -271,9 +363,15 @@ fn strip_archive_root(
             })
             || matches!(text.chars().last(), Some('.' | ' '))
         {
-            return Err(ArchiveExtractError::new("archive contains an unsafe path"));
+            return Err(ArchiveExtractError::new(format!(
+                "archive contains an unsafe path `{}`",
+                path.display()
+            )));
         }
         components.push(part.to_os_string());
+    }
+    if components.is_empty() && saw_dot_prefix {
+        return Ok((String::new(), PathBuf::new()));
     }
     if components.len() < strip_components {
         return Err(ArchiveExtractError::new(
@@ -479,6 +577,40 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
+    fn pax_record(key: &str, value: &str) -> Vec<u8> {
+        let body = format!("{key}={value}\n");
+        let mut length = body.len() + 2;
+        loop {
+            let updated = body.len() + length.to_string().len() + 1;
+            if updated == length {
+                return format!("{length} {body}").into_bytes();
+            }
+            length = updated;
+        }
+    }
+
+    fn tar_with_global_pax_header(key: &str, value: &str) -> Vec<u8> {
+        let mut archive = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(&mut archive);
+        let metadata = pax_record(key, value);
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::XGlobalHeader);
+        header.set_size(metadata.len() as u64);
+        header.set_mode(0o644);
+        header.set_path("pax_global_header").unwrap();
+        header.set_cksum();
+        builder.append(&header, metadata.as_slice()).unwrap();
+        let mut file = Header::new_gnu();
+        file.set_entry_type(EntryType::Regular);
+        file.set_size(4);
+        file.set_mode(0o644);
+        file.set_path("tracy/source.txt").unwrap();
+        file.set_cksum();
+        builder.append(&file, &b"data"[..]).unwrap();
+        drop(builder);
+        archive.finish().unwrap()
+    }
+
     fn xz_bytes(bytes: &[u8]) -> Vec<u8> {
         let mut encoder = XzWriter::new(Vec::new(), 0).unwrap();
         encoder.write_all(bytes).unwrap();
@@ -519,6 +651,151 @@ mod tests {
             );
         }
         assert!(destination.join("lib").is_dir());
+    }
+
+    #[test]
+    fn extracts_flat_tool_archives_without_inventing_a_single_archive_root() {
+        let archive = xz_bytes(&tar_bytes(&[
+            ("config.sh", EntryType::Regular, b"setup", None),
+            ("bin/Runner.Listener", EntryType::Regular, b"runner", None),
+            (
+                "externals/node20/bin/node",
+                EntryType::Regular,
+                b"node",
+                None,
+            ),
+        ]));
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("runner.tar.xz");
+        fs::write(&archive_path, archive).unwrap();
+        let destination = temp.path().join("unpacked");
+        fs::create_dir(&destination).unwrap();
+
+        extract_tar_xz(
+            &archive_path,
+            &destination,
+            TarExtractionPolicy::flat_tool(),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(destination.join("config.sh")).unwrap(), b"setup");
+        assert_eq!(
+            fs::read(destination.join("bin/Runner.Listener")).unwrap(),
+            b"runner"
+        );
+        assert_eq!(
+            fs::read(destination.join("externals/node20/bin/node")).unwrap(),
+            b"node"
+        );
+    }
+
+    #[test]
+    fn unsupported_archive_entry_error_identifies_path_and_tar_type() {
+        let archive = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(archive);
+        let mut header = Header::new_gnu();
+        header.set_entry_type(EntryType::Fifo);
+        header.set_size(0);
+        header.set_mode(0o644);
+        header.set_path("tracy/special").unwrap();
+        header.set_cksum();
+        builder.append(&header, &b""[..]).unwrap();
+        let compressed = builder.into_inner().unwrap().finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("source.tar.gz");
+        fs::write(&archive_path, compressed).unwrap();
+        let destination = temp.path().join("unpacked");
+        fs::create_dir(&destination).unwrap();
+
+        let error = extract_tar_gz(
+            &archive_path,
+            &destination,
+            TarExtractionPolicy::source_tree(),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("tracy/special"), "{error}");
+        assert!(error.contains("type 0x36"), "{error}");
+    }
+
+    #[test]
+    fn source_archive_accepts_pax_global_comment_header() {
+        let archive = tar_with_global_pax_header("comment", "commit abc123");
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("source.tar.gz");
+        fs::write(&archive_path, archive).unwrap();
+        let destination = temp.path().join("unpacked");
+        fs::create_dir(&destination).unwrap();
+
+        extract_tar_gz(
+            &archive_path,
+            &destination,
+            TarExtractionPolicy::source_tree(),
+        )
+        .unwrap();
+
+        assert_eq!(fs::read(destination.join("tracy/source.txt")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn source_archive_rejects_global_pax_path_override() {
+        let archive = tar_with_global_pax_header("path", "../../outside");
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("source.tar.gz");
+        fs::write(&archive_path, archive).unwrap();
+        let destination = temp.path().join("unpacked");
+        fs::create_dir(&destination).unwrap();
+
+        let error = extract_tar_gz(
+            &archive_path,
+            &destination,
+            TarExtractionPolicy::source_tree(),
+        )
+        .unwrap_err()
+        .to_string();
+
+        assert!(error.contains("global PAX field `path`"), "{error}");
+        assert!(!temp.path().join("outside").exists());
+    }
+
+    #[test]
+    fn extracts_github_runner_tar_layout_with_leading_dot_components() {
+        let archive = GzEncoder::new(Vec::new(), Compression::default());
+        let mut builder = Builder::new(archive);
+        for (path, kind, contents) in [
+            ("./", EntryType::Directory, &b""[..]),
+            ("./config.sh", EntryType::Regular, &b"setup"[..]),
+            ("./bin/Runner.Listener", EntryType::Regular, &b"runner"[..]),
+        ] {
+            let mut header = Header::new_gnu();
+            header.set_entry_type(kind);
+            header.set_size(contents.len() as u64);
+            header.set_mode(0o755);
+            header.set_path(path).unwrap();
+            header.set_cksum();
+            builder.append(&header, contents).unwrap();
+        }
+        let compressed = builder.into_inner().unwrap().finish().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let archive_path = temp.path().join("runner.tar.gz");
+        fs::write(&archive_path, compressed).unwrap();
+        let destination = temp.path().join("unpacked");
+        fs::create_dir(&destination).unwrap();
+
+        extract_managed_tool_tar_gz(&archive_path, &destination).unwrap();
+
+        assert_eq!(fs::read(destination.join("config.sh")).unwrap(), b"setup");
+        assert_eq!(
+            fs::read(destination.join("bin/Runner.Listener")).unwrap(),
+            b"runner"
+        );
+    }
+
+    #[test]
+    fn unsafe_archive_path_error_identifies_the_rejected_entry() {
+        let error = strip_archive_root(Path::new("../outside"), 0, false).unwrap_err();
+        assert!(error.to_string().contains("../outside"));
     }
 
     #[cfg(unix)]
@@ -591,13 +868,18 @@ mod tests {
         fs::create_dir(&destination).unwrap();
         fs::write(temp.path().join("outside"), b"outside sentinel").unwrap();
 
-        assert!(extract_tar_xz(
-            &archive_path,
-            &destination,
-            TarExtractionPolicy::toolchain(1),
-        )
-        .is_err());
-        assert_eq!(fs::read(temp.path().join("outside")).unwrap(), b"outside sentinel");
+        assert!(
+            extract_tar_xz(
+                &archive_path,
+                &destination,
+                TarExtractionPolicy::toolchain(1),
+            )
+            .is_err()
+        );
+        assert_eq!(
+            fs::read(temp.path().join("outside")).unwrap(),
+            b"outside sentinel"
+        );
     }
 
     #[test]
@@ -640,6 +922,8 @@ mod tests {
             max_entries: 5,
             max_unpacked_bytes: 3,
             allow_internal_symlinks: false,
+            require_single_root: true,
+            allow_dot_prefix: false,
         };
         assert!(extract_tar_gz(&archive_path, &destination, policy).is_err());
     }

@@ -32,9 +32,10 @@ Vapor-Client workstream registry, not the old glossary-migration branch.
 - **Player release — immediate user-facing gate:** Vapor-Client #3 owns the
   standalone setup release and clean Windows/Linux lifecycle proof. Player
   setup and launch must not depend on Developer Git or Build Cache.
-- **Developer source bootstrap — separate gate:** Vapor #4 owns pinned,
-  Vapor-managed Git distribution and blank-machine source acquisition. Its
-  distribution/legal checks are still open; this does not block Player setup.
+- **Developer source bootstrap — separate gate:** Vapor #4 owns compatible
+  system-Git detection and blank-machine source acquisition. Vapor does not
+  distribute Git; missing Git is installed by the operator through the host
+  package manager. This does not block Player setup.
 - **Shared build snapshot — optional Developer/CI path:** Vapor-Client #12
   consumes the one signed Cargo target snapshot; Platform #3 owns candidate
   orchestration and publication. No compatible snapshot is published and

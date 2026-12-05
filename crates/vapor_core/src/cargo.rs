@@ -58,7 +58,7 @@ pub fn cargo_snapshot_parent(
     Ok(
         vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
             .cargo_targets()
-            .join(build_host_component)
+            .join(build_host_component),
     )
 }
 
@@ -1178,9 +1178,7 @@ mod tests {
         assert_ne!(first, sibling_workspace);
         assert_eq!(
             first,
-            Path::new(&format!(
-                "/vapor-user-data/targets/linux/{first_id}"
-            ))
+            Path::new(&format!("/vapor-user-data/targets/linux/{first_id}"))
         );
     }
 

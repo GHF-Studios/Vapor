@@ -10,8 +10,8 @@
 use crate::{
     DisplayServer, HostCapability, HostEnvironment, HostOperatingSystem, HostTarget,
     ManagedToolActivationPolicy, ManagedToolError, ManagedToolRequest, ManagedToolStage,
-    ManagedToolValidationError, ReleaseAssetStatus,
-    download_verified_github_release_asset, github_release_client,
+    ManagedToolValidationError, ReleaseAssetStatus, download_verified_github_release_asset,
+    github_release_client,
 };
 use reqwest::blocking::Client;
 use std::fmt;
@@ -164,8 +164,8 @@ fn install_managed_tracy_csvexport(
             tools_root.display()
         ))
     })?;
-    let mut stage = ManagedToolStage::create(user_data_root, "tracy-csvexport")
-        .map_err(TracyError::managed)?;
+    let mut stage =
+        ManagedToolStage::create(user_data_root, "tracy-csvexport").map_err(TracyError::managed)?;
     if validate_csvexport_payload(&destination_root).is_ok() {
         return Ok(destination);
     }
@@ -403,8 +403,8 @@ fn acquire_managed_tracy(
             tools_root.display()
         ))
     })?;
-    let mut stage = ManagedToolStage::create(user_data_root, "tracy")
-        .map_err(TracyError::managed)?;
+    let mut stage =
+        ManagedToolStage::create(user_data_root, "tracy").map_err(TracyError::managed)?;
     if let Some(executable) = installed_tracy_executable(request, &root) {
         return Ok(resolved(executable));
     }
@@ -457,9 +457,7 @@ fn acquire_managed_tracy(
             )
             .map_err(TracyError::managed)?
             {
-                ReleaseAssetStatus::Downloaded => {
-                    true
-                }
+                ReleaseAssetStatus::Downloaded => true,
                 ReleaseAssetStatus::Missing => false,
             }
         }
@@ -522,10 +520,7 @@ fn validate_tracy_payload(root: &Path, executable_name: &str) -> io::Result<()> 
     Ok(())
 }
 
-fn installed_tracy_executable(
-    request: &ManagedToolRequest,
-    root: &Path,
-) -> Option<PathBuf> {
+fn installed_tracy_executable(request: &ManagedToolRequest, root: &Path) -> Option<PathBuf> {
     let executable = request.installed_executable(root)?;
     let name = executable.file_name()?.to_str()?;
     validate_tracy_payload(root, name).ok()?;
@@ -553,9 +548,7 @@ fn validate_managed_executable(root: &Path, executable_name: &str) -> io::Result
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&executable)?
-            .permissions()
-            .mode();
+        let mode = fs::metadata(&executable)?.permissions().mode();
         if mode & 0o111 == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -883,19 +876,12 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&profiler, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        let request = ManagedToolRequest::new(
-            "tracy",
-            TRACY_PROFILER_VERSION,
-            ["tracy-profiler"],
-            [],
-        );
+        let request =
+            ManagedToolRequest::new("tracy", TRACY_PROFILER_VERSION, ["tracy-profiler"], []);
 
         assert!(installed_tracy_executable(&request, root).is_none());
         fs::write(root.join("LICENSE.tracy"), b"license").unwrap();
-        assert_eq!(
-            installed_tracy_executable(&request, root),
-            Some(profiler)
-        );
+        assert_eq!(installed_tracy_executable(&request, root), Some(profiler));
     }
 
     #[test]
@@ -961,8 +947,8 @@ mod tests {
     fn csvexport_payload_rejects_missing_executable() {
         let temporary = tempfile::tempdir().unwrap();
 
-        let error = validate_csvexport_payload(temporary.path())
-            .expect_err("csvexport binary is required");
+        let error =
+            validate_csvexport_payload(temporary.path()).expect_err("csvexport binary is required");
 
         assert!(error.to_string().contains(csvexport_executable_name()));
     }

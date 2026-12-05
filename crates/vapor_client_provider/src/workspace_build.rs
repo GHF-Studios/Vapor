@@ -125,9 +125,6 @@ pub fn run_selected_with_snapshot_restore(
         &mut dyn FnMut() -> bool,
     ) -> SnapshotRestoreOutcome,
 ) -> Result<SnapshotBuildReport, String> {
-    if mode == BuildMode::BuildRelease {
-        vapor_core::distribution::require_distribution_job("release-profile builds")?;
-    }
     validate_targets(runtime_targets)?;
 
     let mut is_cancelled = is_cancelled;
@@ -294,9 +291,6 @@ pub fn run_selected_with_structured_events_cancellable(
         Option<String>,
     ),
 ) -> Result<BuildReport, String> {
-    if mode == BuildMode::BuildRelease {
-        vapor_core::distribution::require_distribution_job("release-profile builds")?;
-    }
     validate_targets(runtime_targets)?;
     if is_cancelled() {
         return Err("operation cancelled".to_owned());
@@ -403,12 +397,10 @@ pub fn clean_development_cache(
     let build_host = host_rust_target();
     let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&user_data_root, &build_host)
         .map_err(|error| error.to_string())?;
-    let legacy_abbreviated_host_cache_root = user_data_root
-        .join("targets")
-        .join(
-            vapor_core::target::cargo_cache_component(&build_host)
-                .ok_or_else(|| format!("unsupported Cargo build host `{build_host}`"))?,
-        );
+    let legacy_abbreviated_host_cache_root = user_data_root.join("targets").join(
+        vapor_core::target::cargo_cache_component(&build_host)
+            .ok_or_else(|| format!("unsupported Cargo build host `{build_host}`"))?,
+    );
     let legacy_host_cache_root = user_data_root.join("cache/build").join(&build_host);
     ensure_real_directory_chain(&user_data_root, &host_cache_root)?;
     let total = projects.len();

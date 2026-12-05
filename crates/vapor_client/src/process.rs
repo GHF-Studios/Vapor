@@ -235,6 +235,26 @@ impl Client {
 
     /// Starts the isolated stdio endpoint used only by fixture simulations.
     pub fn spawn(service_path: &Path, bootstrap: ClientHostConfig) -> Result<Self, ClientError> {
+        Self::spawn_inner(service_path, bootstrap, None)
+    }
+
+    /// Starts an isolated service with a specific managed-data root.
+    ///
+    /// This keeps production service tests independent of the developer
+    /// machine's active Vapor role and tool installation.
+    pub fn spawn_with_user_data_root(
+        service_path: &Path,
+        bootstrap: ClientHostConfig,
+        user_data_root: &Path,
+    ) -> Result<Self, ClientError> {
+        Self::spawn_inner(service_path, bootstrap, Some(user_data_root))
+    }
+
+    fn spawn_inner(
+        service_path: &Path,
+        bootstrap: ClientHostConfig,
+        user_data_root: Option<&Path>,
+    ) -> Result<Self, ClientError> {
         let mut command = Command::new(service_path);
         configure_background_process(&mut command);
         command
@@ -244,6 +264,9 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(user_data_root) = user_data_root {
+            command.env("VAPOR_USER_DATA_ROOT", user_data_root);
+        }
         if let Some(app_id) = bootstrap.workshop_app_id {
             command.arg("--workshop-app-id").arg(app_id.to_string());
         }

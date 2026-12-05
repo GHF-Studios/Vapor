@@ -14,8 +14,13 @@ place to discover, clone, and edit source, not a second semantic content
 registry. Its canonical source directory is `~/Vapor/sources` on Linux and
 `%USERPROFILE%\Vapor\sources` on Windows. The replaceable Steam app owns only
 the shipped runtimes, app payload, and bootstrap entry points. Mutable Vapor
-tools, downloads, documentation, logs, and build output live in Vapor User Data
-(`~/Vapor/user-data` on Linux and `%USERPROFILE%\Vapor\user-data` on Windows).
+tools, downloads, documentation, logs, and build output live in Vapor User Data.
+Linux uses `$XDG_DATA_HOME/vapor` when `XDG_DATA_HOME` is absolute, otherwise
+`~/.local/share/vapor`; Windows uses `%LOCALAPPDATA%\Vapor`. An absolute
+`VAPOR_USER_DATA_ROOT` overrides that location. `XDG_CONFIG_HOME` is for
+configuration that belongs in the XDG config area, not toolchains or build
+output. Existing `~/Vapor/user-data` contents remain in place; setup and repair
+do not migrate or remove them.
 
 Open a repository directly when you know its path:
 

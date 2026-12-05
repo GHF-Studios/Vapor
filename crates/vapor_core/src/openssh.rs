@@ -7,8 +7,8 @@ use crate::{
     ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, VaporInstallation, release,
 };
 use flate2::read::GzDecoder;
-use ring::rand::{SecureRandom, SystemRandom};
 use reqwest::blocking::{Client, Response};
+use ring::rand::{SecureRandom, SystemRandom};
 use semver::Version;
 use std::{
     collections::HashSet,
@@ -156,14 +156,19 @@ impl OpenSshTools {
     /// Report the exact version emitted by the managed client binary.
     pub fn version(&self) -> Result<String, OpenSshError> {
         self.validate()?;
-        let output = self.command(&self.ssh).arg("-V").output()
+        let output = self
+            .command(&self.ssh)
+            .arg("-V")
+            .output()
             .map_err(|source| io_error("run managed ssh version check", &self.ssh, source))?;
         let text = String::from_utf8_lossy(&output.stderr).to_string()
             + &String::from_utf8_lossy(&output.stdout);
         text.split_whitespace()
             .find_map(|part| part.strip_prefix("OpenSSH_"))
             .map(str::to_owned)
-            .ok_or(OpenSshError::InvalidPayload("ssh did not report an OpenSSH version"))
+            .ok_or(OpenSshError::InvalidPayload(
+                "ssh did not report an OpenSSH version",
+            ))
     }
 
     /// Run `ssh-keygen` with provider-owned runtime paths.
@@ -226,27 +231,55 @@ fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
         let metadata = fs::symlink_metadata(path)
             .map_err(|source| io_error("inspect managed OpenSSH executable", path, source))?;
         if !metadata.file_type().is_file() || (!windows && !is_executable(path)) {
-            return Err(OpenSshError::InvalidPayload("OpenSSH executable is absent or not executable"));
+            return Err(OpenSshError::InvalidPayload(
+                "OpenSSH executable is absent or not executable",
+            ));
         }
     }
     if windows && !root.join("bin/libcrypto.dll").is_file() {
-        return Err(OpenSshError::InvalidPayload("OpenSSH libcrypto.dll sidecar is missing"));
+        return Err(OpenSshError::InvalidPayload(
+            "OpenSSH libcrypto.dll sidecar is missing",
+        ));
     }
-    let version = tools.command(&tools.ssh).arg("-V").output()
+    let version = tools
+        .command(&tools.ssh)
+        .arg("-V")
+        .output()
         .map_err(|source| io_error("run managed ssh version check", &tools.ssh, source))?;
     if !version.status.success() {
-        return Err(OpenSshError::InvalidPayload("managed ssh could not load its runtime dependencies"));
+        return Err(OpenSshError::InvalidPayload(
+            "managed ssh could not load its runtime dependencies",
+        ));
     }
     let check_dir = private_temp_dir("vapor-openssh-health")?;
     let key_path = check_dir.join("health-check-key");
-    let generated = tools.command(&tools.ssh_keygen)
-        .args([OsStr::new("-q"), OsStr::new("-t"), OsStr::new("ed25519"), OsStr::new("-N"), OsStr::new(""), OsStr::new("-f"), key_path.as_os_str()])
-        .stdout(Stdio::null()).stderr(Stdio::null()).status()
-        .map_err(|source| io_error("run managed ssh-keygen health check", &tools.ssh_keygen, source));
+    let generated = tools
+        .command(&tools.ssh_keygen)
+        .args([
+            OsStr::new("-q"),
+            OsStr::new("-t"),
+            OsStr::new("ed25519"),
+            OsStr::new("-N"),
+            OsStr::new(""),
+            OsStr::new("-f"),
+            key_path.as_os_str(),
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|source| {
+            io_error(
+                "run managed ssh-keygen health check",
+                &tools.ssh_keygen,
+                source,
+            )
+        });
     let _ = fs::remove_dir_all(&check_dir);
     let generated = generated?;
     if !generated.success() {
-        return Err(OpenSshError::InvalidPayload("managed ssh-keygen could not create an Ed25519 key"));
+        return Err(OpenSshError::InvalidPayload(
+            "managed ssh-keygen could not create an Ed25519 key",
+        ));
     }
     Ok(())
 }
@@ -254,107 +287,217 @@ fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
 fn private_temp_dir(prefix: &str) -> Result<PathBuf, OpenSshError> {
     for _ in 0..8 {
         let mut random = [0u8; 16];
-        SystemRandom::new().fill(&mut random).map_err(|_| OpenSshError::InvalidPayload("operating system randomness is unavailable"))?;
-        let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        SystemRandom::new().fill(&mut random).map_err(|_| {
+            OpenSshError::InvalidPayload("operating system randomness is unavailable")
+        })?;
+        let suffix = random
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
         let directory = env::temp_dir().join(format!("{prefix}-{}-{suffix}", std::process::id()));
         let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)] { use std::os::unix::fs::DirBuilderExt; builder.mode(0o700); }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
         match builder.create(&directory) {
             Ok(()) => return Ok(directory),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(source) => return Err(io_error("create private OpenSSH health directory", &directory, source)),
+            Err(source) => {
+                return Err(io_error(
+                    "create private OpenSSH health directory",
+                    &directory,
+                    source,
+                ));
+            }
         }
     }
-    Err(OpenSshError::InvalidPayload("could not allocate a unique OpenSSH health directory"))
+    Err(OpenSshError::InvalidPayload(
+        "could not allocate a unique OpenSSH health directory",
+    ))
 }
 
-fn fetch_manifest(client: &Client, platform: &str) -> Result<release::VerifiedReleaseManifest, OpenSshError> {
-    let feed = format!("{}/api/updates/v1/vapor/{CHANNEL}/{platform}/latest.json", release::RELEASE_ORIGIN);
+fn fetch_manifest(
+    client: &Client,
+    platform: &str,
+) -> Result<release::VerifiedReleaseManifest, OpenSshError> {
+    let feed = format!(
+        "{}/api/updates/v1/vapor/{CHANNEL}/{platform}/latest.json",
+        release::RELEASE_ORIGIN
+    );
     let manifest = read_bounded(client, &feed, MAX_MANIFEST_BYTES)?;
     let signature = read_bounded(client, &format!("{feed}.sig"), MAX_SIGNATURE_BYTES)?;
-    let signature = std::str::from_utf8(&signature).map_err(|_| OpenSshError::InvalidSignatureEncoding)?;
+    let signature =
+        std::str::from_utf8(&signature).map_err(|_| OpenSshError::InvalidSignatureEncoding)?;
     release::verify_manifest(
         &manifest,
         signature,
         CHANNEL,
         platform,
         &Version::parse(env!("CARGO_PKG_VERSION")).expect("Vapor version is valid SemVer"),
-    ).map_err(OpenSshError::ReleaseVerification)
+    )
+    .map_err(OpenSshError::ReleaseVerification)
 }
 
 fn release_client() -> Result<Client, OpenSshError> {
-    Client::builder().connect_timeout(Duration::from_secs(15)).timeout(Duration::from_secs(30 * 60))
-        .redirect(reqwest::redirect::Policy::none()).build().map_err(OpenSshError::Network)
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30 * 60))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(OpenSshError::Network)
 }
 
-fn successful_response(result: Result<Response, reqwest::Error>, url: &str) -> Result<Response, OpenSshError> {
+fn successful_response(
+    result: Result<Response, reqwest::Error>,
+    url: &str,
+) -> Result<Response, OpenSshError> {
     let response = result.map_err(OpenSshError::Network)?;
-    if response.url().scheme() != "https" || response.url().host_str() != Some("vapor.ghf-studios.site") {
+    if response.url().scheme() != "https"
+        || response.url().host_str() != Some("vapor.ghf-studios.site")
+    {
         return Err(OpenSshError::UntrustedOrigin);
     }
     if !response.status().is_success() {
-        return Err(OpenSshError::HttpStatus { url: url.to_owned(), status: response.status().as_u16() });
+        return Err(OpenSshError::HttpStatus {
+            url: url.to_owned(),
+            status: response.status().as_u16(),
+        });
     }
     Ok(response)
 }
 
 fn read_bounded(client: &Client, url: &str, limit: u64) -> Result<Vec<u8>, OpenSshError> {
     let mut response = successful_response(client.get(url).send(), url)?;
-    if response.content_length().is_some_and(|length| length > limit) { return Err(OpenSshError::MetadataTooLarge); }
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
+        return Err(OpenSshError::MetadataTooLarge);
+    }
     let mut bytes = Vec::new();
-    response.by_ref().take(limit + 1).read_to_end(&mut bytes).map_err(|error| io_error("read signed OpenSSH release metadata", Path::new(url), error))?;
-    if bytes.len() as u64 > limit { return Err(OpenSshError::MetadataTooLarge); }
+    response
+        .by_ref()
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            io_error(
+                "read signed OpenSSH release metadata",
+                Path::new(url),
+                error,
+            )
+        })?;
+    if bytes.len() as u64 > limit {
+        return Err(OpenSshError::MetadataTooLarge);
+    }
     Ok(bytes)
 }
 
-fn download_verified(client: &Client, openssh: &release::VerifiedManagedOpenSshRelease, destination: &Path) -> Result<(), OpenSshError> {
-    let response = successful_response(client.get(&openssh.artifact.url).send(), &openssh.artifact.url)?;
-    if response.content_length().is_some_and(|length| length != openssh.artifact.size) {
-        return Err(OpenSshError::InvalidPayload("Content-Length differs from signed size"));
+fn download_verified(
+    client: &Client,
+    openssh: &release::VerifiedManagedOpenSshRelease,
+    destination: &Path,
+) -> Result<(), OpenSshError> {
+    let response = successful_response(
+        client.get(&openssh.artifact.url).send(),
+        &openssh.artifact.url,
+    )?;
+    if response
+        .content_length()
+        .is_some_and(|length| length != openssh.artifact.size)
+    {
+        return Err(OpenSshError::InvalidPayload(
+            "Content-Length differs from signed size",
+        ));
     }
-    let mut output = OpenOptions::new().write(true).create_new(true).open(destination)
+    let mut output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(destination)
         .map_err(|source| io_error("create staged OpenSSH archive", destination, source))?;
-    let copied = io::copy(&mut response.take(openssh.artifact.size.saturating_add(1)), &mut output)
-        .map_err(|source| io_error("download signed OpenSSH archive", destination, source))?;
-    output.flush().and_then(|_| output.sync_all()).map_err(|source| io_error("flush OpenSSH archive", destination, source))?;
-    if copied != openssh.artifact.size { return Err(OpenSshError::InvalidPayload("downloaded size differs from signed size")); }
-    release::verify_artifact(File::open(destination).map_err(|source| io_error("reopen OpenSSH archive", destination, source))?, &openssh.artifact)
-        .map_err(OpenSshError::ReleaseVerification)
+    let copied = io::copy(
+        &mut response.take(openssh.artifact.size.saturating_add(1)),
+        &mut output,
+    )
+    .map_err(|source| io_error("download signed OpenSSH archive", destination, source))?;
+    output
+        .flush()
+        .and_then(|_| output.sync_all())
+        .map_err(|source| io_error("flush OpenSSH archive", destination, source))?;
+    if copied != openssh.artifact.size {
+        return Err(OpenSshError::InvalidPayload(
+            "downloaded size differs from signed size",
+        ));
+    }
+    release::verify_artifact(
+        File::open(destination)
+            .map_err(|source| io_error("reopen OpenSSH archive", destination, source))?,
+        &openssh.artifact,
+    )
+    .map_err(OpenSshError::ReleaseVerification)
 }
 
 fn extract_payload(archive_path: &Path, destination: &Path) -> Result<(), OpenSshError> {
-    let file = File::open(archive_path).map_err(|source| io_error("open verified OpenSSH archive", archive_path, source))?;
+    let file = File::open(archive_path)
+        .map_err(|source| io_error("open verified OpenSSH archive", archive_path, source))?;
     let mut archive = Archive::new(GzDecoder::new(file));
     let entries = archive.entries().map_err(OpenSshError::Archive)?;
     let mut seen = HashSet::new();
     let mut total = 0u64;
     for entry in entries {
         let mut entry = entry.map_err(OpenSshError::Archive)?;
-        if seen.len() >= MAX_ARCHIVE_ENTRIES { return Err(OpenSshError::ArchiveLimit); }
+        if seen.len() >= MAX_ARCHIVE_ENTRIES {
+            return Err(OpenSshError::ArchiveLimit);
+        }
         let kind = entry.header().entry_type();
-        if kind != EntryType::Regular && kind != EntryType::Directory { return Err(OpenSshError::UnsupportedArchiveEntry); }
+        if kind != EntryType::Regular && kind != EntryType::Directory {
+            return Err(OpenSshError::UnsupportedArchiveEntry);
+        }
         let relative = safe_archive_path(&entry.path().map_err(OpenSshError::Archive)?)?;
         let key = relative.to_string_lossy().to_lowercase();
-        if !seen.insert(key) { return Err(OpenSshError::DuplicateArchivePath); }
-        if kind == EntryType::Regular {
-            total = total.checked_add(entry.header().size().map_err(OpenSshError::Archive)?).filter(|size| *size <= MAX_UNPACKED_BYTES).ok_or(OpenSshError::ArchiveLimit)?;
+        if !seen.insert(key) {
+            return Err(OpenSshError::DuplicateArchivePath);
         }
-        if !entry.unpack_in(destination).map_err(OpenSshError::Archive)? { return Err(OpenSshError::UnsafeArchivePath); }
+        if kind == EntryType::Regular {
+            total = total
+                .checked_add(entry.header().size().map_err(OpenSshError::Archive)?)
+                .filter(|size| *size <= MAX_UNPACKED_BYTES)
+                .ok_or(OpenSshError::ArchiveLimit)?;
+        }
+        if !entry
+            .unpack_in(destination)
+            .map_err(OpenSshError::Archive)?
+        {
+            return Err(OpenSshError::UnsafeArchivePath);
+        }
     }
-    if seen.is_empty() { return Err(OpenSshError::EmptyArchive); }
+    if seen.is_empty() {
+        return Err(OpenSshError::EmptyArchive);
+    }
     Ok(())
 }
 
 fn safe_archive_path(path: &Path) -> Result<PathBuf, OpenSshError> {
-    if path.is_absolute() { return Err(OpenSshError::UnsafeArchivePath); }
+    if path.is_absolute() {
+        return Err(OpenSshError::UnsafeArchivePath);
+    }
     let mut safe = PathBuf::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
-            if matches!(component, Component::CurDir) { continue; }
+            if matches!(component, Component::CurDir) {
+                continue;
+            }
             return Err(OpenSshError::UnsafeArchivePath);
         };
         let value = part.to_str().ok_or(OpenSshError::UnsafeArchivePath)?;
-        if value.is_empty() || value.chars().any(|character| character.is_control() || matches!(character, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')) || matches!(value.chars().last(), Some('.' | ' ')) {
+        if value.is_empty()
+            || value.chars().any(|character| {
+                character.is_control()
+                    || matches!(character, '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
+            })
+            || matches!(value.chars().last(), Some('.' | ' '))
+        {
             return Err(OpenSshError::UnsafeArchivePath);
         }
         safe.push(part);
@@ -371,12 +514,23 @@ fn platform_id(windows: bool) -> Option<&'static str> {
 }
 
 fn is_executable(path: &Path) -> bool {
-    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0) }
-    #[cfg(not(unix))] { path.is_file() }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path).is_ok_and(|metadata| metadata.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 fn io_error(action: &'static str, path: &Path, source: io::Error) -> OpenSshError {
-    OpenSshError::Io { action, path: path.to_path_buf(), source }
+    OpenSshError::Io {
+        action,
+        path: path.to_path_buf(),
+        source,
+    }
 }
 
 /// OpenSSH provider failure.
@@ -417,11 +571,17 @@ pub enum OpenSshError {
     /// Installed tools or runtime sidecars failed validation.
     InvalidPayload(&'static str),
     /// Local filesystem operation failed.
-    Io { action: &'static str, path: PathBuf, source: io::Error },
+    Io {
+        action: &'static str,
+        path: PathBuf,
+        source: io::Error,
+    },
 }
 
 impl std::fmt::Display for OpenSshError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { write!(f, "OpenSSH provider error: {self:?}") }
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OpenSSH provider error: {self:?}")
+    }
 }
 impl std::error::Error for OpenSshError {}
 
@@ -433,17 +593,29 @@ mod tests {
     fn tools_use_explicit_managed_paths_and_platform_suffixes() {
         let linux = OpenSshTools::from_root(PathBuf::from("/vapor/tools/openssh"), false);
         assert_eq!(linux.ssh(), Path::new("/vapor/tools/openssh/bin/ssh"));
-        assert_eq!(linux.ssh_keygen(), Path::new("/vapor/tools/openssh/bin/ssh-keygen"));
+        assert_eq!(
+            linux.ssh_keygen(),
+            Path::new("/vapor/tools/openssh/bin/ssh-keygen")
+        );
         let windows = OpenSshTools::from_root(PathBuf::from("C:/Vapor/tools/openssh"), true);
-        assert_eq!(windows.ssh(), Path::new("C:/Vapor/tools/openssh/bin/ssh.exe"));
-        assert_eq!(windows.ssh_keygen(), Path::new("C:/Vapor/tools/openssh/bin/ssh-keygen.exe"));
+        assert_eq!(
+            windows.ssh(),
+            Path::new("C:/Vapor/tools/openssh/bin/ssh.exe")
+        );
+        assert_eq!(
+            windows.ssh_keygen(),
+            Path::new("C:/Vapor/tools/openssh/bin/ssh-keygen.exe")
+        );
     }
 
     #[test]
     fn archive_paths_reject_escape_and_windows_aliases() {
         assert!(safe_archive_path(Path::new("../../outside")).is_err());
         assert!(safe_archive_path(Path::new("bin\\ssh.exe")).is_err());
-        assert_eq!(safe_archive_path(Path::new("bin/ssh")).unwrap(), PathBuf::from("bin/ssh"));
+        assert_eq!(
+            safe_archive_path(Path::new("bin/ssh")).unwrap(),
+            PathBuf::from("bin/ssh")
+        );
     }
 
     #[test]
@@ -451,9 +623,13 @@ mod tests {
         let first = private_temp_dir("vapor-openssh-test").unwrap();
         let second = private_temp_dir("vapor-openssh-test").unwrap();
         assert_ne!(first, second);
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                fs::metadata(&first).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
         }
         fs::remove_dir_all(first).unwrap();
         fs::remove_dir_all(second).unwrap();

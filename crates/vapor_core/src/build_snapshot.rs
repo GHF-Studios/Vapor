@@ -304,11 +304,8 @@ impl SnapshotCaptureContext {
         &self.source_container_root
     }
 
-    pub fn source_manifest(
-        &self,
-        installation: &crate::VaporInstallation,
-    ) -> Result<SnapshotSourceManifestReport, BuildSnapshotError> {
-        let provider = crate::git_provider::resolve_managed(&installation.user_data_root())
+    pub fn source_manifest(&self) -> Result<SnapshotSourceManifestReport, BuildSnapshotError> {
+        let provider = crate::git_provider::resolve()
             .map_err(BuildSnapshotError::ManagedBuild)?;
         let container_commit = snapshot_git_commit(&provider, &self.source_container_root)?;
         let (container_clean, _) =
@@ -533,14 +530,14 @@ fn snapshot_git_commit(
     let top_level = snapshot_git_output(provider, repository, &["rev-parse", "--show-toplevel"])?;
     if !top_level.status.success() {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git could not identify the repository root for `{}`",
+            "system Git could not identify the repository root for `{}`",
             repository.display()
         )));
     }
     let top_level = std::str::from_utf8(&top_level.stdout)
         .map_err(|_| {
             BuildSnapshotError::InvalidSnapshotIndex(
-                "managed Git returned a non-UTF-8 repository root".to_owned(),
+                "system Git returned a non-UTF-8 repository root".to_owned(),
             )
         })?
         .trim();
@@ -548,7 +545,7 @@ fn snapshot_git_commit(
     let expected_root = fs::canonicalize(repository).map_err(BuildSnapshotError::Io)?;
     if actual_root != expected_root {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git resolved `{}` to a different repository root",
+            "system Git resolved `{}` to a different repository root",
             repository.display()
         )));
     }
@@ -559,21 +556,21 @@ fn snapshot_git_commit(
     )?;
     if !output.status.success() {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git could not resolve the checked-out commit in `{}`",
+            "system Git could not resolve the checked-out commit in `{}`",
             repository.display()
         )));
     }
     let commit = std::str::from_utf8(&output.stdout)
         .map_err(|_| {
             BuildSnapshotError::InvalidSnapshotIndex(
-                "managed Git returned a non-UTF-8 commit ID".to_owned(),
+                "system Git returned a non-UTF-8 commit ID".to_owned(),
             )
         })?
         .trim()
         .to_owned();
     if !valid_git_object_id(&commit) {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git returned an invalid commit ID for `{}`",
+            "system Git returned an invalid commit ID for `{}`",
             repository.display()
         )));
     }
@@ -592,7 +589,7 @@ fn snapshot_gitlink_commit(
     )?;
     if !output.status.success() {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git could not resolve the parent Git link for `{relative_path}`"
+            "system Git could not resolve the parent Git link for `{relative_path}`"
         )));
     }
     parse_snapshot_gitlink_record(&output.stdout, relative_path)
@@ -614,7 +611,7 @@ fn parse_snapshot_gitlink_record(
     }
     let record = std::str::from_utf8(record).map_err(|_| {
         BuildSnapshotError::InvalidSnapshotIndex(
-            "managed Git returned a non-UTF-8 parent Git link".to_owned(),
+            "system Git returned a non-UTF-8 parent Git link".to_owned(),
         )
     })?;
     let (metadata, path) = record.split_once('\t').ok_or_else(|| {
@@ -656,7 +653,7 @@ fn snapshot_git_cleanliness(
     )?;
     if !output.status.success() {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
-            "managed Git could not inspect source cleanliness in `{}`",
+            "system Git could not inspect source cleanliness in `{}`",
             repository.display()
         )));
     }
@@ -981,7 +978,7 @@ pub fn build_registered_snapshot_workspaces(
     // not produce candidate outputs under a borrowed baseline identity.
     let builder_environment_digest = context.builder_environment_digest(installation, target)?;
     let lock_documents = context.lock_documents(target, &toolchain)?;
-    let source_manifest = context.source_manifest(installation)?;
+    let source_manifest = context.source_manifest()?;
     if !toolchain.target_is_installed(target) {
         return Err(BuildSnapshotError::ManagedBuild(format!(
             "runtime target `{target}` is not installed in Vapor's pinned toolchain"
@@ -1012,7 +1009,7 @@ pub fn build_registered_snapshot_workspaces(
         }
     }
 
-    let source_manifest_after = context.source_manifest(installation)?;
+    let source_manifest_after = context.source_manifest()?;
     ensure_snapshot_source_manifest_stable(&source_manifest, &source_manifest_after)?;
 
     Ok(SnapshotBuildReport {
@@ -3529,12 +3526,11 @@ fn validate_activation_journal(
             "activation journal filename does not match its target".to_owned(),
         ));
     }
-    let target_component = crate::target::cargo_host_component(build_host)
-        .ok_or_else(|| {
-            BuildSnapshotError::ActivationRecovery(format!(
-                "unsupported build host in activation journal: {build_host}"
-            ))
-        })?;
+    let target_component = crate::target::cargo_host_component(build_host).ok_or_else(|| {
+        BuildSnapshotError::ActivationRecovery(format!(
+            "unsupported build host in activation journal: {build_host}"
+        ))
+    })?;
     let stage_prefix = format!("{target_component}.vapor-staging-");
     let backup_prefix = format!("{target_component}.vapor-backup-");
     let stage_id = journal

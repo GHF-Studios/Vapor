@@ -399,9 +399,7 @@ impl ClientAction {
                 | CatalogAction::Search { .. }
                 | CatalogAction::Inspect { .. } => ActionProfile::new(WorkflowTier::Player),
                 CatalogAction::DiscoverContentProjects
-                | CatalogAction::AdoptWorkspaceProject { .. } => {
-                    ActionProfile::developer()
-                }
+                | CatalogAction::AdoptWorkspaceProject { .. } => ActionProfile::developer(),
             },
             Self::Composition(action) => match action {
                 CompositionAction::Create { .. }
@@ -435,8 +433,7 @@ impl ClientAction {
                     WorkspaceAction::RunTool {
                         operation: WorkspaceToolOperation::BuildRelease,
                         ..
-                    } => ActionProfile::new(WorkflowTier::Developer)
-                        .with_local_capabilities(RUST),
+                    } => ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST),
                     WorkspaceAction::RunTool { .. }
                     | WorkspaceAction::BuildDocumentation
                     | WorkspaceAction::RunConfiguration { .. }
@@ -457,9 +454,7 @@ impl ClientAction {
             }
             Self::Authoring(action) => match action {
                 AuthoringAction::LoadComposition { .. }
-                | AuthoringAction::SaveComposition { .. } => {
-                    ActionProfile::developer()
-                }
+                | AuthoringAction::SaveComposition { .. } => ActionProfile::developer(),
                 AuthoringAction::PackageContent { .. } => {
                     ActionProfile::developer().with_local_capabilities(RUST)
                 }
@@ -483,16 +478,11 @@ impl ClientAction {
                 WorkshopAction::DiscardReview => ActionProfile::developer(),
             },
             Self::Publishing(action) => match action {
-                PublishingAction::StageApplication { .. } => {
-                    ActionProfile::developer()
-                }
+                PublishingAction::StageApplication { .. } => ActionProfile::developer(),
                 PublishingAction::PublishApplication { .. } => {
-                    ActionProfile::developer()
-                        .with_authority(APPLICATION_PUBLISHER)
+                    ActionProfile::developer().with_authority(APPLICATION_PUBLISHER)
                 }
-                PublishingAction::DiscardApplicationReview => {
-                    ActionProfile::developer()
-                }
+                PublishingAction::DiscardApplicationReview => ActionProfile::developer(),
             },
             Self::Developer(action) => {
                 let profile = ActionProfile::developer();

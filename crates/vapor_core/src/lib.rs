@@ -14,9 +14,7 @@ pub mod developer_environment;
 pub mod development;
 pub mod distribution;
 pub mod ecosystem;
-pub mod git_native_build;
 pub mod git_provider;
-pub mod git_windows_archive;
 pub mod host;
 pub mod ide;
 pub mod ide_host;
@@ -25,11 +23,10 @@ pub mod install;
 pub mod installation;
 pub mod local;
 pub mod maintenance;
-pub mod managed_git;
 pub mod managed_process;
 pub mod managed_tool;
-pub mod openssh;
 pub mod manifest;
+pub mod openssh;
 pub mod operation;
 pub mod product_layout;
 pub mod profiling;
@@ -38,6 +35,7 @@ pub mod release;
 pub mod resolution;
 pub mod role;
 pub mod run;
+pub mod setup_profile;
 pub mod source;
 pub mod steamcmd;
 pub mod storage;
@@ -90,7 +88,8 @@ pub use build_toolchain::{
     BuildToolchain, BuildToolchainError, BuildToolchainRepair, BuildToolchainStatus,
 };
 
-pub use managed_git::{ManagedGitError, ManagedGitReport};
+pub use archive_extract::extract_managed_tool_tar_gz;
+
 pub use openssh::{OpenSshError, OpenSshInstallReport, OpenSshProvider, OpenSshTools};
 pub use steamcmd::{ManagedSteamCmd, ManagedSteamCmdRepair, SteamCmdError};
 
@@ -138,10 +137,6 @@ pub use managed_tool::{
     find_executable, github_release_client,
 };
 
-pub use git_native_build::{GitNativeBuildError, GitNativeBuildReport, build_linux_shadow};
-pub use git_windows_archive::{
-    GitWindowsArchiveError, GitWindowsArchiveReport, MinGitPackageVersion, inspect_windows_mingit,
-};
 
 pub use manifest::{ContentHeader, ContentManifest, ManifestError, parse_content_manifest};
 
@@ -183,13 +178,23 @@ pub use product_layout::{
 
 pub use role::{
     ParseVaporRoleError, RoleError, RoleStatus, RoleTransitionReport, VaporRole, demote_role,
-    installed_role, promote_role, promote_role_with_context, role_status,
+    ensure_developer_role, ensure_developer_role_with_context, ensure_player_role, installed_role,
+    promote_role, promote_role_with_context, role_status,
 };
 
 pub use source::{
     ResolvedSourceContext, SourceContextSource, SourceError, SourceState, active_source,
     close_source, configure_superworkspace, forget_source, open_source, remember_source,
     resolve_source_context, source_state, source_state_at_user_data_root,
+};
+
+pub use setup_profile::{
+    DerivedDataInventory, DeveloperSetupInventory, DirtyTreeSummary, HostIdentity,
+    InstallationInventory, IntegrationInventory, ManagedToolInventory, PortableDerivedData,
+    PortableDeveloperSetupProfile, PortableManagedTool, PortableRepositoryPin,
+    PortableSuperworkspaceProfile, RepositoryInventory, RoleInventory, SetupProfileError,
+    SetupRoots, SourceInventory, SourceReference, ToolchainInventory, inspect_developer_setup,
+    portable_developer_setup_profile, validate_portable_developer_setup_profile,
 };
 
 pub use superworkspace::{

@@ -584,11 +584,9 @@ pub fn install_windows_gnu_linker(
             MAX_TOOLCHAIN_ARCHIVE_BYTES,
         ));
     }
-    let mut file = fs::File::create(&temporary).map_err(|error| {
-        CrossTargetToolchainError::Io {
-            path: temporary.clone(),
-            message: error.to_string(),
-        }
+    let mut file = fs::File::create(&temporary).map_err(|error| CrossTargetToolchainError::Io {
+        path: temporary.clone(),
+        message: error.to_string(),
     })?;
     let bytes = io::copy(
         &mut response.by_ref().take(MAX_TOOLCHAIN_ARCHIVE_BYTES + 1),
@@ -600,13 +598,13 @@ pub fn install_windows_gnu_linker(
             MAX_TOOLCHAIN_ARCHIVE_BYTES,
         ));
     }
-    file.sync_all().map_err(|error| CrossTargetToolchainError::Io {
-        path: temporary.clone(),
-        message: error.to_string(),
-    })?;
+    file.sync_all()
+        .map_err(|error| CrossTargetToolchainError::Io {
+            path: temporary.clone(),
+            message: error.to_string(),
+        })?;
     drop(file);
-    verify_sha256_file(&temporary, checksum, url)
-        .map_err(CrossTargetToolchainError::Integrity)?;
+    verify_sha256_file(&temporary, checksum, url).map_err(CrossTargetToolchainError::Integrity)?;
     extract_archive(&temporary, payload)?;
     flatten_single_root(payload)?;
     write_toolchain_marker(payload, checksum)?;
@@ -884,9 +882,9 @@ impl std::error::Error for CrossTargetToolchainError {}
 mod tests {
     use super::{
         LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
-        LINUX_ZIG_CC_WRAPPER, configure_runtime_target_linker_env, is_supported_ucrt_bundle,
-        linux_gnu_linker_installed_in, linux_wrapper_executable_path, promote_staged_bundle,
-        activate_llvm_mingw,
+        LINUX_ZIG_CC_WRAPPER, activate_llvm_mingw, configure_runtime_target_linker_env,
+        is_supported_ucrt_bundle, linux_gnu_linker_installed_in, linux_wrapper_executable_path,
+        promote_staged_bundle,
     };
     use std::{env, ffi::OsStr, fs, process::Command};
 

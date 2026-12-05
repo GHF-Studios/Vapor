@@ -2,5 +2,5 @@
 
 pub use vapor_product_layout::{
     ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError, RELEASES_DIRECTORY,
-    StandaloneProductLayout, VaporUserDataLayout, user_data_root,
+    StandaloneProductLayout, VaporUserDataLayout, platform_ssh_access_root, user_data_root,
 };

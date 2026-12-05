@@ -38,6 +38,7 @@ const DISTRIBUTION_BINARIES: &[&str] = &[
     "vapor-installer-gui",
     "vapor-ide-host",
     "vapor-client-service",
+    "vapor-steam-provider",
     "vapor-linux-cc",
 ];
 
@@ -1246,7 +1247,12 @@ VAPOR_ROOT="$(
 export VAPOR_HOME="$VAPOR_ROOT"
 case "${{VAPOR_USER_DATA_ROOT:-}}" in
     /*) ;;
-    *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/Vapor/user-data" ;;
+    *)
+        case "${{XDG_DATA_HOME:-}}" in
+            /*) export VAPOR_USER_DATA_ROOT="$XDG_DATA_HOME/vapor" ;;
+            *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/.local/share/vapor" ;;
+        esac
+        ;;
 esac
 export CARGO_HOME="$VAPOR_USER_DATA_ROOT/tools/cargo/home"
 export RUSTUP_HOME="$VAPOR_USER_DATA_ROOT/tools/rustup/home"
@@ -1313,8 +1319,11 @@ fn write_activation_script(
              rem This script is intentionally relocatable with the standalone Vapor home.\r\n\
              set \"VAPOR_HOME=\"\r\n\
              set \"VAPOR_ROOT=%~dp0\"\r\n\
-             if not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\n\
-             if not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\n\
+             if not defined LOCALAPPDATA set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\n\
+             if not \"%LOCALAPPDATA:~1,2%\"==\":\\\" if not \"%LOCALAPPDATA:~0,2%\"==\"\\\\\" set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\n\
+             if not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\n\
+             set \"VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\%\"\r\n\
+             if not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\n\
              set \"CARGO_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\cargo\\home\"\r\n\
              set \"RUSTUP_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\home\"\r\n\
              set \"RUSTUP_TOOLCHAIN={toolchain_id}\"\r\n\

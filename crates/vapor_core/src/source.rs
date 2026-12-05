@@ -339,11 +339,13 @@ fn superworkspace_location_is_allowed(
     user_data_root: &Path,
     canonical_vapor_home: &Path,
 ) -> bool {
-    let canonical_managed_child = canonical_vapor_home.join("user-data");
-    let is_shared_home = candidate == canonical_vapor_home
-        && user_data_root == canonical_managed_child
+    // Keep compatibility with explicitly selected legacy data roots nested
+    // under the source home. The current platform defaults keep them separate.
+    let legacy_managed_child = canonical_vapor_home.join("user-data");
+    let is_legacy_shared_home = candidate == canonical_vapor_home
+        && user_data_root == legacy_managed_child
         && installation_root.starts_with(user_data_root);
-    is_shared_home
+    is_legacy_shared_home
         || (!roots_overlap(candidate, installation_root)
             && !roots_overlap(candidate, user_data_root))
 }
@@ -704,6 +706,7 @@ mod tests {
         let installation = VaporInstallation {
             root: installation_root.to_path_buf(),
             root_source: crate::InstallationRootSource::Explicit,
+            user_data_root_override: None,
         };
         let old_registered_root = installation_root.join("sources");
 
@@ -714,9 +717,9 @@ mod tests {
     }
 
     #[test]
-    fn canonical_vapor_superworkspace_may_own_managed_data_child() {
+    fn canonical_vapor_superworkspace_is_separate_from_xdg_managed_data() {
         let home = Path::new("/users/tester/Vapor");
-        let data = home.join("user-data");
+        let data = Path::new("/users/tester/.local/share/vapor");
         let installation = data.join("apps/vapor/releases/current");
         assert!(superworkspace_location_is_allowed(
             home,
@@ -727,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_canonical_managed_data_child_may_overlap_superworkspace() {
+    fn legacy_data_child_exception_is_limited_to_the_exact_old_root() {
         let home = Path::new("/users/tester/Vapor");
         let installation = home.join("user-data/apps/vapor/releases/current");
         let canonical_data = home.join("user-data");

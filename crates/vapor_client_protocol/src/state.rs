@@ -135,6 +135,10 @@ pub struct ClientSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InstallationRoleSnapshot {
     pub role: String,
+    #[serde(default)]
+    pub git_ready: bool,
+    #[serde(default)]
+    pub steamcmd_ready: bool,
     pub rust_ready: bool,
     #[serde(default)]
     pub rust_analyzer_ready: bool,
@@ -153,6 +157,8 @@ impl InstallationRoleSnapshot {
     /// Whether the complete tool set promised by the Developer role is ready.
     pub fn developer_tools_ready(&self) -> bool {
         self.error.is_none()
+            && self.git_ready
+            && self.steamcmd_ready
             && self.rust_ready
             && self.rust_analyzer_ready
             && self.linux_gnu_target_ready
@@ -161,6 +167,53 @@ impl InstallationRoleSnapshot {
             && self.windows_gnu_linker_ready
             && self.tracy_profiler_ready
             && self.tracy_analysis_ready
+    }
+}
+
+#[cfg(test)]
+mod installation_role_snapshot_tests {
+    use super::InstallationRoleSnapshot;
+
+    fn ready_snapshot() -> InstallationRoleSnapshot {
+        InstallationRoleSnapshot {
+            role: "developer".to_owned(),
+            git_ready: true,
+            steamcmd_ready: true,
+            rust_ready: true,
+            rust_analyzer_ready: true,
+            linux_gnu_target_ready: true,
+            linux_gnu_linker_ready: true,
+            windows_gnu_target_ready: true,
+            windows_gnu_linker_ready: true,
+            tracy_profiler_ready: true,
+            tracy_analysis_ready: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn developer_readiness_requires_system_git_and_managed_steamcmd() {
+        let mut snapshot = ready_snapshot();
+        assert!(snapshot.developer_tools_ready());
+
+        snapshot.git_ready = false;
+        assert!(!snapshot.developer_tools_ready());
+
+        snapshot.git_ready = true;
+        snapshot.steamcmd_ready = false;
+        assert!(!snapshot.developer_tools_ready());
+    }
+
+    #[test]
+    fn older_role_snapshots_decode_without_claiming_git_or_steamcmd_readiness() {
+        let snapshot: InstallationRoleSnapshot = serde_json::from_str(
+            r#"{"role":"developer","rust_ready":true,"rust_analyzer_ready":true,"linux_gnu_target_ready":true,"linux_gnu_linker_ready":true,"windows_gnu_target_ready":true,"windows_gnu_linker_ready":true,"tracy_profiler_ready":true,"tracy_analysis_ready":true,"error":null}"#,
+        )
+        .expect("decode a snapshot from an older client");
+
+        assert!(!snapshot.git_ready);
+        assert!(!snapshot.steamcmd_ready);
+        assert!(!snapshot.developer_tools_ready());
     }
 }
 

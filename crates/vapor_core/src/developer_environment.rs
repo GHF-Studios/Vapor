@@ -4,9 +4,9 @@
 //! those capabilities; they do not invent tool-specific setup flows.
 
 use crate::{
-    BuildToolchain, CrossTargetToolchainError, InstallationError, ManagedGitError,
-    ManagedSteamCmd, ManagedTracyToolset, OperationContext, OperationPhase, Progress,
-    SteamCmdError, ToolchainError, TracyError, VaporInstallation,
+    BuildToolchain, CrossTargetToolchainError, InstallationError, ManagedSteamCmd,
+    ManagedTracyToolset, OperationContext, OperationPhase, Progress, SteamCmdError, ToolchainError,
+    TracyError, VaporInstallation,
 };
 use std::fmt;
 
@@ -112,10 +112,7 @@ impl DeveloperEnvironment {
     pub fn status(&self) -> DeveloperEnvironmentStatus {
         let toolchain = self.build_toolchain.status();
         DeveloperEnvironmentStatus {
-            git_installed: crate::git_provider::resolve_managed(
-                &self.installation.user_data_root(),
-            )
-            .is_ok(),
+            git_installed: crate::git_provider::resolve().is_ok(),
             steamcmd_installed: self.steamcmd.is_installed(),
             rust_installed: toolchain.rust_installed,
             rust_analyzer_installed: toolchain.rust_analyzer_installed,
@@ -151,22 +148,12 @@ impl DeveloperEnvironment {
         &mut self,
         context: Option<&OperationContext>,
     ) -> Result<DeveloperEnvironmentRepair, DeveloperEnvironmentError> {
-        let git_was_missing =
-            crate::git_provider::resolve_managed(&self.installation.user_data_root()).is_err();
+        crate::git_provider::resolve().map_err(DeveloperEnvironmentError::GitUnavailable)?;
         let steamcmd_was_missing = !self.steamcmd.is_installed();
-        let git_report = crate::managed_git::ensure_installed(&self.installation, |message| {
-            report_stage(context, 0, 6, message);
-        })
-        .map_err(DeveloperEnvironmentError::ManagedGit)?;
-        report_stage(context, 1, 6, "Installing Vapor-managed SteamCMD");
-        let steamcmd_report = self
-            .steamcmd
-            .install_missing()
-            .map_err(DeveloperEnvironmentError::SteamCmd)?;
         let toolchain_repair = match context {
             Some(context) => self
                 .build_toolchain
-                .reconcile_with_context_range(context, 2, 6),
+                .reconcile_with_context_range(context, 0, 6),
             None => self.build_toolchain.reconcile(),
         }
         .map_err(map_build_toolchain_error)?;
@@ -177,6 +164,11 @@ impl DeveloperEnvironment {
         let windows_gnu_linker_installed = toolchain_repair.windows_gnu_linker_installed;
         let rust_analyzer_installed = toolchain_repair.rust_analyzer_installed;
 
+        report_stage(context, 3, 6, "Installing Vapor-managed SteamCMD");
+        let steamcmd_report = self
+            .steamcmd
+            .install_missing()
+            .map_err(DeveloperEnvironmentError::SteamCmd)?;
         report_stage(context, 5, 6, "Installing Tracy tools");
         let tracy = self
             .tracy
@@ -185,7 +177,7 @@ impl DeveloperEnvironment {
         report_stage(context, 6, 6, "Developer setup complete");
 
         Ok(DeveloperEnvironmentRepair {
-            git_installed: git_was_missing && git_report.changed,
+            git_installed: false,
             steamcmd_installed: steamcmd_was_missing && steamcmd_report.installed,
             rust_installed,
             rust_analyzer_installed,
@@ -214,9 +206,7 @@ fn map_build_toolchain_error(error: crate::BuildToolchainError) -> DeveloperEnvi
         crate::BuildToolchainError::CrossTargetToolchain(error) => {
             DeveloperEnvironmentError::CrossTargetToolchain(error)
         }
-        crate::BuildToolchainError::Toolchain(error) => {
-            DeveloperEnvironmentError::Toolchain(error)
-        }
+        crate::BuildToolchainError::Toolchain(error) => DeveloperEnvironmentError::Toolchain(error),
     }
 }
 
@@ -232,7 +222,7 @@ fn report_stage(context: Option<&OperationContext>, completed: u64, total: u64, 
 
 #[derive(Debug)]
 pub enum DeveloperEnvironmentError {
-    ManagedGit(ManagedGitError),
+    GitUnavailable(String),
     SteamCmd(SteamCmdError),
     Installation(InstallationError),
     CrossTargetToolchain(CrossTargetToolchainError),
@@ -243,7 +233,7 @@ pub enum DeveloperEnvironmentError {
 impl fmt::Display for DeveloperEnvironmentError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::ManagedGit(error) => error.fmt(formatter),
+            Self::GitUnavailable(error) => formatter.write_str(error),
             Self::SteamCmd(error) => error.fmt(formatter),
             Self::Installation(error) => error.fmt(formatter),
             Self::CrossTargetToolchain(error) => error.fmt(formatter),
@@ -256,7 +246,7 @@ impl fmt::Display for DeveloperEnvironmentError {
 impl std::error::Error for DeveloperEnvironmentError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::ManagedGit(error) => Some(error),
+            Self::GitUnavailable(_) => None,
             Self::SteamCmd(error) => Some(error),
             Self::Installation(error) => Some(error),
             Self::CrossTargetToolchain(error) => Some(error),

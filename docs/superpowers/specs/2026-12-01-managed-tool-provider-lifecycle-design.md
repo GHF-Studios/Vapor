@@ -20,7 +20,8 @@ runtime setup specific to each tool.
   archive format, licenses/notices, and runtime environment.
 - Make Developer setup, role promotion, repair, and CI use Core's existing
   Developer capability reconciliation.
-- Ignore ambient system copies for required Vapor-managed capabilities.
+- Detect compatible host Git as a prerequisite; never treat it as a
+  Vapor-managed capability.
 
 ## Non-goals
 
@@ -35,8 +36,8 @@ runtime setup specific to each tool.
 
 Use a shared managed-tool lifecycle with per-tool acquisition adapters.
 `ManagedToolRequest` remains the request/host-capability model for consumers
-such as Tracy, while Git and SteamCMD keep their current stable installation
-paths. A common staged-install facility confines staging and destinations to
+such as Tracy, while SteamCMD and other managed providers keep their current
+stable installation paths. A common staged-install facility confines staging and destinations to
 Vapor User Data, serializes concurrent setup for the same provider, validates a
 staged payload before activation, and applies an explicit preserve-or-replace
 policy. Each provider continues to acquire its own payload and supply its own
@@ -44,13 +45,15 @@ staged and active readiness checks. Validation errors preserve their typed
 source chain. This is a shared filesystem lifecycle, not a universal provider
 registry or shared acquisition/compatibility engine.
 
-The lifecycle is now used by managed Git, SteamCMD, Tracy profiler, Tracy
-csvexport, and LLVM-MinGW. These consumers share directory staging,
+The lifecycle is used by SteamCMD, Tracy profiler, Tracy csvexport, and
+LLVM-MinGW. These consumers share directory staging,
 per-provider serialization, staged and active readiness validation, and
-replacement rollback. Their acquisition remains separate: Git verifies the
-signed Vapor release, SteamCMD safely extracts Valve's mutable HTTPS archive,
-Tracy uses its verified GitHub assets or a Linux source build, and LLVM-MinGW
-checks its pinned archive digest and UCRT bundle marker.
+replacement rollback. Their acquisition remains separate: SteamCMD safely
+extracts Valve's mutable HTTPS archive, Tracy uses its verified GitHub assets
+or a Linux source build, and LLVM-MinGW checks its pinned archive digest and
+UCRT bundle marker. Git is not part of this lifecycle: Vapor detects
+compatible system Git and leaves system-wide installation and removal to the
+operator and OS package manager.
 
 This is deliberately a shared lifecycle, not a provider registry or a
 universal installer. Rustup/Cargo remains specialized because it provisions a
@@ -76,16 +79,19 @@ the directory lifecycle solely for uniformity.
   need manual recovery. No automatic staging reaper is added here.
 - SteamCMD's upstream does not publish an immutable version/digest; its status
   must not claim stronger provenance than HTTPS and bounded safe extraction.
-- Git remains unavailable for release until its existing signed payload and
-  redistribution gates are satisfied.
-- No provider silently substitutes a host `PATH` tool for the managed one.
+- Older signed release manifests may contain a legacy Git payload field; the
+  verifier may ignore that field for compatibility, but Vapor does not install
+  or consume the payload.
+- Managed providers never silently substitute a host `PATH` tool for their
+  declared managed capability. System Git is the explicit host-prerequisite
+  exception.
 
 ## Validation
 
 Focused tests cover unique staging, path confinement, symlink rejection,
 concurrent setup, preserve-existing, verified replacement, successful rollback,
 and retaining the previous payload if rollback itself is obstructed. Adapter
-tests cover Git and SteamCMD acquisition constraints, Tracy payload/license
+tests cover SteamCMD acquisition constraints, Tracy payload/license
 readiness (including post-lock readiness and executable validation for
 csvexport), and LLVM-MinGW verified activation. The latest Vapor SDK workspace
 test compiled all targets: 182 passed, 0 failed. The stale Client snapshot

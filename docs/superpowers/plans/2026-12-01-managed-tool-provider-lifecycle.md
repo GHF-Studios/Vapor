@@ -17,7 +17,8 @@
 - Preserve existing signature, digest, licensing, and archive-validation rules.
 - Keep Player installation independent from Developer tools.
 - Do not change Vapor's installation/source root layout in this tranche.
-- Do not publish the Linux Git candidate; its signed distribution/legal gates remain open.
+- Git is a system prerequisite and has no Vapor-owned download, build, activation,
+  or removal path. Do not add a managed Git payload to this lifecycle.
 
 ## Review Focus
 
@@ -42,11 +43,11 @@
 
 ### Task 2: Provider adapters
 
-**Files:** Core `managed_git.rs`, `steamcmd.rs`, `tracy.rs`, and `cross_target_toolchain.rs`.
+**Files:** Core `steamcmd.rs`, `tracy.rs`, and `cross_target_toolchain.rs`.
 
 - Move each provider's temporary directory and final promotion through the shared transaction.
 - Keep downloads, signatures/digests, archive parsing, runtime checks, and license handling in each provider.
-- Preserve SteamCMD's incomplete-install refusal and Git's verified replacement behavior.
+- Preserve SteamCMD's incomplete-install refusal.
 - Tracy profiler and csvexport use distinct provider IDs and retain their verified release asset/source-build routes and license/readiness checks.
 - LLVM-MinGW uses the shared transaction after its own pinned archive verification, extraction, and UCRT marker validation.
 - Add adapter tests proving provider readiness, license, replacement, and trust behavior.
@@ -56,8 +57,9 @@
 
 **Files:** Core `developer_environment.rs` and relevant Core/Installer integration tests.
 
-- Existing `DeveloperEnvironment::reconcile` already owns Git and SteamCMD
-  provisioning for setup, promotion, and repair; provider routines now hold
+- `DeveloperEnvironment::reconcile` checks compatible system Git, then owns
+  SteamCMD and other managed capability provisioning for setup, promotion, and
+  repair; provider routines hold
   their shared transaction lock across readiness inspection and install.
 - No integration changes were needed in this tranche. Preserve the existing
   provider-specific error details and host-tool refusal.
@@ -67,8 +69,8 @@
 
 - Run focused provider tests, then the Core test/check and relevant Installer workspace tests through Vapor.
 - Run `git diff --check`.
-- Record shared lifecycle evidence on Vapor#8; keep Git/Vapor#4 ACTIVE until
-  managed Git is legally distributable and blank-machine bootstrap is proven.
+- Record shared lifecycle evidence on Vapor#8. Git is intentionally outside
+  this managed-tool lifecycle.
 - Push/publish only after local checks and review confirm no release trust gate is bypassed.
 
 **Current checkpoint (2026-12-01):** Vapor SDK workspace test compiled all

@@ -5,8 +5,8 @@
 //! profiling tools, or changing the installation's user-facing role.
 
 use crate::{
-    CrossTargetToolchainError, ManagedToolchain, OperationContext, OperationOutput,
-    OperationPhase, Progress, ToolchainError, VaporInstallation,
+    CrossTargetToolchainError, ManagedToolchain, OperationContext, OperationOutput, OperationPhase,
+    Progress, ToolchainError, VaporInstallation,
 };
 use std::fmt;
 
@@ -195,12 +195,7 @@ impl BuildToolchain {
     }
 }
 
-fn report_stage(
-    context: Option<&OperationContext>,
-    completed: u64,
-    total: u64,
-    message: &str,
-) {
+fn report_stage(context: Option<&OperationContext>, completed: u64, total: u64, message: &str) {
     let Some(context) = context else { return };
     context.report_progress(Progress {
         completed,

@@ -78,7 +78,7 @@ impl fmt::Display for ProductLayoutError {
 
 impl std::error::Error for ProductLayoutError {}
 
-/// Return the canonical shared Vapor home (`~/Vapor` / `%USERPROFILE%\\Vapor`).
+/// Return the canonical Vapor source home (`~/Vapor` / `%USERPROFILE%\\Vapor`).
 pub fn canonical_vapor_home_root() -> Option<PathBuf> {
     vapor_home_root_for(
         env::consts::OS == "windows",
@@ -87,11 +87,38 @@ pub fn canonical_vapor_home_root() -> Option<PathBuf> {
     )
 }
 
-/// Return Vapor's canonical per-user data root using the shared home policy.
+/// Return Vapor's canonical per-user managed-data root.
 pub fn user_data_root() -> Option<PathBuf> {
-    let vapor_home = canonical_vapor_home_root();
+    let local_app_data = env::var_os("LOCALAPPDATA");
+    let xdg_data_home = env::var_os("XDG_DATA_HOME");
     let override_root = env::var_os(VAPOR_USER_DATA_ROOT_ENV).map(PathBuf::from);
-    user_data_root_for(vapor_home.as_deref(), override_root.as_deref())
+    user_data_root_for(
+        env::consts::OS == "windows",
+        env::var_os("USERPROFILE").as_deref(),
+        env::var_os("HOME").as_deref(),
+        local_app_data.as_deref(),
+        xdg_data_home.as_deref(),
+        override_root.as_deref(),
+    )
+}
+
+/// Resolve Platform SSH state, retaining an existing state directory in the
+/// separate Vapor home when the active managed-data root has none.
+pub fn platform_ssh_access_root(user_data_root: &Path) -> PathBuf {
+    let active = user_data_root.join("platform/ssh-access");
+    let preserved = canonical_vapor_home_root()
+        .map(|root| root.join("user-data/platform/ssh-access"));
+    platform_ssh_access_root_for(&active, preserved.as_deref())
+}
+
+fn platform_ssh_access_root_for(active: &Path, preserved: Option<&Path>) -> PathBuf {
+    if active.is_dir() {
+        return active.to_path_buf();
+    }
+    preserved
+        .filter(|root| root.is_dir())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| active.to_path_buf())
 }
 
 fn vapor_home_root_for(
@@ -107,11 +134,55 @@ fn vapor_home_root_for(
     Some(PathBuf::from(root).join("Vapor"))
 }
 
-fn user_data_root_for(vapor_home: Option<&Path>, override_root: Option<&Path>) -> Option<PathBuf> {
-    if let Some(root) = override_root.filter(|root| root.is_absolute()) {
+fn user_data_root_for(
+    windows: bool,
+    user_profile: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+    local_app_data: Option<&std::ffi::OsStr>,
+    xdg_data_home: Option<&std::ffi::OsStr>,
+    override_root: Option<&Path>,
+) -> Option<PathBuf> {
+    if let Some(root) = override_root.filter(|root| is_absolute_for(windows, root)) {
         return Some(root.to_path_buf());
     }
-    vapor_home.map(|root| root.join(USER_DATA_DIRECTORY))
+
+    if windows {
+        let local_root = local_app_data
+            .map(PathBuf::from)
+            .filter(|root| is_absolute_for(true, root))
+            .or_else(|| {
+                user_profile
+                    .map(PathBuf::from)
+                    .filter(|root| is_absolute_for(true, root))
+                    .map(|root| root.join("AppData/Local"))
+            });
+        return local_root.map(|root| root.join("Vapor"));
+    }
+
+    let home = home.or(user_profile).map(PathBuf::from)?;
+    let data_home = xdg_data_home
+        .map(PathBuf::from)
+        .filter(|root| is_absolute_for(false, root))
+        .unwrap_or_else(|| home.join(".local/share"));
+    Some(data_home.join("vapor"))
+}
+
+fn is_absolute_for(windows: bool, path: &Path) -> bool {
+    if path.is_absolute() {
+        return true;
+    }
+    if !windows {
+        return false;
+    }
+
+    let value = path.to_string_lossy();
+    let bytes = value.as_bytes();
+    bytes.starts_with(b"\\\\")
+        || bytes.starts_with(b"//")
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && matches!(bytes[2], b'\\' | b'/'))
 }
 
 /// Canonical persistent and disposable paths below Vapor User Data.
@@ -599,52 +670,174 @@ mod version_order_tests {
 
 #[cfg(test)]
 mod user_data_path_tests {
-    use super::{VaporUserDataLayout, user_data_root_for, vapor_home_root_for};
+    use super::{
+        VaporUserDataLayout, platform_ssh_access_root_for, user_data_root_for,
+        vapor_home_root_for,
+    };
     use std::{
         ffi::OsStr,
         path::{Path, PathBuf},
     };
 
     #[test]
-    fn default_user_data_is_a_child_of_the_shared_vapor_home() {
-        let home = PathBuf::from("/home/example/Vapor");
+    fn linux_default_user_data_uses_xdg_data_home_when_absolute() {
         assert_eq!(
-            user_data_root_for(Some(&home), None),
-            Some(home.join("user-data"))
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                Some(OsStr::new("/mnt/user-data")),
+                None,
+            ),
+            Some(PathBuf::from("/mnt/user-data/vapor"))
+        );
+    }
+
+    #[test]
+    fn linux_default_user_data_uses_local_share_without_absolute_xdg_value() {
+        assert_eq!(
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                Some(OsStr::new("relative/data")),
+                None,
+            ),
+            Some(PathBuf::from("/home/example/.local/share/vapor"))
+        );
+        assert_eq!(
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                None,
+                None,
+            ),
+            Some(PathBuf::from("/home/example/.local/share/vapor"))
+        );
+    }
+
+    #[test]
+    fn windows_user_data_uses_local_app_data_and_profile_fallback() {
+        assert_eq!(
+            user_data_root_for(
+                true,
+                Some(OsStr::new("C:\\Users\\leslie")),
+                None,
+                Some(OsStr::new("C:\\Users\\leslie\\AppData\\Local")),
+                None,
+                None,
+            ),
+            Some(PathBuf::from("C:\\Users\\leslie\\AppData\\Local").join("Vapor"))
+        );
+        assert_eq!(
+            user_data_root_for(
+                true,
+                Some(OsStr::new("C:\\Users\\leslie")),
+                None,
+                None,
+                None,
+                None,
+            ),
+            Some(PathBuf::from("C:\\Users\\leslie").join("AppData/Local/Vapor"))
         );
     }
 
     #[test]
     fn absolute_user_data_override_is_preserved_for_isolated_runs() {
-        let home = PathBuf::from("/home/example/Vapor");
         let override_root = PathBuf::from("/tmp/vapor-test-data");
         assert_eq!(
-            user_data_root_for(Some(&home), Some(&override_root)),
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                None,
+                Some(&override_root),
+            ),
+            Some(override_root)
+        );
+    }
+
+    #[test]
+    fn absolute_user_data_override_wins_over_relative_xdg_data_home() {
+        let override_root = PathBuf::from("/mnt/vapor-override");
+        assert_eq!(
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                Some(OsStr::new("relative/xdg")),
+                Some(&override_root),
+            ),
             Some(override_root)
         );
     }
 
     #[test]
     fn relative_user_data_override_is_ignored() {
-        let home = PathBuf::from("/home/example/Vapor");
         assert_eq!(
-            user_data_root_for(Some(&home), Some(Path::new("relative/data"))),
-            Some(home.join("user-data"))
+            user_data_root_for(
+                false,
+                None,
+                Some(OsStr::new("/home/example")),
+                None,
+                None,
+                Some(Path::new("relative/data")),
+            ),
+            Some(PathBuf::from("/home/example/.local/share/vapor"))
         );
     }
 
     #[test]
     fn no_user_home_means_no_derived_user_data_root() {
-        assert_eq!(user_data_root_for(None, None), None);
+        assert_eq!(
+            user_data_root_for(false, None, None, None, None, None),
+            None
+        );
+    }
+
+    #[test]
+    fn existing_platform_ssh_state_keeps_its_root_without_moving() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let temp = std::env::temp_dir().join(format!(
+            "vapor-platform-ssh-path-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let canonical = temp.join("xdg/platform/ssh-access");
+        let preserved = temp.join("Vapor/user-data/platform/ssh-access");
+        std::fs::create_dir_all(&preserved).unwrap();
+
+        assert_eq!(
+            platform_ssh_access_root_for(&canonical, Some(&preserved)),
+            preserved
+        );
+
+        std::fs::create_dir_all(&canonical).unwrap();
+        assert_eq!(
+            platform_ssh_access_root_for(&canonical, Some(&preserved)),
+            canonical
+        );
+        assert!(preserved.is_dir());
+
+        std::fs::remove_dir_all(temp).unwrap();
     }
 
     #[test]
     fn cargo_targets_use_a_short_dedicated_user_data_root() {
-        let layout = VaporUserDataLayout::from_root(PathBuf::from("/home/example/Vapor/user-data"));
+        let layout =
+            VaporUserDataLayout::from_root(PathBuf::from("/home/example/.local/share/vapor"));
 
         assert_eq!(
             layout.cargo_targets(),
-            Path::new("/home/example/Vapor/user-data/targets")
+            Path::new("/home/example/.local/share/vapor/targets")
         );
     }
 
@@ -660,5 +853,17 @@ mod user_data_path_tests {
             vapor_home_root_for(false, Some(profile), Some(home)),
             Some(PathBuf::from(home).join("Vapor"))
         );
+    }
+
+    #[test]
+    fn windows_entrypoints_normalize_forward_slash_absolute_overrides() {
+        let launcher =
+            include_str!("../../../../resources/vapor/shell-scripts/windows/vapor-launch.cmd");
+        let core_activation = include_str!("../../vapor_core/src/development.rs");
+        let sdk_activation = include_str!("../../vapor_sdk_core/src/workspace/deploy.rs");
+
+        assert!(launcher.contains("VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\%"));
+        assert!(core_activation.contains("VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\\\%"));
+        assert!(sdk_activation.contains("VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\\\%"));
     }
 }

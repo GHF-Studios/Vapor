@@ -1059,7 +1059,7 @@ mod lifecycle_tests {
         symlink(&outside, user_data.join("tools/.staging")).unwrap();
 
         assert!(matches!(
-            ManagedToolStage::create(&user_data, "git"),
+            ManagedToolStage::create(&user_data, "example-tool"),
             Err(ManagedToolError::UnsafeManagedPath(_))
         ));
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
@@ -1074,12 +1074,12 @@ mod lifecycle_tests {
         let user_data = temporary.path().join("data");
         let outside = temporary.path().join("outside-lock");
         fs::write(&outside, "untouched").unwrap();
-        let provider_root = user_data.join("tools/.staging/git");
+        let provider_root = user_data.join("tools/.staging/example-tool");
         fs::create_dir_all(&provider_root).unwrap();
         symlink(&outside, provider_root.join("activation.lock")).unwrap();
 
         assert!(matches!(
-            ManagedToolStage::create(&user_data, "git"),
+            ManagedToolStage::create(&user_data, "example-tool"),
             Err(ManagedToolError::UnsafeManagedPath(_))
         ));
         assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");

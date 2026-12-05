@@ -66,7 +66,10 @@ mod cargo_cache_component_tests {
             "pre-alias target directories remain resolvable for cleanup"
         );
         assert_eq!(cargo_cache_component("unknown-target"), None);
-        assert_eq!(cargo_host_component("x86_64-pc-windows-msvc"), Some("windows"));
+        assert_eq!(
+            cargo_host_component("x86_64-pc-windows-msvc"),
+            Some("windows")
+        );
         assert_eq!(cargo_host_component(LINUX_GNU_TARGET), Some("linux"));
         assert_eq!(cargo_host_component("unknown-host"), None);
     }

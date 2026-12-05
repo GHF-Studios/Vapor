@@ -56,9 +56,9 @@ documented in the deployed [Shell command guide](https://vapor.ghf-studios.site/
 
 Vapor is intended to install and manage itself independently of Steam. Player
 setup is for running already packaged content and does not require the
-Developer toolchain, managed Git, source checkouts, or Build Cache. Developer
-setup adds Vapor-managed authoring tools and sources; managed Git distribution
-and clean-machine source acquisition remain open in [Vapor #4](https://github.com/GHF-Studios/Vapor/issues/4).
+Developer toolchain, system Git, source checkouts, or Build Cache. Developer
+setup adds Vapor-managed authoring tools and sources and requires compatible
+system Git; Vapor #4 tracks remaining blank-machine source acquisition.
 
 The Build Cache is an optional, one-time Cargo target snapshot shared by
 Developer setup and ephemeral CI, not a continuously synchronized cache or a

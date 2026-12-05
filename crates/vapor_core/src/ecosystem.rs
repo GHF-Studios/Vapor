@@ -92,7 +92,7 @@ pub fn acquire_ecosystem_repositories(
     destination: &Path,
     repository_names: &[&str],
 ) -> Result<EcosystemAcquisitionReport, EcosystemError> {
-    let git = git_provider::resolve(&installation.user_data_root(), &installation.state_root())
+    let git = git_provider::resolve()
         .map_err(EcosystemError::GitProviderUnavailable)?;
 
     let bootstrap = load_bootstrap(installation)?;

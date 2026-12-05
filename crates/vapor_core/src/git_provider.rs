@@ -1,26 +1,22 @@
-//! Vapor-owned resolution and invocation for the Developer Git provider.
+//! Discovery and invocation of the host-installed Git required by Developer setup.
 //!
-//! Git is a Developer capability. Explicit provider operations may select an
-//! environment override or operator-linked executable; Developer readiness
-//! uses only the managed executable under User Data. Vapor never adopts host
-//! `PATH` implicitly.
+//! Git is a system prerequisite, not a Vapor-managed tool. Vapor detects it on
+//! `PATH`, validates its version, and never downloads, activates, or removes it.
 
-use serde::{Deserialize, Serialize};
+use semver::Version;
 use std::{
     env, fs,
+    ffi::OsStr,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
 };
 
-const PROVIDER_FILE: &str = "providers/git.toml";
-const GIT_ENV: &str = "VAPOR_GIT";
-const MANAGED_GIT_DIRECTORY: &str = "tools/git";
+const MINIMUM_GIT_VERSION: &str = "2.30.0";
 
 #[derive(Debug, Clone)]
 pub struct GitProvider {
     path: PathBuf,
-    source: GitProviderSource,
-    user_data_root: PathBuf,
+    version: String,
 }
 
 impl GitProvider {
@@ -28,11 +24,11 @@ impl GitProvider {
         &self.path
     }
 
-    pub fn source(&self) -> GitProviderSource {
-        self.source
+    pub fn version(&self) -> &str {
+        &self.version
     }
 
-    /// Run a Git process with the runtime environment declared by its provider.
+    /// Run system Git with the host's normal environment.
     pub fn run<I, S>(&self, arguments: I) -> Result<ExitStatus, String>
     where
         I: IntoIterator<Item = S>,
@@ -42,14 +38,11 @@ impl GitProvider {
         command.args(arguments);
         self.configure_command(&mut command)?;
         command.status().map_err(|error| {
-            format!(
-                "failed to start Git provider '{}': {error}",
-                self.path.display()
-            )
+            format!("failed to start system Git '{}': {error}", self.path.display())
         })
     }
 
-    /// Run a Git process when the caller needs to inspect its output.
+    /// Run Git when the caller needs to inspect its output.
     pub fn run_output<I, S>(&self, arguments: I) -> Result<std::process::Output, std::io::Error>
     where
         I: IntoIterator<Item = S>,
@@ -94,12 +87,11 @@ impl GitProvider {
             command.env_remove(name);
         }
         for (name, _) in env::vars_os() {
-            let name = name.to_string_lossy();
-            let normalized_name = name.to_ascii_uppercase();
+            let normalized_name = name.to_string_lossy().to_ascii_uppercase();
             if normalized_name.starts_with("GIT_CONFIG_KEY_")
                 || normalized_name.starts_with("GIT_CONFIG_VALUE_")
             {
-                command.env_remove(name.as_ref());
+                command.env_remove(name);
             }
         }
         command.env("GIT_OPTIONAL_LOCKS", "0");
@@ -107,235 +99,146 @@ impl GitProvider {
     }
 
     fn configure_command(&self, command: &mut Command) -> Result<(), String> {
-        let root = self.user_data_root.join(MANAGED_GIT_DIRECTORY);
-        if self.source == GitProviderSource::Managed {
-            let paths = vec![self.path.parent().unwrap_or(&root).to_path_buf()];
-            #[cfg(windows)]
-            let paths = {
-                let mut paths = paths;
-                paths.extend([
-                    root.join("usr/bin"),
-                    root.join("ucrt64/bin"),
-                    root.join("mingw64/bin"),
-                    root.join("cmd"),
-                ]);
-                paths
+        #[cfg(windows)]
+        {
+            // Git for Windows' cmd/git.exe expects its sibling runtime folders
+            // to be discoverable even when Vapor was launched outside Git Bash.
+            let Some(cmd_directory) = self.path.parent() else {
+                return Ok(());
             };
-            append_existing_path(command, paths)?;
-
-            let executable_root = executable_root(&root);
-
-            if let Some(executable_root) = executable_root {
-                let exec_path = executable_root.join("libexec/git-core");
-                if exec_path.is_dir() {
-                    command.env("GIT_EXEC_PATH", exec_path);
-                }
-                let template_path = executable_root.join("share/git-core/templates");
-                if template_path.is_dir() {
-                    command.env("GIT_TEMPLATE_DIR", template_path);
-                }
-            }
+            let Some(root) = cmd_directory.parent() else {
+                return Ok(());
+            };
+            let mut paths = vec![
+                cmd_directory.to_path_buf(),
+                root.join("usr/bin"),
+                root.join("ucrt64/bin"),
+                root.join("mingw64/bin"),
+            ];
+            paths.extend(env::split_paths(&env::var_os("PATH").unwrap_or_default()));
+            let joined = env::join_paths(paths)
+                .map_err(|error| format!("could not prepare system Git environment: {error}"))?;
+            command.env("PATH", joined);
         }
+        #[cfg(not(windows))]
+        let _ = command;
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitProviderSource {
-    Environment,
-    Linked,
-    Managed,
+/// Resolve the first compatible system Git found on the current process PATH.
+pub fn resolve() -> Result<GitProvider, String> {
+    resolve_from_path(env::var_os("PATH").as_deref())
 }
 
-impl GitProviderSource {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Environment => "VAPOR_GIT",
-            Self::Linked => "linked provider",
-            Self::Managed => "Vapor User Data",
+fn resolve_from_path(path: Option<&OsStr>) -> Result<GitProvider, String> {
+    let Some(path) = path.filter(|value| !value.is_empty()) else {
+        return Err(missing_git_message());
+    };
+
+    let mut rejected = Vec::new();
+    for directory in env::split_paths(path) {
+        let candidate = directory.join(executable("git"));
+        if !is_executable(&candidate) {
+            continue;
+        }
+        match verify(candidate) {
+            Ok(provider) => return Ok(provider),
+            Err(error) => rejected.push(error),
         }
     }
-}
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct GitProviderConfig {
-    path: PathBuf,
-}
-
-/// Resolve Git without implicit host-PATH or common-location discovery.
-pub fn resolve(user_data_root: &Path, state_root: &Path) -> Result<GitProvider, String> {
-    if let Some(value) = env::var_os(GIT_ENV).filter(|value| !value.is_empty()) {
-        return verify(
-            PathBuf::from(value),
-            GitProviderSource::Environment,
-            user_data_root,
-        );
-    }
-
-    if let Some(path) = linked_path(state_root)? {
-        return verify(path, GitProviderSource::Linked, user_data_root);
-    }
-
-    let managed = managed_executable(user_data_root);
-    if managed.is_file() {
-        return verify(managed, GitProviderSource::Managed, user_data_root);
-    }
-
-    Err(format!(
-        "Vapor-managed Git is not installed and no explicit provider is linked\nhelp: Developer setup must provision Git under Vapor User Data; an operator may explicitly link an existing Git with `provider git link /path/to/git` or set {GIT_ENV}=/path/to/git\nnote: Vapor does not silently use host PATH Git, and normal game play does not require Git"
-    ))
-}
-
-/// Resolve only the validated Vapor-managed Git realization under User Data.
-///
-/// Developer setup uses this path so an explicit external provider can remain
-/// available for operator-directed Git operations without satisfying the
-/// managed toolchain contract.
-pub fn resolve_managed(user_data_root: &Path) -> Result<GitProvider, String> {
-    let root = user_data_root.join(MANAGED_GIT_DIRECTORY);
-    let managed = managed_executable(user_data_root);
-    if managed.is_file() {
-        return verify(managed, GitProviderSource::Managed, user_data_root);
-    }
-
-    Err(format!(
-        "Vapor-managed Git is not installed under '{}'",
-        root.display()
-    ))
-}
-
-fn managed_executable(user_data_root: &Path) -> PathBuf {
-    let root = user_data_root.join(MANAGED_GIT_DIRECTORY);
-    if cfg!(windows) {
-        root.join("cmd").join(executable("git"))
+    if rejected.is_empty() {
+        Err(missing_git_message())
     } else {
-        root.join("bin").join(executable("git"))
+        Err(format!(
+            "No compatible system Git was found on PATH. {}\n{}",
+            rejected.join("; "),
+            install_git_message()
+        ))
     }
 }
 
-/// Persist an explicitly selected operator provider.
-pub fn link(user_data_root: &Path, state_root: &Path, path: &Path) -> Result<GitProvider, String> {
-    let canonical = fs::canonicalize(path).map_err(|error| {
-        format!(
-            "failed to resolve Git executable '{}': {error}",
-            path.display()
-        )
-    })?;
-    let provider = verify(canonical, GitProviderSource::Linked, user_data_root)?;
-    let target = config_path(state_root);
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            format!(
-                "failed to create Git provider state directory '{}': {error}",
-                parent.display()
-            )
-        })?;
-    }
-    let source = toml::to_string_pretty(&GitProviderConfig {
-        path: provider.path.clone(),
-    })
-    .map_err(|error| format!("failed to encode Git provider state: {error}"))?;
-    fs::write(&target, source).map_err(|error| {
-        format!(
-            "failed to write Git provider state '{}': {error}",
-            target.display()
-        )
-    })?;
-    Ok(provider)
-}
-
-/// Remove the persisted explicit provider link.
-pub fn clear(state_root: &Path) -> Result<bool, String> {
-    let target = config_path(state_root);
-    if !target.exists() {
-        return Ok(false);
-    }
-    fs::remove_file(&target).map_err(|error| {
-        format!(
-            "failed to remove Git provider state '{}': {error}",
-            target.display()
-        )
-    })?;
-    Ok(true)
-}
-
-/// Read an explicit provider link without validating its executable.
-pub fn linked_path(state_root: &Path) -> Result<Option<PathBuf>, String> {
-    let target = config_path(state_root);
-    if !target.is_file() {
-        return Ok(None);
-    }
-    let source = fs::read_to_string(&target).map_err(|error| {
-        format!(
-            "failed to read Git provider state '{}': {error}",
-            target.display()
-        )
-    })?;
-    let config = toml::from_str::<GitProviderConfig>(&source).map_err(|error| {
-        format!(
-            "failed to parse Git provider state '{}': {error}",
-            target.display()
-        )
-    })?;
-    Ok(Some(config.path))
-}
-
-fn config_path(state_root: &Path) -> PathBuf {
-    state_root.join(PROVIDER_FILE)
-}
-
-fn verify(
-    path: PathBuf,
-    source: GitProviderSource,
-    user_data_root: &Path,
-) -> Result<GitProvider, String> {
-    if !is_executable(&path) {
-        return Err(format!(
-            "Git provider is not executable: {}",
-            path.display()
-        ));
-    }
-    let provider = GitProvider {
-        path,
-        source,
-        user_data_root: user_data_root.to_path_buf(),
-    };
-    let mut command = Command::new(provider.path());
-    command.arg("--version");
-    provider.configure_command(&mut command)?;
-    let output = command
+fn verify(path: PathBuf) -> Result<GitProvider, String> {
+    let output = Command::new(&path)
+        .arg("--version")
         .output()
-        .map_err(|error| format!("failed to start Git '{}': {error}", provider.path.display()))?;
+        .map_err(|error| format!("could not run Git '{}': {error}", path.display()))?;
     if !output.status.success() {
         return Err(format!(
-            "Git provider '{}' failed health check with {}",
-            provider.path.display(),
+            "Git '{}' failed its version check with {}",
+            path.display(),
             output.status
         ));
     }
-    Ok(provider)
+    let text = String::from_utf8_lossy(&output.stdout);
+    let version = text
+        .trim()
+        .strip_prefix("git version ")
+        .ok_or_else(|| format!("Git '{}' returned an unrecognized version", path.display()))?;
+    let parsed = parse_git_version(version)
+        .ok_or_else(|| format!("Git '{}' returned an invalid version: {version}", path.display()))?;
+    let minimum = Version::parse(MINIMUM_GIT_VERSION).expect("minimum Git version is valid");
+    if parsed < minimum {
+        return Err(format!(
+            "Git '{}' is {parsed}; Vapor requires Git {MINIMUM_GIT_VERSION} or newer",
+            path.display()
+        ));
+    }
+    Ok(GitProvider {
+        path,
+        version: version.to_owned(),
+    })
+}
+
+fn parse_git_version(value: &str) -> Option<Version> {
+    if let Ok(version) = Version::parse(value) {
+        return Some(version);
+    }
+
+    // Git for Windows uses a dotted vendor suffix rather than SemVer syntax,
+    // for example `2.56.1.windows.1`. Treat it as build metadata for version
+    // comparison while preserving the exact string in status output.
+    let mut components = value.split('.');
+    let major = components.next()?.parse::<u64>().ok()?;
+    let minor = components.next()?.parse::<u64>().ok()?;
+    let patch = components.next()?.parse::<u64>().ok()?;
+    let vendor = components.collect::<Vec<_>>();
+    if vendor.len() < 2
+        || vendor[0] != "windows"
+        || !vendor[1..].iter().all(|component| {
+            !component.is_empty() && component.bytes().all(|byte| byte.is_ascii_digit())
+        })
+    {
+        return None;
+    }
+    Version::parse(&format!("{major}.{minor}.{patch}+{}", vendor.join("."))).ok()
+}
+
+fn missing_git_message() -> String {
+    format!(
+        "Git {MINIMUM_GIT_VERSION} or newer is required for Developer setup.\n{}\nAfter installing Git system-wide, run Developer setup again. Vapor does not install or remove system packages.",
+        install_git_message()
+    )
+}
+
+fn install_git_message() -> String {
+    #[cfg(windows)]
+    {
+        "Install Git for Windows system-wide (for example, with `winget install --id Git.Git --exact --scope machine`).".to_owned()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        "Install Git (`git`) with your Linux distribution's package manager (for example, `sudo apt install git`, `sudo dnf install git`, or `sudo pacman -S git`).".to_owned()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        "Install Git system-wide with the host operating system's package manager.".to_owned()
+    }
 }
 
 fn executable(name: &str) -> String {
     format!("{name}{}", env::consts::EXE_SUFFIX)
-}
-
-fn executable_root(root: &Path) -> Option<PathBuf> {
-    // Git for Windows' stable launcher stays in cmd/, while current x64
-    // MinGit stores helper binaries under ucrt64/. Retain mingw64/ for older
-    // managed payloads that used the previous x64 environment.
-    let candidates = if cfg!(windows) {
-        vec![
-            root.join("ucrt64"),
-            root.join("mingw64"),
-            root.to_path_buf(),
-        ]
-    } else {
-        vec![root.to_path_buf()]
-    };
-    candidates
-        .into_iter()
-        .find(|directory| directory.join("libexec/git-core").is_dir())
 }
 
 fn is_executable(path: &Path) -> bool {
@@ -355,26 +258,10 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-#[cfg(windows)]
-fn append_existing_path(command: &mut Command, paths: Vec<PathBuf>) -> Result<(), String> {
-    let existing = env::var_os("PATH").unwrap_or_default();
-    let mut all = paths;
-    all.extend(env::split_paths(&existing));
-    let joined =
-        env::join_paths(all).map_err(|error| format!("failed to prepare MinGit PATH: {error}"))?;
-    command.env("PATH", joined);
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn append_existing_path(_command: &mut Command, _paths: Vec<PathBuf>) -> Result<(), String> {
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{GitProvider, GitProviderSource};
-    use std::path::PathBuf;
+    use super::GitProvider;
+    use std::{ffi::OsStr, path::PathBuf};
 
     #[cfg(unix)]
     use std::{
@@ -386,48 +273,105 @@ mod tests {
     static NEXT_FIXTURE: AtomicU64 = AtomicU64::new(0);
 
     #[cfg(unix)]
-    fn write_fake_git(path: &std::path::Path) {
+    fn fixture_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "vapor-system-git-{}-{}",
+            std::process::id(),
+            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[cfg(unix)]
+    fn write_fake_git(path: &std::path::Path, version: &str) {
         use std::os::unix::fs::PermissionsExt;
 
         fs::create_dir_all(path.parent().expect("fake Git has a parent"))
             .expect("create fake Git directory");
-        fs::write(path, "#!/bin/sh\necho 'git version 2.56.1'\n")
-            .expect("write fake Git executable");
+        fs::write(
+            path,
+            format!("#!/bin/sh\necho 'git version {version}'\n"),
+        )
+        .expect("write fake Git executable");
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))
             .expect("mark fake Git executable");
     }
 
     #[cfg(unix)]
     #[test]
-    fn managed_resolution_ignores_an_explicit_external_git_provider() {
-        let root = std::env::temp_dir().join(format!(
-            "vapor-managed-git-resolution-{}-{}",
-            std::process::id(),
-            NEXT_FIXTURE.fetch_add(1, Ordering::Relaxed)
-        ));
-        let user_data = root.join("user-data");
-        let state = root.join("state");
-        let external = root.join("external/git");
-        let managed = user_data.join("tools/git/bin/git");
-        write_fake_git(&external);
+    fn discovers_compatible_system_git_from_path() {
+        let root = fixture_path();
+        let system_git = root.join("bin/git");
+        write_fake_git(&system_git, "2.56.1");
 
-        let linked = super::link(&user_data, &state, &external).expect("link explicit Git");
-        assert_eq!(linked.source(), GitProviderSource::Linked);
-        assert_eq!(
-            super::resolve(&user_data, &state)
-                .expect("resolve explicit Git operation")
-                .source(),
-            GitProviderSource::Linked
-        );
+        let search_path = root.join("bin");
+        let selected = super::resolve_from_path(Some(OsStr::new(
+            search_path.to_str().expect("fixture path is UTF-8"),
+        )))
+        .expect("resolve system Git");
+        assert_eq!(selected.path(), system_git);
+        assert_eq!(selected.version(), "2.56.1");
 
-        assert!(super::resolve_managed(&user_data).is_err());
+        fs::remove_dir_all(root).expect("remove Git fixture");
+    }
 
-        write_fake_git(&managed);
-        let selected = super::resolve_managed(&user_data).expect("resolve managed Git");
-        assert_eq!(selected.source(), GitProviderSource::Managed);
-        assert_eq!(selected.path(), managed);
+    #[cfg(unix)]
+    #[test]
+    fn accepts_git_for_windows_dotted_vendor_version() {
+        let root = fixture_path();
+        let system_git = root.join("bin/git");
+        write_fake_git(&system_git, "2.56.1.windows.1");
 
-        fs::remove_dir_all(root).expect("remove Git provider fixture");
+        let selected = super::resolve_from_path(Some(OsStr::new(
+            root.join("bin").to_str().expect("fixture path is UTF-8"),
+        )))
+        .expect("resolve Git for Windows");
+        assert_eq!(selected.path(), system_git);
+        assert_eq!(selected.version(), "2.56.1.windows.1");
+
+        fs::remove_dir_all(root).expect("remove Git fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_system_package_install_when_git_is_absent() {
+        let error = super::resolve_from_path(None).expect_err("empty PATH must not find Git");
+        assert!(error.contains("Install Git"));
+        assert!(error.contains("system-wide"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_system_git_below_supported_minimum() {
+        let root = fixture_path();
+        let system_git = root.join("bin/git");
+        write_fake_git(&system_git, "2.20.0");
+
+        let search_path = root.join("bin");
+        let error = super::resolve_from_path(Some(OsStr::new(
+            search_path.to_str().expect("fixture path is UTF-8"),
+        )))
+        .expect_err("old Git must be rejected");
+        assert!(error.contains("2.30.0"));
+
+        fs::remove_dir_all(root).expect("remove Git fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn skips_incompatible_git_and_uses_next_path_candidate() {
+        let root = fixture_path();
+        let old_bin = root.join("old");
+        let new_bin = root.join("new");
+        let old_git = old_bin.join("git");
+        let new_git = new_bin.join("git");
+        write_fake_git(&old_git, "2.20.0");
+        write_fake_git(&new_git, "2.56.1");
+        let path = std::env::join_paths([old_bin, new_bin]).expect("join fixture PATH");
+
+        let selected = super::resolve_from_path(Some(&path)).expect("resolve later Git");
+        assert_eq!(selected.path(), new_git);
+
+        fs::remove_dir_all(root).expect("remove Git fixture");
     }
 
     #[cfg(unix)]
@@ -435,8 +379,7 @@ mod tests {
     fn provider_output_captures_stdout_and_exit_status() {
         let provider = GitProvider {
             path: PathBuf::from("/bin/sh"),
-            source: GitProviderSource::Environment,
-            user_data_root: PathBuf::new(),
+            version: "2.56.1".to_owned(),
         };
 
         let output = provider
@@ -446,4 +389,5 @@ mod tests {
         assert_eq!(output.stdout, b"provider-output");
         assert_eq!(output.status.code(), Some(7));
     }
+
 }

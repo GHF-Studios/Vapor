@@ -2315,9 +2315,11 @@ mod tests {
         let open_workspace = ClientAction::Workspace(WorkspaceAction::Open {
             root: "/workspace".to_owned(),
         });
-        assert!(session
-            .validate_action_capabilities(&open_workspace)
-            .is_ok());
+        assert!(
+            session
+                .validate_action_capabilities(&open_workspace)
+                .is_ok()
+        );
 
         let release_build = ClientAction::Workspace(WorkspaceAction::RunTool {
             operation: vapor_client_domain::WorkspaceToolOperation::BuildRelease,
@@ -2325,9 +2327,7 @@ mod tests {
             target_triples: Vec::new(),
         });
 
-        assert!(session
-            .validate_action_capabilities(&release_build)
-            .is_ok());
+        assert!(session.validate_action_capabilities(&release_build).is_ok());
 
         session.test_installation_role = Some(InstallationRoleSnapshot {
             role: "player".to_owned(),
@@ -2736,6 +2736,8 @@ mod tests {
     fn use_ready_developer_installation(session: &mut ClientSession) {
         session.test_installation_role = Some(InstallationRoleSnapshot {
             role: "developer".to_owned(),
+            git_ready: true,
+            steamcmd_ready: true,
             rust_ready: true,
             rust_analyzer_ready: true,
             linux_gnu_target_ready: true,

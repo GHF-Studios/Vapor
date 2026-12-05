@@ -336,6 +336,14 @@ pub fn smoke(
                         .root()
                         .join("bin")
                         .join(target)
+                        .join("vapor-steam-provider"),
+                    "staged Linux depot has no target Steam provider binary",
+                )?;
+                require_file(
+                    depot
+                        .root()
+                        .join("bin")
+                        .join(target)
                         .join("libsteam_api.so"),
                     "staged Linux depot has no Steamworks runtime library",
                 )?;
@@ -390,6 +398,14 @@ pub fn smoke(
                         .join(target)
                         .join("vapor-client-service.exe"),
                     "staged Windows depot has no target Vapor Studio service binary",
+                )?;
+                require_file(
+                    depot
+                        .root()
+                        .join("bin")
+                        .join(target)
+                        .join("vapor-steam-provider.exe"),
+                    "staged Windows depot has no target Steam provider binary",
                 )?;
                 require_file(
                     depot

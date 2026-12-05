@@ -193,7 +193,7 @@ fn write_activation_script(
     destination: &Path,
 ) -> Result<(), WorkspaceCommandError> {
     let content = format!(
-        "@echo off\r\nset \"VAPOR_HOME=%~dp0\"\r\nif \"%VAPOR_HOME:~-1%\"==\"\\\" set \"VAPOR_HOME=%VAPOR_HOME:~0,-1%\"\r\nif not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\nif not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%USERPROFILE%\\Vapor\\user-data\"\r\nset \"CARGO_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\cargo\\home\"\r\nset \"RUSTUP_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\home\"\r\nset \"RUSTUP_TOOLCHAIN={}\"\r\nset \"VAPOR_STEAM_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\steamcmd\"\r\nset \"PATH=%VAPOR_HOME%;%VAPOR_HOME%\\bin;%RUSTUP_HOME%\\toolchains\\{}-{}\\bin;%CARGO_HOME%\\bin;%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\bin;%VAPOR_STEAM_HOME%;%PATH%\"\r\n",
+        "@echo off\r\nset \"VAPOR_HOME=%~dp0\"\r\nif \"%VAPOR_HOME:~-1%\"==\"\\\" set \"VAPOR_HOME=%VAPOR_HOME:~0,-1%\"\r\nif not defined LOCALAPPDATA set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\nif not \"%LOCALAPPDATA:~1,2%\"==\":\\\" if not \"%LOCALAPPDATA:~0,2%\"==\"\\\\\" set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\nif not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\nset \"VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\%\"\r\nif not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\nset \"CARGO_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\cargo\\home\"\r\nset \"RUSTUP_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\home\"\r\nset \"RUSTUP_TOOLCHAIN={}\"\r\nset \"VAPOR_STEAM_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\steamcmd\"\r\nset \"PATH=%VAPOR_HOME%;%VAPOR_HOME%\\bin;%RUSTUP_HOME%\\toolchains\\{}-{}\\bin;%CARGO_HOME%\\bin;%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\bin;%VAPOR_STEAM_HOME%;%PATH%\"\r\n",
         toolchain.toolchain.identifier(),
         toolchain.toolchain.identifier(),
         toolchain.host_triple
@@ -213,7 +213,12 @@ VAPOR_HOME=$(CDPATH= cd -- "$(dirname -- "${{BASH_SOURCE:-$0}}")" && pwd)
 export VAPOR_HOME
 case "${{VAPOR_USER_DATA_ROOT:-}}" in
     /*) ;;
-    *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/Vapor/user-data" ;;
+    *)
+        case "${{XDG_DATA_HOME:-}}" in
+            /*) export VAPOR_USER_DATA_ROOT="$XDG_DATA_HOME/vapor" ;;
+            *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/.local/share/vapor" ;;
+        esac
+        ;;
 esac
 export CARGO_HOME="$VAPOR_USER_DATA_ROOT/tools/cargo/home"
 export RUSTUP_HOME="$VAPOR_USER_DATA_ROOT/tools/rustup/home"

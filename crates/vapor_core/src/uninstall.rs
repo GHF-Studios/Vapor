@@ -61,6 +61,8 @@ pub struct UninstallReport {
 /// Read-only preview of every Vapor-owned root the standalone full wipe will remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaporDataErasurePlan {
+    /// Effective managed-data root from the shared product-layout resolver,
+    /// including an absolute `VAPOR_USER_DATA_ROOT` override.
     pub user_data_root: PathBuf,
     /// Existing roots from older Vapor path policies, removed only by the
     /// explicit full-wipe flow.
@@ -93,6 +95,12 @@ pub fn plan_vapor_data_erasure() -> Result<VaporDataErasurePlan, UninstallError>
                 "canonical user-data root is unavailable",
             ),
         })?;
+    plan_vapor_data_erasure_at(user_data_root)
+}
+
+fn plan_vapor_data_erasure_at(
+    user_data_root: PathBuf,
+) -> Result<VaporDataErasurePlan, UninstallError> {
     let user_data_to_remove = preflight_owned_tree(&user_data_root, &[])?;
     let legacy_vapor_roots = existing_legacy_vapor_roots(&user_data_root)?;
     let state = source_state_at_user_data_root(&user_data_root).map_err(UninstallError::Source)?;
@@ -135,11 +143,19 @@ fn existing_legacy_vapor_roots(
         env::var_os("APPDATA").map(PathBuf::from).as_deref(),
         env::var_os("USERPROFILE").map(PathBuf::from).as_deref(),
     );
+    existing_legacy_vapor_roots_from(canonical_user_data_root, &candidates)
+}
+
+fn existing_legacy_vapor_roots_from(
+    canonical_user_data_root: &Path,
+    candidates: &[PathBuf],
+) -> Result<Vec<PathBuf>, UninstallError> {
     let canonical_user_data_root = fs::canonicalize(canonical_user_data_root)
         .unwrap_or_else(|_| canonical_user_data_root.to_path_buf());
     let mut roots = Vec::new();
     for candidate in candidates {
-        if candidate == canonical_user_data_root || candidate.starts_with(&canonical_user_data_root)
+        if candidate == &canonical_user_data_root
+            || candidate.starts_with(&canonical_user_data_root)
         {
             continue;
         }
@@ -148,12 +164,12 @@ fn existing_legacy_vapor_roots(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(source) => {
                 return Err(UninstallError::Io {
-                    path: candidate,
+                    path: candidate.clone(),
                     source,
                 });
             }
         }
-        let Some(root) = preflight_owned_tree(&candidate, &[])? else {
+        let Some(root) = preflight_owned_tree(candidate, &[])? else {
             continue;
         };
         if !roots.iter().any(|existing| existing == &root) {
@@ -361,13 +377,11 @@ pub fn uninstall_installation_for(
     let mut preserved_superworkspace_entries = Vec::new();
 
     if let Some(superworkspace) = &preflight.superworkspace_purge_root {
-        let separately_owned_child =
-            is_shared_vapor_home(superworkspace, &user_data_root).then_some(user_data_root.as_path());
+        let separately_owned_child = is_shared_vapor_home(superworkspace, &user_data_root)
+            .then_some(user_data_root.as_path());
         if erase_all || separately_owned_child.is_some() {
-            let (removed, preserved) = erase_registered_superworkspace(
-                superworkspace,
-                separately_owned_child,
-            )?;
+            let (removed, preserved) =
+                erase_registered_superworkspace(superworkspace, separately_owned_child)?;
             superworkspace_purged = removed;
             preserved_superworkspace_entries = preserved;
         } else {
@@ -486,9 +500,7 @@ fn preflight_registered_superworkspace(
     let workspace =
         VaporSuperworkspace::discover_from(root).map_err(UninstallError::Superworkspace)?;
     for repository in workspace.repositories {
-        if separately_owned_child
-            .is_some_and(|child| path_is_within(&repository.root, child))
-        {
+        if separately_owned_child.is_some_and(|child| path_is_within(&repository.root, child)) {
             continue;
         }
         let repository_root =
@@ -509,9 +521,9 @@ fn preflight_registered_superworkspace(
     Ok(())
 }
 
-/// Preflight a Superworkspace root that may be the canonical Vapor home.
-/// Only the exact `<Vapor home>/user-data` child may overlap it; any other
-/// overlapping ownership root remains unsafe.
+/// Preflight a Superworkspace root that may be the canonical Vapor source home.
+/// Managed data may live outside it; the exact legacy `user-data` child is
+/// retained for compatibility. Any other overlapping ownership root is unsafe.
 fn preflight_superworkspace_root(
     path: &Path,
     user_data_root: &Path,
@@ -569,8 +581,9 @@ fn is_shared_vapor_home_for(
 ) -> bool {
     let data_root =
         fs::canonicalize(user_data_root).unwrap_or_else(|_| user_data_root.to_path_buf());
-    canonical_home == Some(root)
-        && data_root == root.join(vapor_product_layout::USER_DATA_DIRECTORY)
+    let legacy_data_child = root.join(vapor_product_layout::USER_DATA_DIRECTORY);
+    let data_is_separate = !data_root.starts_with(root) && !root.starts_with(&data_root);
+    canonical_home == Some(root) && (data_root == legacy_data_child || data_is_separate)
 }
 
 fn path_is_within(path: &Path, parent: &Path) -> bool {
@@ -595,8 +608,7 @@ fn erase_registered_superworkspace(
         .repositories
         .into_iter()
         .filter(|repository| {
-            !separately_owned_child
-                .is_some_and(|child| path_is_within(&repository.root, child))
+            !separately_owned_child.is_some_and(|child| path_is_within(&repository.root, child))
         })
         .collect::<Vec<_>>();
     // Container repositories can contain registered source repositories as
@@ -877,9 +889,7 @@ fn preview_superworkspace_erasure(
         VaporSuperworkspace::discover_from(root).map_err(UninstallError::Superworkspace)?;
     let mut repositories = Vec::new();
     for repository in workspace.repositories {
-        if separately_owned_child
-            .is_some_and(|child| path_is_within(&repository.root, child))
-        {
+        if separately_owned_child.is_some_and(|child| path_is_within(&repository.root, child)) {
             continue;
         }
         let canonical =
@@ -1001,9 +1011,7 @@ fn preflight_registered_superworkspace_paths(
     let workspace =
         VaporSuperworkspace::discover_from(root).map_err(UninstallError::Superworkspace)?;
     for repository in workspace.repositories {
-        if separately_owned_child
-            .is_some_and(|child| path_is_within(&repository.root, child))
-        {
+        if separately_owned_child.is_some_and(|child| path_is_within(&repository.root, child)) {
             continue;
         }
         let repository_root =
@@ -1610,7 +1618,6 @@ fn ensure_superworkspace_purge_safe(
                 verify_managed_superworkspace_checkout(
                     repository_name,
                     &repository_path,
-                    installation,
                     &mut git,
                 )?;
             }
@@ -1624,7 +1631,7 @@ fn ensure_superworkspace_purge_safe(
             return Err(UninstallError::UnsafeSuperworkspaceEntry { path });
         }
 
-        verify_managed_superworkspace_checkout(name, &path, installation, &mut git)?;
+        verify_managed_superworkspace_checkout(name, &path, &mut git)?;
     }
 
     Ok(())
@@ -1633,17 +1640,16 @@ fn ensure_superworkspace_purge_safe(
 fn verify_managed_superworkspace_checkout(
     name: &str,
     path: &Path,
-    installation: &VaporInstallation,
     git: &mut Option<GitProvider>,
 ) -> Result<(), UninstallError> {
     if git.is_none() {
         *git = Some(
-            git_provider::resolve(&installation.user_data_root(), &installation.state_root())
+            git_provider::resolve()
                 .map_err(UninstallError::GitProviderUnavailable)?,
         );
     }
     let provider = git.as_ref().ok_or_else(|| UninstallError::UnsafeSource {
-        message: "Git provider resolution produced no provider".to_owned(),
+        message: "system Git resolution produced no provider".to_owned(),
     })?;
     ensure_expected_origin(name, path, provider)?;
     ensure_source_checkout_safe(name, path, provider)
@@ -2116,7 +2122,7 @@ impl fmt::Display for UninstallError {
             Self::UnsafeSource { message } => formatter.write_str(message),
             Self::GitProviderUnavailable(message) => write!(
                 formatter,
-                "cannot verify source safety without Vapor's Git provider: {message}"
+                "cannot verify source safety without compatible system Git: {message}"
             ),
             Self::MalformedProfileBlock { path } => write!(
                 formatter,
@@ -2404,18 +2410,25 @@ mod tests {
     }
 
     #[test]
-    fn only_the_fixed_user_data_child_is_nested_in_the_canonical_home() {
+    fn canonical_home_supports_separate_data_and_exact_legacy_child() {
         let root = Path::new("/users/example/Vapor");
-        let data = root.join("user-data");
-        assert!(is_shared_vapor_home_for(root, &data, Some(root)));
+        let legacy_data = root.join("user-data");
+        let separate_data = Path::new("/users/example/.local/share/vapor");
+        assert!(is_shared_vapor_home_for(root, &legacy_data, Some(root)));
+        assert!(is_shared_vapor_home_for(root, separate_data, Some(root)));
         assert!(!is_shared_vapor_home_for(
             &root.join("sources"),
-            &data,
+            &legacy_data,
             Some(root)
         ));
         assert!(!is_shared_vapor_home_for(
             root,
             &root.join("other-data"),
+            Some(root)
+        ));
+        assert!(!is_shared_vapor_home_for(
+            root,
+            root.parent().unwrap(),
             Some(root)
         ));
     }
@@ -2455,6 +2468,53 @@ mod tests {
                 PathBuf::from("C:/Users/player/AppData/Roaming/Vapor"),
             ]
         );
+    }
+
+    #[test]
+    fn full_erase_preview_lists_the_effective_data_root_and_keeps_existing_legacy_roots() {
+        let base = std::env::temp_dir().join(format!(
+            "vapor-erase-preview-roots-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ));
+        let effective_root = base.join("override-data");
+        let home = base.join("home");
+        let legacy_data = home.join(".local/share/vapor");
+        let legacy_config = home.join(".config/Vapor");
+        std::fs::create_dir_all(&effective_root).expect("create effective override root");
+        std::fs::create_dir_all(&legacy_data).expect("create legacy data root");
+        std::fs::create_dir_all(&legacy_config).expect("create legacy config root");
+
+        let plan = super::plan_vapor_data_erasure_at(effective_root.clone())
+            .expect("preview effective override root");
+        assert_eq!(
+            plan.user_data_root,
+            std::fs::canonicalize(&effective_root).expect("canonical effective root")
+        );
+
+        let legacy_candidates = super::legacy_vapor_root_candidates(
+            false,
+            Some(Path::new("relative-xdg-data")),
+            Some(Path::new("relative-xdg-config")),
+            Some(&home),
+            None,
+            None,
+            None,
+        );
+        let existing_legacy =
+            super::existing_legacy_vapor_roots_from(&effective_root, &legacy_candidates)
+                .expect("retain existing roots from the historical Linux layout");
+        assert_eq!(
+            existing_legacy,
+            vec![
+                std::fs::canonicalize(&legacy_data).expect("canonical legacy data"),
+                std::fs::canonicalize(&legacy_config).expect("canonical legacy config"),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(base);
     }
 
     #[cfg(unix)]

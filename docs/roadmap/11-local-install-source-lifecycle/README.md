@@ -16,11 +16,11 @@ Steam. Steam remains an optional Loo Cast distribution and launch path. The
 Player path does not install Rust, Git, source checkouts, or Build Cache
 artifacts.
 
-Developer is a separate local role that is intended to provision the complete
-Vapor-managed toolchain and source workspace. The standalone setup surface is
-intended to own role changes and repair; source acquisition uses Vapor's
-provider boundary. This path is not yet blank-machine complete: Vapor #4 still
-gates distributable managed Git and source bootstrap. The current installed
+Developer is a separate local role that provisions the Vapor-managed toolchain
+and source workspace, with compatible system Git as a host prerequisite. The
+standalone setup surface owns role changes and repair; source acquisition uses
+Vapor's system-Git provider boundary. This path is not yet blank-machine
+complete: Vapor #4 still tracks source bootstrap and system-Git readiness. The current installed
 release and candidate packages also have different levels of lifecycle
 evidence; see Vapor-Client #3 for the published version and outstanding
 Windows/Linux checks.
@@ -73,11 +73,12 @@ paths and preserves unrelated neighboring files. Verify the exact current
 behavior against the standalone setup implementation before changing those
 contracts.
 
-The remaining Developer bootstrap limitation is managed-tool distribution,
-especially Git and clean-machine source acquisition (Vapor #4). It is not a
-Player install gate. Do not describe Developer setup as fully self-hosting
-until the pinned managed Git payload clears its platform-specific source,
-component, and redistribution gates and the blank-machine flow is verified.
+Git is a host prerequisite, not a Vapor-distributed tool. Developer setup
+requires compatible system Git on `PATH`; Vapor reports the OS package-manager
+install path and stops when Git is missing or incompatible. This is not a
+Player install gate. Other declared-component and clean-machine bootstrap
+gates remain to be verified before describing Developer setup as fully
+self-hosting.
 
 ## Execution ledger
 
@@ -86,8 +87,8 @@ component, and redistribution gates and the blank-machine flow is verified.
 - [ ] Publish the standalone setup path and verify its clean Windows/Linux
   install, update, repair, ordinary removal, and explicit erase-all flows
   (Vapor-Client #3).
-- [ ] Complete managed Git distribution and blank-machine Developer source
-  bootstrap on supported platforms (Vapor #4).
+- [ ] Complete blank-machine Developer source bootstrap on supported
+  platforms, including the system-Git missing/incompatible guidance (Vapor #4).
 - [ ] Prove the optional shared signed Cargo snapshot for Developer setup and
   ephemeral CI, including measured cross-machine reuse and cold-build fallback
   (Vapor-Client #12; Platform #3).

@@ -4015,6 +4015,8 @@ dependencies = [
  "vapor_client_provider",
  "vapor_core",
  "vapor_steam",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -4154,7 +4156,19 @@ dependencies = [
 name = "vapor_steam"
 version = "0.5.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "vapor_core",
+]
+
+[[package]]
+name = "vapor_steam_provider"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
  "steamworks",
+ "vapor_core",
+ "vapor_steam",
 ]
 
 [[package]]
