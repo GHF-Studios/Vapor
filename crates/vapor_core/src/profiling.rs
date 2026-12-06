@@ -254,7 +254,7 @@ pub fn analyze_profile_trace(
     }
 
     let installation = VaporInstallation::discover()?;
-    let tracy = ManagedTracyToolset::discover(&installation.root)?;
+    let tracy = ManagedTracyToolset::discover_for_installation(&installation)?;
     let csvexport = tracy.csvexport_executable()?;
     let mut command = crate::managed_process::background_command(csvexport);
     command.arg("-u").arg("-s").arg("\t");

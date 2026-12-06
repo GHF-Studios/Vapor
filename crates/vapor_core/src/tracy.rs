@@ -10,8 +10,8 @@
 use crate::{
     DisplayServer, HostCapability, HostEnvironment, HostOperatingSystem, HostTarget,
     ManagedToolActivationPolicy, ManagedToolError, ManagedToolRequest, ManagedToolStage,
-    ManagedToolValidationError, ReleaseAssetStatus, download_verified_github_release_asset,
-    github_release_client,
+    ManagedToolValidationError, ReleaseAssetStatus, VaporInstallation,
+    download_verified_github_release_asset, github_release_client,
 };
 use reqwest::blocking::Client;
 use std::fmt;
@@ -64,6 +64,11 @@ pub struct ManagedTracyRepair {
 }
 
 impl ManagedTracyToolset {
+    /// Discover the Tracy tools for the User Data tree owned by an installation.
+    pub fn discover_for_installation(installation: &VaporInstallation) -> Result<Self, TracyError> {
+        Self::discover(&installation.user_data_root())
+    }
+
     pub fn discover(user_data_root: &Path) -> Result<Self, TracyError> {
         let environment =
             HostEnvironment::current().map_err(|error| TracyError::message(error.to_string()))?;
@@ -848,6 +853,31 @@ impl std::error::Error for TracyError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn installation_discovery_places_tracy_under_user_data_not_app_home() {
+        let temporary = tempfile::tempdir().unwrap();
+        let app_home = temporary.path().join("app-home");
+        let user_data = temporary.path().join("user-data");
+        let installation = VaporInstallation::initialize_home(&app_home)
+            .unwrap()
+            .with_test_user_data_root(user_data.clone());
+
+        let tracy = ManagedTracyToolset::discover_for_installation(&installation).unwrap();
+
+        assert!(tracy.profiler.starts_with(user_data.join("tools/tracy")));
+        assert!(
+            tracy
+                .csvexport
+                .starts_with(user_data.join("tools/tracy-analysis"))
+        );
+        assert!(!tracy.profiler.starts_with(app_home.join("tools/tracy")));
+        assert!(
+            !tracy
+                .csvexport
+                .starts_with(app_home.join("tools/tracy-analysis"))
+        );
+    }
 
     #[test]
     fn tracy_payload_requires_profiler_and_license() {

@@ -82,7 +82,7 @@ impl DeveloperEnvironment {
         let build_toolchain = BuildToolchain::discover().map_err(map_build_toolchain_error)?;
         let installation = build_toolchain.installation.clone();
         let steamcmd = ManagedSteamCmd::discover(&installation);
-        let tracy = ManagedTracyToolset::discover(&installation.root)
+        let tracy = ManagedTracyToolset::discover_for_installation(&installation)
             .map_err(DeveloperEnvironmentError::Tracy)?;
         Ok(Self {
             installation,
@@ -99,7 +99,7 @@ impl DeveloperEnvironment {
         let build_toolchain = BuildToolchain::discover_for_installation(installation)
             .map_err(map_build_toolchain_error)?;
         let steamcmd = ManagedSteamCmd::discover(installation);
-        let tracy = ManagedTracyToolset::discover(&installation.root)
+        let tracy = ManagedTracyToolset::discover_for_installation(installation)
             .map_err(DeveloperEnvironmentError::Tracy)?;
         Ok(Self {
             installation: installation.clone(),
