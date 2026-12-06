@@ -190,11 +190,12 @@ pub use source::{
 
 pub use setup_profile::{
     DerivedDataInventory, DeveloperSetupInventory, DirtyTreeSummary, HostIdentity,
-    InstallationInventory, IntegrationInventory, ManagedToolInventory, PortableDerivedData,
-    PortableDeveloperSetupProfile, PortableManagedTool, PortableRepositoryPin,
-    PortableSuperworkspaceProfile, RepositoryInventory, RoleInventory, SetupProfileError,
-    SetupRoots, SourceInventory, SourceReference, ToolchainInventory, inspect_developer_setup,
-    portable_developer_setup_profile, validate_portable_developer_setup_profile,
+    HostPrerequisiteInventory, InstallationInventory, IntegrationInventory, ManagedToolInventory,
+    PortableDerivedData, PortableDeveloperSetupProfile, PortableHostPrerequisite,
+    PortableManagedTool, PortableRepositoryPin, PortableSuperworkspaceProfile, RepositoryInventory,
+    RoleInventory, SetupProfileError, SetupRoots, SourceInventory, SourceReference,
+    ToolchainInventory, inspect_developer_setup, portable_developer_setup_profile,
+    validate_portable_developer_setup_profile,
 };
 
 pub use setup_restore::{

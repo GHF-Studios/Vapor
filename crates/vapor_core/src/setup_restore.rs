@@ -113,6 +113,31 @@ fn version_observation_notes(
         if exported_tool.provider == "rust-toolchain" {
             continue;
         }
+        // Schema 3 historically stored system Git in `managed_tools`; compare
+        // it to the current host observation rather than claiming Vapor owns it.
+        if exported.schema == 3 && exported_tool.provider == "git" {
+            let current_git = current
+                .host_prerequisites
+                .iter()
+                .find(|prerequisite| prerequisite.provider == "git");
+            if let Some(current_git) = current_git {
+                if exported_tool.installed_on_export_host == Some(true)
+                    && current_git.installed_on_export_host == Some(false)
+                {
+                    notes.push(
+                        "system Git: recorded as available in the exported profile but is missing on this host"
+                            .to_owned(),
+                    );
+                }
+                compare_observed_version(
+                    &mut notes,
+                    "system Git",
+                    exported_tool.version.as_deref(),
+                    current_git.version.as_deref(),
+                );
+            }
+            continue;
+        }
         let Some(current_tool) = current
             .managed_tools
             .iter()
@@ -143,6 +168,36 @@ fn version_observation_notes(
             exported_tool.version.as_deref(),
             current_tool.version.as_deref(),
         );
+    }
+
+    for exported_prerequisite in &exported.host_prerequisites {
+        let current_prerequisite = current
+            .host_prerequisites
+            .iter()
+            .find(|prerequisite| prerequisite.provider == exported_prerequisite.provider);
+        if let Some(current_prerequisite) = current_prerequisite {
+            if exported_prerequisite.installed_on_export_host == Some(true)
+                && current_prerequisite.installed_on_export_host == Some(false)
+            {
+                notes.push(format!(
+                    "{}: recorded as available in the exported profile but is missing on this host",
+                    exported_prerequisite.provider
+                ));
+            }
+            compare_observed_version(
+                &mut notes,
+                &format!("{} host prerequisite", exported_prerequisite.provider),
+                exported_prerequisite.version.as_deref(),
+                current_prerequisite.version.as_deref(),
+            );
+        } else if exported_prerequisite.version.is_some()
+            || exported_prerequisite.installed_on_export_host == Some(true)
+        {
+            notes.push(format!(
+                "{} host prerequisite: current observation unavailable after restore",
+                exported_prerequisite.provider
+            ));
+        }
     }
 
     notes
@@ -1070,8 +1125,9 @@ mod tests {
         verify_repository_pins, version_observation_notes,
     };
     use crate::{
-        PortableDeveloperSetupProfile, PortableManagedTool, PortableRepositoryPin,
-        PortableSuperworkspaceProfile, ToolchainInventory, VaporInstallation,
+        PortableDeveloperSetupProfile, PortableHostPrerequisite, PortableManagedTool,
+        PortableRepositoryPin, PortableSuperworkspaceProfile, ToolchainInventory,
+        VaporInstallation,
     };
     use std::fs;
     use std::net::{TcpListener, TcpStream};
@@ -1153,6 +1209,7 @@ mod tests {
                 registered_sources: Vec::new(),
                 active_source: None,
             }),
+            host_prerequisites: Vec::<PortableHostPrerequisite>::new(),
             managed_tools: Vec::new(),
             derived_data: Vec::new(),
             diagnostics: Vec::new(),
@@ -1221,6 +1278,49 @@ mod tests {
         assert!(notes[0].contains("steamcmd"));
         assert!(notes[0].contains("provider is not present in the current inventory"));
         assert!(notes[0].contains("unavailable after restore"));
+    }
+
+    #[test]
+    fn restore_version_notes_treat_git_from_legacy_profiles_as_a_host_prerequisite() {
+        let mut exported = profile("developer");
+        exported.managed_tools.push(PortableManagedTool {
+            provider: "git".to_owned(),
+            version: Some("2.55.0".to_owned()),
+            installed_on_export_host: Some(true),
+        });
+        let mut current = profile("developer");
+        current.host_prerequisites.push(PortableHostPrerequisite {
+            provider: "git".to_owned(),
+            version: Some("2.56.0".to_owned()),
+            installed_on_export_host: Some(true),
+        });
+
+        let notes = version_observation_notes(&exported, &current);
+
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].starts_with("system Git:"));
+        assert!(notes[0].contains("2.55.0"));
+        assert!(notes[0].contains("2.56.0"));
+    }
+
+    #[test]
+    fn restore_version_notes_compare_new_host_prerequisite_observations() {
+        let mut exported = profile("developer");
+        exported.schema = 4;
+        exported.host_prerequisites.push(PortableHostPrerequisite {
+            provider: "git".to_owned(),
+            version: Some("2.56.0".to_owned()),
+            installed_on_export_host: Some(true),
+        });
+        let mut current = exported.clone();
+        current.host_prerequisites[0].version = Some("2.57.0".to_owned());
+
+        let notes = version_observation_notes(&exported, &current);
+
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("git host prerequisite"));
+        assert!(notes[0].contains("2.56.0"));
+        assert!(notes[0].contains("2.57.0"));
     }
 
     #[test]

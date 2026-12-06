@@ -18,8 +18,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const PROFILE_SCHEMA: u32 = 3;
-const PORTABLE_PROFILE_SCHEMA: u32 = 3;
+const PROFILE_SCHEMA: u32 = 4;
+const PORTABLE_PROFILE_SCHEMA: u32 = 4;
+const LEGACY_PORTABLE_PROFILE_SCHEMA: u32 = 3;
 
 /// A point-in-time, non-secret description of the current Vapor setup.
 #[derive(Debug, Clone, Serialize)]
@@ -30,6 +31,7 @@ pub struct DeveloperSetupInventory {
     pub installation: InstallationInventory,
     pub role: RoleInventory,
     pub sources: SourceInventory,
+    pub host_prerequisites: Vec<HostPrerequisiteInventory>,
     pub managed_tools: Vec<ManagedToolInventory>,
     pub integrations: IntegrationInventory,
     pub derived_data: Vec<DerivedDataInventory>,
@@ -50,6 +52,8 @@ pub struct PortableDeveloperSetupProfile {
     pub toolchain_pin: Option<ToolchainInventory>,
     pub sources_complete: bool,
     pub superworkspace: Option<PortableSuperworkspaceProfile>,
+    #[serde(default)]
+    pub host_prerequisites: Vec<PortableHostPrerequisite>,
     pub managed_tools: Vec<PortableManagedTool>,
     pub derived_data: Vec<PortableDerivedData>,
     pub diagnostics: Vec<String>,
@@ -81,6 +85,13 @@ pub struct PortableRepositoryPin {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PortableManagedTool {
+    pub provider: String,
+    pub version: Option<String>,
+    pub installed_on_export_host: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PortableHostPrerequisite {
     pub provider: String,
     pub version: Option<String>,
     pub installed_on_export_host: Option<bool>,
@@ -195,6 +206,14 @@ pub struct DirtyTreeSummary {
     pub dirty: bool,
     pub changed_entries: usize,
     pub untracked_entries: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HostPrerequisiteInventory {
+    pub provider: String,
+    pub installed: Option<bool>,
+    pub version: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -316,6 +335,7 @@ pub fn inspect_developer_setup(
         .and_then(|version| product.release_root(version).ok())
         .is_some_and(|root| root.is_dir());
 
+    let host_prerequisites = inspect_host_prerequisites();
     let tools = inspect_managed_tools(installation, &data_layout, toolchain_pin.as_ref());
     let integrations = inspect_integrations(&user_data);
     let derived_data = vec![
@@ -381,6 +401,7 @@ pub fn inspect_developer_setup(
             repositories,
             complete: source_complete,
         },
+        host_prerequisites,
         managed_tools: tools,
         integrations,
         derived_data,
@@ -449,6 +470,15 @@ pub fn portable_developer_setup_profile(
         toolchain_pin: inventory.installation.toolchain_pin.clone(),
         sources_complete,
         superworkspace,
+        host_prerequisites: inventory
+            .host_prerequisites
+            .iter()
+            .map(|requirement| PortableHostPrerequisite {
+                provider: requirement.provider.clone(),
+                version: requirement.version.clone(),
+                installed_on_export_host: requirement.installed,
+            })
+            .collect(),
         managed_tools: inventory
             .managed_tools
             .iter()
@@ -476,9 +506,12 @@ pub fn portable_developer_setup_profile(
 pub fn validate_portable_developer_setup_profile(
     profile: &PortableDeveloperSetupProfile,
 ) -> Result<(), SetupProfileError> {
-    if profile.schema != PORTABLE_PROFILE_SCHEMA {
+    if !matches!(
+        profile.schema,
+        LEGACY_PORTABLE_PROFILE_SCHEMA | PORTABLE_PROFILE_SCHEMA
+    ) {
         return Err(SetupProfileError::new(format!(
-            "unsupported portable setup profile schema {}; expected {PORTABLE_PROFILE_SCHEMA}",
+            "unsupported portable setup profile schema {}; expected {LEGACY_PORTABLE_PROFILE_SCHEMA} or {PORTABLE_PROFILE_SCHEMA}",
             profile.schema
         )));
     }
@@ -896,18 +929,6 @@ fn inspect_managed_tools(
     toolchain_pin: Option<&ToolchainInventory>,
 ) -> Vec<ManagedToolInventory> {
     let mut result = Vec::new();
-    let (git_installed, git_version, git_detail) = match crate::git_provider::resolve() {
-        Ok(provider) => (true, Some(provider.version().to_owned()), None),
-        Err(error) => (false, None, Some(error)),
-    };
-    result.push(ManagedToolInventory {
-        provider: "git".to_owned(),
-        installed: Some(git_installed),
-        version: git_version,
-        managed_path: None,
-        detail: git_detail,
-    });
-
     let steamcmd = crate::ManagedSteamCmd::discover_for_user_data(layout.root());
     result.push(ManagedToolInventory {
         provider: "steamcmd".to_owned(),
@@ -1010,6 +1031,19 @@ fn inspect_managed_tools(
         });
     }
     result
+}
+
+fn inspect_host_prerequisites() -> Vec<HostPrerequisiteInventory> {
+    let (installed, version, detail) = match crate::git_provider::resolve() {
+        Ok(provider) => (Some(true), Some(provider.version().to_owned()), None),
+        Err(error) => (Some(false), None, Some(error)),
+    };
+    vec![HostPrerequisiteInventory {
+        provider: "git".to_owned(),
+        installed,
+        version,
+        detail,
+    }]
 }
 
 fn inspect_integrations(user_data: &Path) -> IntegrationInventory {
@@ -1782,6 +1816,7 @@ mod tests {
                 registered_sources: vec!["sources/Vapor-Client".to_owned()],
                 active_source: Some("sources/Vapor-Client".to_owned()),
             }),
+            host_prerequisites: Vec::new(),
             managed_tools: Vec::new(),
             derived_data: Vec::new(),
             diagnostics: Vec::new(),
@@ -1789,9 +1824,104 @@ mod tests {
     }
 
     #[test]
+    fn portable_profile_does_not_export_host_git_as_a_managed_tool() {
+        let inventory = super::DeveloperSetupInventory {
+            schema: super::PROFILE_SCHEMA,
+            host: super::HostIdentity {
+                operating_system: "linux".to_owned(),
+                architecture: "x86_64".to_owned(),
+                abi: "gnu".to_owned(),
+                target_triple: "x86_64-unknown-linux-gnu".to_owned(),
+            },
+            roots: SetupRoots {
+                app_instance_root: PathBuf::from("/tmp/app"),
+                user_data: PathBuf::from("/tmp/vapor"),
+                state: PathBuf::from("/tmp/vapor/state"),
+                superworkspace: Some(PathBuf::from("/tmp/workspace")),
+                sources: Some(PathBuf::from("/tmp/workspace/sources")),
+                cargo_home: PathBuf::from("/tmp/vapor/tools/cargo"),
+                rustup_home: PathBuf::from("/tmp/vapor/tools/rustup"),
+                cargo_targets: PathBuf::from("/tmp/vapor/targets"),
+                build_cache: PathBuf::from("/tmp/vapor/cache/build"),
+                output: PathBuf::from("/tmp/vapor/output"),
+                app_releases: PathBuf::from("/tmp/vapor/apps/vapor/releases"),
+            },
+            installation: super::InstallationInventory {
+                resolution_source: "test".to_owned(),
+                active_release: None,
+                active_release_present: false,
+                toolchain_pin: None,
+            },
+            role: super::RoleInventory {
+                role: "developer".to_owned(),
+                state_present: true,
+                valid: true,
+            },
+            sources: super::SourceInventory {
+                registered_superworkspace: Some(PathBuf::from("/tmp/workspace")),
+                active_source: None,
+                known_source_count: 0,
+                registered_sources: Vec::new(),
+                repositories: Vec::new(),
+                complete: true,
+            },
+            host_prerequisites: vec![super::HostPrerequisiteInventory {
+                provider: "git".to_owned(),
+                installed: Some(true),
+                version: Some("2.56.0".to_owned()),
+                detail: None,
+            }],
+            managed_tools: vec![super::ManagedToolInventory {
+                provider: "steamcmd".to_owned(),
+                installed: Some(true),
+                version: None,
+                managed_path: Some("tools/steamcmd".to_owned()),
+                detail: None,
+            }],
+            integrations: super::IntegrationInventory {
+                platform_ssh_state_root: PathBuf::from("/tmp/vapor/ssh"),
+                platform_ssh_private_key_present: false,
+                platform_ssh_public_key_present: false,
+                platform_known_hosts_present: false,
+            },
+            derived_data: Vec::new(),
+            diagnostics: Vec::new(),
+        };
+
+        let profile = super::portable_developer_setup_profile(&inventory);
+
+        assert_eq!(
+            profile
+                .managed_tools
+                .iter()
+                .map(|tool| tool.provider.as_str())
+                .collect::<Vec<_>>(),
+            ["steamcmd"]
+        );
+        assert_eq!(profile.host_prerequisites[0].provider, "git");
+    }
+
+    #[test]
     fn portable_setup_restore_validation_accepts_complete_relative_pins() {
         validate_portable_developer_setup_profile(&portable_profile())
             .expect("complete portable profile is restorable");
+    }
+
+    #[test]
+    fn portable_setup_restore_accepts_schema_three_profiles_without_host_prerequisites() {
+        let mut legacy_json = serde_json::to_value(portable_profile()).unwrap();
+        legacy_json["schema"] = serde_json::json!(3);
+        legacy_json
+            .as_object_mut()
+            .unwrap()
+            .remove("host_prerequisites");
+
+        let legacy: PortableDeveloperSetupProfile =
+            serde_json::from_value(legacy_json).expect("schema 3 profile remains readable");
+
+        assert!(legacy.host_prerequisites.is_empty());
+        validate_portable_developer_setup_profile(&legacy)
+            .expect("legacy complete profile remains restorable");
     }
 
     #[test]
