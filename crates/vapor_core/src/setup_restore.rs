@@ -1034,7 +1034,61 @@ mod tests {
         PortableSuperworkspaceProfile, ToolchainInventory, VaporInstallation,
     };
     use std::fs;
+    use std::net::{TcpListener, TcpStream};
     use std::path::{Path, PathBuf};
+    use std::process::{Child, Command, Stdio};
+    use std::time::Duration;
+
+    struct GitDaemon {
+        child: Child,
+        address: String,
+    }
+
+    impl GitDaemon {
+        fn start(git: &crate::git_provider::GitProvider, base_path: &Path) -> Self {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).expect("reserve a local port");
+            let port = listener.local_addr().expect("read reserved port").port();
+            drop(listener);
+
+            let mut child = Command::new(git.path())
+                .arg("daemon")
+                .arg("--reuseaddr")
+                .arg("--export-all")
+                .arg("--listen=127.0.0.1")
+                .arg(format!("--port={port}"))
+                .arg(format!("--base-path={}", base_path.display()))
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("start local Git daemon");
+            let address = format!("127.0.0.1:{port}");
+
+            for _ in 0..100 {
+                if TcpStream::connect(&address).is_ok() {
+                    return Self { child, address };
+                }
+                assert!(
+                    child.try_wait().expect("check Git daemon").is_none(),
+                    "Git daemon exited before accepting connections"
+                );
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("Git daemon did not accept loopback connections");
+        }
+
+        fn remote(&self, repository: &str) -> String {
+            format!("git://{}/{repository}.git", self.address)
+        }
+    }
+
+    impl Drop for GitDaemon {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
 
     fn pin(path: &str, commit: char, expected_commit: Option<char>) -> PortableRepositoryPin {
         PortableRepositoryPin {
@@ -1446,6 +1500,234 @@ mod tests {
         assert!(repeated.restored_source_roots.is_empty());
         assert_eq!(repeated.preserved_source_roots.len(), 1);
         assert!(!repeated.preserved_source_roots[0].has_local_changes);
+    }
+
+    #[test]
+    fn production_clone_restores_observed_submodule_commit_over_parent_gitlink() {
+        let temporary = tempfile::tempdir().expect("temporary restore root");
+        let git = crate::git_provider::resolve().expect("system Git is available for tests");
+        let child_source = temporary.path().join("child-source");
+        let child_remote = temporary.path().join("child.git");
+        let parent_source = temporary.path().join("parent-source");
+        let parent_remote = temporary.path().join("parent.git");
+        let restored = temporary.path().join("restored-client");
+
+        let child_source_text = child_source.to_string_lossy().into_owned();
+        super::run_git(
+            &git,
+            ["init", "--initial-branch=main", child_source_text.as_str()],
+        )
+        .expect("initialize child repository");
+        for (key, value) in [
+            ("user.name", "Vapor Test"),
+            ("user.email", "vapor-test@example.invalid"),
+        ] {
+            super::run_git(
+                &git,
+                ["-C", child_source_text.as_str(), "config", key, value],
+            )
+            .expect("configure child repository identity");
+        }
+        fs::write(child_source.join("README.md"), "parent-declared commit\n")
+            .expect("write parent-declared child content");
+        super::run_git(&git, ["-C", child_source_text.as_str(), "add", "README.md"])
+            .expect("stage parent-declared child content");
+        super::run_git(
+            &git,
+            ["-C", child_source_text.as_str(), "commit", "-m", "child baseline"],
+        )
+        .expect("commit parent-declared child content");
+        let expected_child_commit = git
+            .run_output_for_identity([
+                "-C",
+                child_source_text.as_str(),
+                "rev-parse",
+                "HEAD",
+            ])
+            .expect("read parent-declared child commit");
+        assert!(expected_child_commit.status.success());
+        let expected_child_commit = String::from_utf8_lossy(&expected_child_commit.stdout)
+            .trim()
+            .to_owned();
+
+        fs::write(child_source.join("README.md"), "exported observed commit\n")
+            .expect("write exported child content");
+        super::run_git(&git, ["-C", child_source_text.as_str(), "add", "README.md"])
+            .expect("stage exported child content");
+        super::run_git(
+            &git,
+            ["-C", child_source_text.as_str(), "commit", "-m", "child observed"],
+        )
+        .expect("commit exported child content");
+        let observed_child_commit = git
+            .run_output_for_identity([
+                "-C",
+                child_source_text.as_str(),
+                "rev-parse",
+                "HEAD",
+            ])
+            .expect("read exported child commit");
+        assert!(observed_child_commit.status.success());
+        let observed_child_commit = String::from_utf8_lossy(&observed_child_commit.stdout)
+            .trim()
+            .to_owned();
+
+        let child_remote_path = child_remote.to_string_lossy().into_owned();
+        super::run_git(
+            &git,
+            [
+                "clone",
+                "--bare",
+                "--",
+                child_source_text.as_str(),
+                child_remote_path.as_str(),
+            ],
+        )
+        .expect("create child bare remote");
+        let git_daemon = GitDaemon::start(&git, temporary.path());
+        let child_remote_text = git_daemon.remote("child");
+
+        let parent_source_text = parent_source.to_string_lossy().into_owned();
+        super::run_git(
+            &git,
+            ["init", "--initial-branch=main", parent_source_text.as_str()],
+        )
+        .expect("initialize parent repository");
+        for (key, value) in [
+            ("user.name", "Vapor Test"),
+            ("user.email", "vapor-test@example.invalid"),
+        ] {
+            super::run_git(
+                &git,
+                ["-C", parent_source_text.as_str(), "config", key, value],
+            )
+            .expect("configure parent repository identity");
+        }
+        super::run_git(
+            &git,
+            [
+                "-C",
+                parent_source_text.as_str(),
+                "submodule",
+                "add",
+                "--",
+                child_remote_text.as_str(),
+                "Child",
+            ],
+        )
+        .expect("add child submodule");
+        let child_checkout = parent_source.join("Child").to_string_lossy().into_owned();
+        super::run_git(
+            &git,
+            [
+                "-C",
+                child_checkout.as_str(),
+                "checkout",
+                "--detach",
+                expected_child_commit.as_str(),
+            ],
+        )
+        .expect("set the parent-declared child commit");
+        super::run_git(
+            &git,
+            ["-C", parent_source_text.as_str(), "add", ".gitmodules", "Child"],
+        )
+        .expect("stage parent submodule declaration");
+        super::run_git(
+            &git,
+            ["-C", parent_source_text.as_str(), "commit", "-m", "parent baseline"],
+        )
+        .expect("commit parent repository");
+        let parent_commit = git
+            .run_output_for_identity([
+                "-C",
+                parent_source_text.as_str(),
+                "rev-parse",
+                "HEAD",
+            ])
+            .expect("read parent commit");
+        assert!(parent_commit.status.success());
+        let parent_commit = String::from_utf8_lossy(&parent_commit.stdout)
+            .trim()
+            .to_owned();
+        let parent_remote_path = parent_remote.to_string_lossy().into_owned();
+        super::run_git(
+            &git,
+            [
+                "clone",
+                "--bare",
+                "--",
+                parent_source_text.as_str(),
+                parent_remote_path.as_str(),
+            ],
+        )
+        .expect("create parent bare remote");
+        let parent_remote_text = git_daemon.remote("parent");
+
+        let mut repository = pin("sources/client", 'a', None);
+        repository.remote_url = Some(parent_remote_text);
+        repository.commit = Some(parent_commit);
+        repository.submodules.push(PortableRepositoryPin {
+            relative_path: "sources/client/Child".to_owned(),
+            remote_url: Some(child_remote_text),
+            commit: Some(observed_child_commit.clone()),
+            expected_commit: Some(expected_child_commit),
+            local_changes_excluded: false,
+            submodules: Vec::new(),
+        });
+
+        super::clone_repository(
+            &git,
+            repository.remote_url.as_deref().unwrap(),
+            repository.commit.as_deref().unwrap(),
+            &restored,
+            &repository,
+        )
+        .expect("production clone must restore the observed child commit");
+
+        let parent_head = git
+            .run_output_for_identity([
+                "-C",
+                restored.to_str().unwrap(),
+                "rev-parse",
+                "HEAD",
+            ])
+            .expect("inspect restored parent commit");
+        assert!(parent_head.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&parent_head.stdout).trim(),
+            repository.commit.as_deref().unwrap()
+        );
+
+        let restored_child = restored.join("Child");
+        let child_head = git
+            .run_output_for_identity([
+                "-C",
+                restored_child.to_str().unwrap(),
+                "rev-parse",
+                "HEAD",
+            ])
+            .expect("inspect restored child commit");
+        assert!(child_head.status.success());
+        assert_eq!(
+            String::from_utf8_lossy(&child_head.stdout).trim(),
+            observed_child_commit
+        );
+        assert_eq!(
+            fs::read_to_string(restored_child.join("README.md")).unwrap(),
+            "exported observed commit\n"
+        );
+        let parent_status = git
+            .run_output_for_identity([
+                "-C",
+                restored.to_str().unwrap(),
+                "status",
+                "--porcelain",
+                "--ignore-submodules=none",
+            ])
+            .expect("read restored parent status");
+        assert!(parent_status.status.success());
+        assert!(String::from_utf8_lossy(&parent_status.stdout).contains("Child"));
     }
 
     #[test]
