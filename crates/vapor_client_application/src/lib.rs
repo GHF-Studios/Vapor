@@ -8,8 +8,6 @@ mod composition;
 mod content;
 mod deployment;
 mod documentation;
-/// GitHub Device Flow and repository-scoped Actions runner access.
-pub mod github_actions;
 mod journey;
 mod operation;
 /// Shared local SSH access request and managed connection operations.
@@ -43,11 +41,6 @@ pub use content::{
 pub use deployment::{deploy_application_with_context, package_application_with_context};
 pub use documentation::build_documentation_with_context;
 pub use documentation::publish_documentation_with_context;
-pub use github_actions::{
-    ActionsRunner, ActionsRunnerStatus, GitHubActionsBridge, GitHubActionsError,
-    GitHubAuthorizationFlow, GitHubAuthorizationProgress, GitHubAuthorizationStatus, GitHubRunner,
-    RunnerLifecycleState, RunnerRegistrationToken,
-};
 pub use journey::{
     JourneyDefinition, JourneyProgressSnapshot, JourneySnapshot, QuestAvailability,
     QuestCompletion, QuestDefinition, QuestEvidence, QuestEvidenceKind, QuestSnapshot,

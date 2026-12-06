@@ -21,8 +21,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
-use std::io;
-use std::path::{Path, PathBuf};
+use std::io::{self, Write};
+use std::path::{Component, Path, PathBuf};
 
 const SOURCE_STATE_FILE_NAME: &str = "sources.toml";
 
@@ -199,7 +199,11 @@ pub fn configure_superworkspace(
 
     let superworkspace = VaporSuperworkspace::setup(root)
         .map_err(|error| SourceError::Superworkspace(error.to_string()))?;
-    let mut persisted = load_installation_state(installation)?;
+    let state_root = installation
+        .ensure_state_root()
+        .map_err(SourceError::Installation)?;
+    let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
+    let mut persisted = load(&state_path)?;
     persisted.superworkspace = Some(superworkspace.root.clone());
     // A Superworkspace owns and organizes authored source roots; it is not
     // itself one of those roots. Keeping it in `known` makes the source picker
@@ -210,6 +214,149 @@ pub fn configure_superworkspace(
         .retain(|known| known != &superworkspace.root);
     save(installation, &persisted)?;
     Ok(superworkspace)
+}
+
+/// Register one restored source snapshot as a single persisted state update.
+/// Existing source registrations are retained; the restored Superworkspace,
+/// newly verified source roots, and optional active source are committed
+/// together so callers do not leave a half-registered profile after a later
+/// source fails validation.
+pub fn register_restored_sources(
+    installation: &VaporInstallation,
+    superworkspace_root: &Path,
+    registered_sources: &[PathBuf],
+    active_source: Option<&Path>,
+) -> Result<SourceState, SourceError> {
+    register_restored_sources_with_save(
+        installation,
+        superworkspace_root,
+        registered_sources,
+        active_source,
+        save,
+    )
+}
+
+fn register_restored_sources_with_save(
+    installation: &VaporInstallation,
+    superworkspace_root: &Path,
+    registered_sources: &[PathBuf],
+    active_source: Option<&Path>,
+    persist: impl FnOnce(&VaporInstallation, &PersistedSourceState) -> Result<(), SourceError>,
+) -> Result<SourceState, SourceError> {
+    for relative in registered_sources {
+        if !is_safe_source_relative_path(relative) {
+            return Err(SourceError::UnsafeRestoredSourcePath {
+                path: relative.clone(),
+            });
+        }
+    }
+    if let Some(active) = active_source {
+        if !is_safe_source_relative_path(active) {
+            return Err(SourceError::UnsafeRestoredSourcePath {
+                path: active.to_path_buf(),
+            });
+        }
+        if !registered_sources.iter().any(|source| source == active) {
+            return Err(SourceError::RestoredActiveSourceUnregistered {
+                path: active.to_path_buf(),
+            });
+        }
+    }
+
+    let root = fs::canonicalize(superworkspace_root).map_err(|source| SourceError::Io {
+        path: superworkspace_root.to_path_buf(),
+        source,
+    })?;
+    validate_superworkspace_location(installation, &root)?;
+    let mut verified_sources = Vec::with_capacity(registered_sources.len());
+    for relative in registered_sources {
+        let unresolved = root.join(relative);
+        let source_root = fs::canonicalize(&unresolved).map_err(|source| SourceError::Io {
+            path: unresolved,
+            source,
+        })?;
+        if !source_root.starts_with(&root) {
+            return Err(SourceError::UnsafeRestoredSourcePath {
+                path: relative.clone(),
+            });
+        }
+        if !source_root.is_dir() {
+            return Err(SourceError::NotDirectory { path: source_root });
+        }
+        validate_source_location(installation, &source_root)?;
+        crate::VaporWorkspace::load(&source_root).map_err(|error| {
+            SourceError::InvalidWorkspace {
+                path: source_root.clone(),
+                message: error.to_string(),
+            }
+        })?;
+        if !verified_sources.contains(&source_root) {
+            verified_sources.push(source_root);
+        }
+    }
+
+    let active_source = match active_source {
+        Some(relative) => {
+            let unresolved = root.join(relative);
+            let active = fs::canonicalize(&unresolved).map_err(|source| SourceError::Io {
+                path: unresolved,
+                source,
+            })?;
+            if !verified_sources.contains(&active) {
+                return Err(SourceError::RestoredActiveSourceUnregistered {
+                    path: relative.to_path_buf(),
+                });
+            }
+            Some(active)
+        }
+        None => None,
+    };
+
+    let state_root = installation
+        .ensure_state_root()
+        .map_err(SourceError::Installation)?;
+    let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
+    let mut persisted = load(&state_path)?;
+
+    let (superworkspace, marker_created) =
+        match VaporSuperworkspace::setup_with_marker_status(&root) {
+            Ok(result) => result,
+            Err(crate::SuperworkspaceError::MarkerCreatedButLoadFailed {
+                marker_path,
+                message,
+            }) => {
+                return Err(SourceError::RegistrationPartial {
+                    marker_path,
+                    state_error: message,
+                });
+            }
+            Err(error) => return Err(SourceError::Superworkspace(error.to_string())),
+        };
+
+    persisted.superworkspace = Some(superworkspace.root.clone());
+    persisted.known.extend(verified_sources);
+    persisted.known.sort();
+    persisted.known.dedup();
+    persisted.active = active_source;
+    if let Err(state_error) = persist(installation, &persisted) {
+        if marker_created {
+            return Err(SourceError::RegistrationPartial {
+                marker_path: superworkspace
+                    .root
+                    .join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME),
+                state_error: state_error.to_string(),
+            });
+        }
+        return Err(state_error);
+    }
+    Ok(source_state_from_persisted(state_path, persisted))
+}
+
+fn is_safe_source_relative_path(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|component| matches!(component, Component::Normal(_)))
 }
 
 /// Return the currently selected source root.
@@ -480,7 +627,23 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
         message: error.to_string(),
     })?;
 
-    fs::write(&path, source).map_err(|source| SourceError::Io { path, source })
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(&state_root).map_err(|source| SourceError::Io {
+            path: state_root.clone(),
+            source,
+        })?;
+    temporary
+        .write_all(source.as_bytes())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|source| SourceError::Io {
+            path: temporary.path().to_path_buf(),
+            source,
+        })?;
+    temporary.persist(&path).map_err(|error| SourceError::Io {
+        path,
+        source: error.error,
+    })?;
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -507,6 +670,19 @@ pub enum SourceError {
         path: PathBuf,
         installation: PathBuf,
         user_data: PathBuf,
+    },
+
+    UnsafeRestoredSourcePath {
+        path: PathBuf,
+    },
+
+    RestoredActiveSourceUnregistered {
+        path: PathBuf,
+    },
+
+    RegistrationPartial {
+        marker_path: PathBuf,
+        state_error: String,
     },
 
     Superworkspace(String),
@@ -586,6 +762,27 @@ impl fmt::Display for SourceError {
                 path.display(),
                 installation.display(),
                 user_data.display()
+            ),
+
+            Self::UnsafeRestoredSourcePath { path } => write!(
+                formatter,
+                "restored source path must be a safe relative path inside the Superworkspace: `{}`",
+                path.display()
+            ),
+
+            Self::RestoredActiveSourceUnregistered { path } => write!(
+                formatter,
+                "restored active source `{}` is not among the registered source roots",
+                path.display()
+            ),
+
+            Self::RegistrationPartial {
+                marker_path,
+                state_error,
+            } => write!(
+                formatter,
+                "could not complete source registration: {state_error}; the new Superworkspace marker `{}` remains initialized, while the previous Vapor source state is unchanged",
+                marker_path.display()
             ),
 
             Self::Superworkspace(message) => formatter.write_str(message),
@@ -746,5 +943,275 @@ mod tests {
             &home.join("different-data"),
             home,
         ));
+    }
+
+    #[test]
+    fn restored_source_registration_commits_the_complete_snapshot_once_and_preserves_other_sources()
+    {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let user_data = temporary.path().join("vapor-data");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(user_data);
+        let previous_superworkspace = temporary.path().join("previous-workspace");
+        let previous_source = temporary.path().join("other-project");
+        fs::create_dir_all(&previous_source).expect("create existing source");
+        save(
+            &installation,
+            &PersistedSourceState {
+                superworkspace: Some(previous_superworkspace),
+                active: Some(previous_source.clone()),
+                known: vec![previous_source.clone()],
+            },
+        )
+        .expect("persist prior source state");
+
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        let source_root = superworkspace_root.join("sources/client");
+        fs::create_dir_all(&source_root).expect("create restored source");
+        fs::write(
+            source_root.join(crate::WORKSPACE_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[workspace]\nname = \"fixture\"\norganization = \"example\"\nversion = \"0.1.0\"\nrepository = \"https://example.invalid/fixture\"\n\n[toolchain]\nchannel = \"stable\"\nversion = \"1.97.0\"\ndate = \"2026-07-09\"\n\n[[project]]\nname = \"fixture\"\npath = \".\"\n",
+        )
+        .expect("write Vapor workspace manifest");
+        fs::write(
+            source_root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write Cargo manifest");
+
+        let canonical_superworkspace = fs::canonicalize(&superworkspace_root).unwrap();
+        let restored = register_restored_sources(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            Some(Path::new("sources/client")),
+        )
+        .expect("register restored source snapshot");
+
+        let canonical_source = fs::canonicalize(source_root).expect("canonical source");
+        assert_eq!(
+            restored.superworkspace.as_deref(),
+            Some(canonical_superworkspace.as_path())
+        );
+        assert_eq!(restored.active.as_deref(), Some(canonical_source.as_path()));
+        assert_eq!(restored.known.len(), 2);
+        assert!(restored.known.contains(&canonical_source));
+        assert!(restored.known.contains(&previous_source));
+    }
+
+    #[test]
+    fn restored_source_registration_clears_a_previous_active_source_when_profile_has_none() {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let user_data = temporary.path().join("vapor-data");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(user_data);
+        let previous_source = temporary.path().join("other-project");
+        fs::create_dir_all(&previous_source).expect("create existing source");
+        save(
+            &installation,
+            &PersistedSourceState {
+                superworkspace: None,
+                active: Some(previous_source),
+                known: Vec::new(),
+            },
+        )
+        .expect("persist prior source state");
+
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        let source_root = superworkspace_root.join("sources/client");
+        write_restorable_source(&source_root);
+
+        let restored = register_restored_sources(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            None,
+        )
+        .expect("register profile with no selected source");
+
+        assert!(restored.active.is_none());
+    }
+
+    #[test]
+    fn restored_source_registration_reports_marker_when_source_state_save_fails() {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let user_data = temporary.path().join("vapor-data");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(user_data.clone());
+        let prior_source = temporary.path().join("prior-project");
+        fs::create_dir_all(&prior_source).expect("create prior source");
+        let prior_state = PersistedSourceState {
+            superworkspace: None,
+            active: Some(prior_source.clone()),
+            known: vec![prior_source],
+        };
+        save(&installation, &prior_state).expect("save prior state");
+        let state_path = user_data.join("state").join(SOURCE_STATE_FILE_NAME);
+        let original_state = fs::read(&state_path).expect("read prior state bytes");
+
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        write_restorable_source(&superworkspace_root.join("sources/client"));
+        let error = register_restored_sources_with_save(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            Some(Path::new("sources/client")),
+            |_, _| {
+                Err(SourceError::Encode {
+                    message: "injected save failure".to_owned(),
+                })
+            },
+        )
+        .expect_err("injected state save failure must be returned");
+
+        let marker = superworkspace_root.join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME);
+        assert!(
+            error
+                .to_string()
+                .contains("could not complete source registration")
+        );
+        assert!(error.to_string().contains(&marker.display().to_string()));
+        assert_eq!(
+            fs::read(&marker).unwrap(),
+            b"schema = 1\n\n[superworkspace]\n"
+        );
+        assert_eq!(fs::read(state_path).unwrap(), original_state);
+    }
+
+    #[test]
+    fn restored_source_registration_reports_marker_when_workspace_scan_fails() {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let user_data = temporary.path().join("vapor-data");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(user_data.clone());
+        let previous_source = temporary.path().join("prior-project");
+        fs::create_dir_all(&previous_source).expect("create prior source");
+        save(
+            &installation,
+            &PersistedSourceState {
+                superworkspace: None,
+                active: Some(previous_source.clone()),
+                known: vec![previous_source],
+            },
+        )
+        .expect("save prior state");
+        let state_path = user_data.join("state").join(SOURCE_STATE_FILE_NAME);
+        let original_state = fs::read(&state_path).expect("read prior state bytes");
+
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        write_restorable_source(&superworkspace_root.join("sources/client"));
+        fs::write(superworkspace_root.join(".vaporignore"), [0xff])
+            .expect("write unreadable ignore file");
+
+        let error = register_restored_sources(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            Some(Path::new("sources/client")),
+        )
+        .expect_err("workspace scan failure must be reported");
+
+        let marker = superworkspace_root.join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME);
+        assert!(matches!(error, SourceError::RegistrationPartial { .. }));
+        assert!(error.to_string().contains(&marker.display().to_string()));
+        assert!(marker.is_file());
+        assert_eq!(fs::read(state_path).unwrap(), original_state);
+    }
+
+    #[test]
+    fn invalid_existing_source_state_is_rejected_before_superworkspace_mutation() {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let user_data = temporary.path().join("vapor-data");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(user_data.clone());
+
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        let source_root = superworkspace_root.join("sources/client");
+        write_restorable_source(&source_root);
+        let state_root = user_data.join("state");
+        fs::create_dir_all(&state_root).expect("create source state directory");
+        fs::write(state_root.join(SOURCE_STATE_FILE_NAME), "not = [valid").unwrap();
+
+        let error = register_restored_sources(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            Some(Path::new("sources/client")),
+        )
+        .expect_err("invalid prior state must fail before Superworkspace setup");
+
+        assert!(error.to_string().contains("invalid Vapor source state"));
+        assert!(
+            !superworkspace_root
+                .join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME)
+                .exists(),
+            "existing registry errors must not mutate Superworkspace metadata"
+        );
+    }
+
+    fn write_restorable_source(source_root: &Path) {
+        fs::create_dir_all(source_root).expect("create restored source");
+        fs::write(
+            source_root.join(crate::WORKSPACE_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[workspace]\nname = \"fixture\"\norganization = \"example\"\nversion = \"0.1.0\"\nrepository = \"https://example.invalid/fixture\"\n\n[toolchain]\nchannel = \"stable\"\nversion = \"1.97.0\"\ndate = \"2026-07-09\"\n\n[[project]]\nname = \"fixture\"\npath = \".\"\n",
+        )
+        .expect("write Vapor workspace manifest");
+        fs::write(
+            source_root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write Cargo manifest");
+    }
+
+    #[test]
+    fn invalid_active_restore_path_is_rejected_before_superworkspace_mutation() {
+        let temporary = tempfile::tempdir().expect("temporary state root");
+        let installation_root = temporary.path().join("vapor-home");
+        let installation = VaporInstallation::initialize_home(&installation_root)
+            .expect("initialize Vapor home")
+            .with_test_user_data_root(temporary.path().join("vapor-data"));
+        let superworkspace_root = temporary.path().join("restored-workspace");
+        let source_root = superworkspace_root.join("sources/client");
+        fs::create_dir_all(&source_root).expect("create restored source");
+        fs::write(
+            source_root.join(crate::WORKSPACE_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[workspace]\nname = \"fixture\"\norganization = \"example\"\nversion = \"0.1.0\"\nrepository = \"https://example.invalid/fixture\"\n\n[toolchain]\nchannel = \"stable\"\nversion = \"1.97.0\"\ndate = \"2026-07-09\"\n\n[[project]]\nname = \"fixture\"\npath = \".\"\n",
+        )
+        .expect("write Vapor workspace manifest");
+        fs::write(
+            source_root.join("Cargo.toml"),
+            "[package]\nname = \"fixture\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("write Cargo manifest");
+
+        let error = register_restored_sources(
+            &installation,
+            &superworkspace_root,
+            &[PathBuf::from("sources/client")],
+            Some(Path::new("sources/missing")),
+        )
+        .expect_err("an active source outside the registered set must fail");
+
+        assert!(
+            error
+                .to_string()
+                .contains("not among the registered source roots")
+        );
+        assert!(
+            !superworkspace_root
+                .join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME)
+                .exists(),
+            "validation failure must not create Superworkspace metadata"
+        );
     }
 }

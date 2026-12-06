@@ -8,6 +8,7 @@ vapor_console_core = { path = "../vapor_console_core" }
 vapor_telemetry = { path = "../vapor_telemetry" }
 vapor_content = { path = "../vapor_content" }
 vapor_product_layout = { path = "../vapor_product_layout" }
+vapor_atomic_fs = { path = "../vapor_atomic_fs" }
 clap = { version = "4.6.6", features = ["derive"] }
 csv = "1"
 pathdiff = "0.2.3"
@@ -17,6 +18,7 @@ semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
+tempfile = "3.27.0"
 crc32fast = "1.5"
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
@@ -25,4 +27,3 @@ ruzstd = { version = "=0.9.1", default-features = false, features = ["std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
-tempfile = "3.27.0"

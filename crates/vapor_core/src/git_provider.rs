@@ -5,8 +5,9 @@
 
 use semver::Version;
 use std::{
-    env, fs,
+    env,
     ffi::OsStr,
+    fs,
     path::{Path, PathBuf},
     process::{Command, ExitStatus},
 };
@@ -17,6 +18,12 @@ const MINIMUM_GIT_VERSION: &str = "2.30.0";
 pub struct GitProvider {
     path: PathBuf,
     version: String,
+}
+
+#[derive(Debug)]
+struct GitVerificationFailure {
+    message: String,
+    outdated: bool,
 }
 
 impl GitProvider {
@@ -34,11 +41,13 @@ impl GitProvider {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let mut command = Command::new(&self.path);
-        command.args(arguments);
+        let mut command = command_for_arguments(&self.path, arguments, cfg!(windows));
         self.configure_command(&mut command)?;
         command.status().map_err(|error| {
-            format!("failed to start system Git '{}': {error}", self.path.display())
+            format!(
+                "failed to start system Git '{}': {error}",
+                self.path.display()
+            )
         })
     }
 
@@ -48,8 +57,7 @@ impl GitProvider {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let mut command = Command::new(&self.path);
-        command.args(arguments);
+        let mut command = command_for_arguments(&self.path, arguments, cfg!(windows));
         self.configure_command(&mut command)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
         command.output()
@@ -65,8 +73,23 @@ impl GitProvider {
         I: IntoIterator<Item = S>,
         S: AsRef<std::ffi::OsStr>,
     {
-        let mut command = Command::new(&self.path);
-        command.args(arguments);
+        self.run_for_identity(arguments)
+    }
+
+    /// Run Git with inherited repository/configuration selectors removed.
+    ///
+    /// Callers must pass an explicit repository location (normally `-C`) and
+    /// remain responsible for choosing appropriate read-only or mutating
+    /// operations. This is the identity-safe provider path for both.
+    pub fn run_for_identity<I, S>(
+        &self,
+        arguments: I,
+    ) -> Result<std::process::Output, std::io::Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<std::ffi::OsStr>,
+    {
+        let mut command = command_for_arguments(&self.path, arguments, cfg!(windows));
         self.configure_command(&mut command)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
 
@@ -126,6 +149,19 @@ impl GitProvider {
     }
 }
 
+fn command_for_arguments<I, S>(path: &Path, arguments: I, enable_long_paths: bool) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = Command::new(path);
+    if enable_long_paths {
+        command.args(["-c", "core.longpaths=true"]);
+    }
+    command.args(arguments);
+    command
+}
+
 /// Resolve the first compatible system Git found on the current process PATH.
 pub fn resolve() -> Result<GitProvider, String> {
     resolve_from_path(env::var_os("PATH").as_deref())
@@ -151,39 +187,65 @@ fn resolve_from_path(path: Option<&OsStr>) -> Result<GitProvider, String> {
     if rejected.is_empty() {
         Err(missing_git_message())
     } else {
+        let guidance = if rejected.iter().any(|error| error.outdated) {
+            upgrade_git_message()
+        } else {
+            repair_git_message()
+        };
         Err(format!(
             "No compatible system Git was found on PATH. {}\n{}",
-            rejected.join("; "),
-            install_git_message()
+            rejected
+                .iter()
+                .map(|error| error.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; "),
+            guidance
         ))
     }
 }
 
-fn verify(path: PathBuf) -> Result<GitProvider, String> {
+fn verify(path: PathBuf) -> Result<GitProvider, GitVerificationFailure> {
     let output = Command::new(&path)
         .arg("--version")
         .output()
-        .map_err(|error| format!("could not run Git '{}': {error}", path.display()))?;
+        .map_err(|error| GitVerificationFailure {
+            message: format!("could not run Git '{}': {error}", path.display()),
+            outdated: false,
+        })?;
     if !output.status.success() {
-        return Err(format!(
-            "Git '{}' failed its version check with {}",
-            path.display(),
-            output.status
-        ));
+        return Err(GitVerificationFailure {
+            message: format!(
+                "Git '{}' failed its version check with {}",
+                path.display(),
+                output.status
+            ),
+            outdated: false,
+        });
     }
     let text = String::from_utf8_lossy(&output.stdout);
-    let version = text
-        .trim()
-        .strip_prefix("git version ")
-        .ok_or_else(|| format!("Git '{}' returned an unrecognized version", path.display()))?;
-    let parsed = parse_git_version(version)
-        .ok_or_else(|| format!("Git '{}' returned an invalid version: {version}", path.display()))?;
+    let version =
+        text.trim()
+            .strip_prefix("git version ")
+            .ok_or_else(|| GitVerificationFailure {
+                message: format!("Git '{}' returned an unrecognized version", path.display()),
+                outdated: false,
+            })?;
+    let parsed = parse_git_version(version).ok_or_else(|| GitVerificationFailure {
+        message: format!(
+            "Git '{}' returned an invalid version: {version}",
+            path.display()
+        ),
+        outdated: false,
+    })?;
     let minimum = Version::parse(MINIMUM_GIT_VERSION).expect("minimum Git version is valid");
     if parsed < minimum {
-        return Err(format!(
-            "Git '{}' is {parsed}; Vapor requires Git {MINIMUM_GIT_VERSION} or newer",
-            path.display()
-        ));
+        return Err(GitVerificationFailure {
+            message: format!(
+                "Git '{}' is {parsed}; Vapor requires Git {MINIMUM_GIT_VERSION} or newer",
+                path.display()
+            ),
+            outdated: true,
+        });
     }
     Ok(GitProvider {
         path,
@@ -223,6 +285,12 @@ fn missing_git_message() -> String {
 }
 
 fn install_git_message() -> String {
+    if let Some(command) = system_git_install_command() {
+        return format!(
+            "Git is missing. Install it system-wide with `{command}`. Vapor will not install or remove system packages; run the command yourself, then retry Developer setup."
+        );
+    }
+
     #[cfg(windows)]
     {
         "Install Git for Windows system-wide (for example, with `winget install --id Git.Git --exact --scope machine`).".to_owned()
@@ -235,6 +303,91 @@ fn install_git_message() -> String {
     {
         "Install Git system-wide with the host operating system's package manager.".to_owned()
     }
+}
+
+fn upgrade_git_message() -> String {
+    if let Some(command) = system_git_upgrade_command() {
+        return format!(
+            "Git is installed but older than the supported minimum. Upgrade it system-wide with `{command}` yourself, then retry Developer setup. Vapor will not install or remove system packages."
+        );
+    }
+
+    "Git is installed but older than the supported minimum. Update the existing Git package using your distribution's package manager, then retry Developer setup. Vapor will not install or remove system packages.".to_owned()
+}
+
+fn repair_git_message() -> String {
+    if let Some(command) = system_git_install_command() {
+        return format!(
+            "A Git executable was found but could not be used. Repair the existing system Git installation, or install a compatible system Git with `{command}` if the detected copy is unintended. Vapor will not install or remove system packages."
+        );
+    }
+
+    "A Git executable was found but could not be used. Repair the existing system Git installation or replace it with a compatible Git version. Vapor will not install or remove system packages.".to_owned()
+}
+
+/// Return a suggested, host-owned Git installation command for the current OS.
+/// Vapor may display or copy this command, but never executes it.
+pub fn system_git_install_command() -> Option<String> {
+    #[cfg(windows)]
+    {
+        return Some("winget install --id Git.Git --exact --scope machine".to_owned());
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let release = fs::read_to_string("/etc/os-release").ok()?;
+        let id = release
+            .lines()
+            .find_map(|line| line.strip_prefix("ID="))
+            .map(|value| value.trim().trim_matches('"').trim_matches('\''))
+            .unwrap_or_default();
+        let id_like = release
+            .lines()
+            .find_map(|line| line.strip_prefix("ID_LIKE="))
+            .map(|value| value.trim().trim_matches('"').trim_matches('\''))
+            .unwrap_or_default();
+        return linux_install_command_for_distribution(id, id_like).map(str::to_owned);
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// Return a suggested host-owned Git upgrade command when the platform exposes
+/// a stable package-manager command for upgrading an existing installation.
+pub fn system_git_upgrade_command() -> Option<String> {
+    #[cfg(windows)]
+    {
+        return Some("winget upgrade --id Git.Git --exact".to_owned());
+    }
+
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_install_command_for_id(id: &str) -> Option<&'static str> {
+    match id.to_ascii_lowercase().as_str() {
+        "debian" | "ubuntu" | "linuxmint" | "pop" | "raspbian" => Some("sudo apt-get install git"),
+        "fedora" | "rhel" | "centos" | "rocky" | "almalinux" => Some("sudo dnf install git"),
+        "arch" | "manjaro" | "endeavouros" => Some("sudo pacman -S git"),
+        "opensuse-leap" | "opensuse-tumbleweed" | "sles" => Some("sudo zypper install git"),
+        "alpine" => Some("sudo apk add git"),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_install_command_for_distribution(id: &str, id_like: &str) -> Option<&'static str> {
+    linux_install_command_for_id(id).or_else(|| {
+        id_like
+            .split_ascii_whitespace()
+            .find_map(linux_install_command_for_id)
+    })
 }
 
 fn executable(name: &str) -> String {
@@ -261,7 +414,28 @@ fn is_executable(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::GitProvider;
-    use std::{ffi::OsStr, path::PathBuf};
+    use std::{
+        ffi::OsStr,
+        path::{Path, PathBuf},
+    };
+
+    #[test]
+    fn windows_git_long_paths_are_scoped_before_the_requested_operation() {
+        let command = super::command_for_arguments(Path::new("git"), ["clone", "repo"], true);
+        let arguments = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(arguments, ["-c", "core.longpaths=true", "clone", "repo"]);
+
+        let linux_command =
+            super::command_for_arguments(Path::new("git"), ["clone", "repo"], false);
+        let linux_arguments = linux_command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(linux_arguments, ["clone", "repo"]);
+    }
 
     #[cfg(unix)]
     use std::{
@@ -287,11 +461,8 @@ mod tests {
 
         fs::create_dir_all(path.parent().expect("fake Git has a parent"))
             .expect("create fake Git directory");
-        fs::write(
-            path,
-            format!("#!/bin/sh\necho 'git version {version}'\n"),
-        )
-        .expect("write fake Git executable");
+        fs::write(path, format!("#!/bin/sh\necho 'git version {version}'\n"))
+            .expect("write fake Git executable");
         fs::set_permissions(path, fs::Permissions::from_mode(0o755))
             .expect("mark fake Git executable");
     }
@@ -335,8 +506,30 @@ mod tests {
     #[test]
     fn reports_system_package_install_when_git_is_absent() {
         let error = super::resolve_from_path(None).expect_err("empty PATH must not find Git");
-        assert!(error.contains("Install Git"));
+        assert!(error.contains("Git is missing. Install it system-wide"));
         assert!(error.contains("system-wide"));
+        assert!(!error.contains("upgrade"));
+    }
+
+    #[test]
+    fn linux_install_command_uses_the_detected_distribution_family() {
+        assert_eq!(
+            super::linux_install_command_for_id("ubuntu"),
+            Some("sudo apt-get install git")
+        );
+        assert_eq!(
+            super::linux_install_command_for_id("fedora"),
+            Some("sudo dnf install git")
+        );
+        assert_eq!(
+            super::linux_install_command_for_id("arch"),
+            Some("sudo pacman -S git")
+        );
+        assert_eq!(
+            super::linux_install_command_for_distribution("elementary", "ubuntu debian"),
+            Some("sudo apt-get install git")
+        );
+        assert_eq!(super::linux_install_command_for_id("unknown-linux"), None);
     }
 
     #[cfg(unix)]
@@ -352,6 +545,28 @@ mod tests {
         )))
         .expect_err("old Git must be rejected");
         assert!(error.contains("2.30.0"));
+        assert!(error.contains("Git is installed but older than the supported minimum"));
+        assert!(error.contains("your distribution's package manager"));
+
+        fs::remove_dir_all(root).expect("remove Git fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_repair_guidance_when_git_exists_but_has_an_unrecognized_version() {
+        let root = fixture_path();
+        let system_git = root.join("bin/git");
+        write_fake_git(&system_git, "not-a-version");
+
+        let search_path = root.join("bin");
+        let error = super::resolve_from_path(Some(OsStr::new(
+            search_path.to_str().expect("fixture path is UTF-8"),
+        )))
+        .expect_err("unrecognized Git version must be rejected");
+
+        assert!(error.contains("returned an invalid version"));
+        assert!(error.contains("Repair the existing system Git installation"));
+        assert!(!error.contains("Git is missing"));
 
         fs::remove_dir_all(root).expect("remove Git fixture");
     }
@@ -389,5 +604,4 @@ mod tests {
         assert_eq!(output.stdout, b"provider-output");
         assert_eq!(output.status.code(), Some(7));
     }
-
 }

@@ -28,7 +28,7 @@ use crate::{VaporProject, VaporWorkspace, WORKSPACE_MANIFEST_FILE_NAME};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const GITMODULES_FILE: &str = ".gitmodules";
@@ -136,6 +136,15 @@ impl VaporIgnore {
 impl VaporSuperworkspace {
     /// Create or adopt an explicit canonical Superworkspace root.
     pub fn setup(root: &Path) -> Result<Self, SuperworkspaceError> {
+        Self::setup_with_marker_status(root).map(|(workspace, _)| workspace)
+    }
+
+    /// Create or adopt an explicit canonical Superworkspace root and report
+    /// whether this call created its marker. Marker creation is exclusive and
+    /// atomic so concurrent setup callers never truncate one another's file.
+    pub(crate) fn setup_with_marker_status(
+        root: &Path,
+    ) -> Result<(Self, bool), SuperworkspaceError> {
         if root.exists() && !root.is_dir() {
             return Err(SuperworkspaceError::InvalidStart {
                 path: root.to_path_buf(),
@@ -157,16 +166,24 @@ impl VaporSuperworkspace {
         }
 
         let manifest = root.join(SUPERWORKSPACE_MANIFEST_FILE_NAME);
-        if !manifest.is_file() {
-            fs::write(&manifest, "schema = 1\n\n[superworkspace]\n").map_err(|source| {
-                SuperworkspaceError::Io {
-                    path: manifest,
-                    source,
-                }
-            })?;
-        }
+        let marker_created = create_superworkspace_marker(&manifest)?;
 
-        Self::load_candidate(&root)?.ok_or(SuperworkspaceError::NotFound { start: root })
+        let workspace = match Self::load_candidate(&root) {
+            Ok(Some(workspace)) => workspace,
+            Ok(None) => {
+                return Err(SuperworkspaceError::NotFound {
+                    start: root.clone(),
+                });
+            }
+            Err(error) if marker_created => {
+                return Err(SuperworkspaceError::MarkerCreatedButLoadFailed {
+                    marker_path: manifest,
+                    message: error.to_string(),
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        Ok((workspace, marker_created))
     }
 
     /// Discover the nearest Vapor Superworkspace containing `start`.
@@ -309,6 +326,65 @@ impl VaporSuperworkspace {
             repositories,
             projects,
         }))
+    }
+}
+
+fn create_superworkspace_marker(path: &Path) -> Result<bool, SuperworkspaceError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_file() => return Ok(false),
+        Ok(_) => return Err(invalid_marker_path(path)),
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(SuperworkspaceError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    }
+
+    let parent = path.parent().ok_or_else(|| SuperworkspaceError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "marker path has no parent"),
+    })?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| SuperworkspaceError::Io {
+            path: parent.to_path_buf(),
+            source,
+        })?;
+    temporary
+        .write_all(b"schema = 1\n\n[superworkspace]\n")
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|source| SuperworkspaceError::Io {
+            path: temporary.path().to_path_buf(),
+            source,
+        })?;
+
+    match temporary.persist_noclobber(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if metadata.file_type().is_file() => Ok(false),
+                Ok(_) => Err(invalid_marker_path(path)),
+                Err(source) => Err(SuperworkspaceError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }),
+            }
+        }
+        Err(error) => Err(SuperworkspaceError::Io {
+            path: path.to_path_buf(),
+            source: error.error,
+        }),
+    }
+}
+
+fn invalid_marker_path(path: &Path) -> SuperworkspaceError {
+    SuperworkspaceError::Io {
+        path: path.to_path_buf(),
+        source: io::Error::new(
+            io::ErrorKind::InvalidData,
+            "an existing Superworkspace marker path is not a regular file",
+        ),
     }
 }
 
@@ -504,15 +580,33 @@ fn is_vapor_workspace(root: &Path) -> bool {
 
 #[derive(Debug)]
 pub enum SuperworkspaceError {
-    InvalidStart { path: PathBuf },
+    InvalidStart {
+        path: PathBuf,
+    },
 
-    NotFound { start: PathBuf },
+    NotFound {
+        start: PathBuf,
+    },
 
-    InvalidContainerRepo { container: PathBuf, message: String },
+    InvalidContainerRepo {
+        container: PathBuf,
+        message: String,
+    },
 
-    NestedContainerRepo { container: PathBuf, nested: PathBuf },
+    NestedContainerRepo {
+        container: PathBuf,
+        nested: PathBuf,
+    },
 
-    Io { path: PathBuf, source: io::Error },
+    Io {
+        path: PathBuf,
+        source: io::Error,
+    },
+
+    MarkerCreatedButLoadFailed {
+        marker_path: PathBuf,
+        message: String,
+    },
 }
 
 impl fmt::Display for SuperworkspaceError {
@@ -559,6 +653,15 @@ impl fmt::Display for SuperworkspaceError {
                     path.display()
                 )
             }
+
+            Self::MarkerCreatedButLoadFailed {
+                marker_path,
+                message,
+            } => write!(
+                formatter,
+                "{message}; the new Superworkspace marker `{}` remains initialized",
+                marker_path.display()
+            ),
         }
     }
 }
@@ -576,6 +679,18 @@ impl std::error::Error for SuperworkspaceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_creation_rejects_an_existing_directory_at_the_marker_path() {
+        let temporary = tempfile::tempdir().expect("temporary directory");
+        let marker = temporary.path().join(SUPERWORKSPACE_MANIFEST_FILE_NAME);
+        fs::create_dir(&marker).expect("create conflicting directory");
+
+        let error = create_superworkspace_marker(&marker)
+            .expect_err("a directory is not a valid existing marker");
+
+        assert!(matches!(error, SuperworkspaceError::Io { .. }));
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

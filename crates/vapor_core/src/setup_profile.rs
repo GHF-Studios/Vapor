@@ -12,16 +12,14 @@ use crate::{
     superworkspace::{SuperworkspaceRepositoryKind, VaporSuperworkspace},
 };
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "windows")]
-use std::process::Command;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
 };
 
 const PROFILE_SCHEMA: u32 = 3;
-const PORTABLE_PROFILE_SCHEMA: u32 = 2;
+const PORTABLE_PROFILE_SCHEMA: u32 = 3;
 
 /// A point-in-time, non-secret description of the current Vapor setup.
 #[derive(Debug, Clone, Serialize)]
@@ -53,8 +51,6 @@ pub struct PortableDeveloperSetupProfile {
     pub sources_complete: bool,
     pub superworkspace: Option<PortableSuperworkspaceProfile>,
     pub managed_tools: Vec<PortableManagedTool>,
-    pub actions_runner_payload_requested: bool,
-    pub actions_runner_registration_requires_reauthorization: bool,
     pub derived_data: Vec<PortableDerivedData>,
     pub diagnostics: Vec<String>,
 }
@@ -182,8 +178,9 @@ pub struct RepositoryInventory {
     /// Repository path relative to the Superworkspace; never an absolute path.
     pub relative_path: String,
     pub availability: String,
-    /// Sanitized origin or parent-declared submodule URL. Userinfo, query, and
-    /// fragment components are removed; local and unknown URL forms are omitted.
+    /// Sanitized effective Git origin, falling back to the parent-declared
+    /// submodule URL when the checkout has no initialized origin. Userinfo,
+    /// query, and fragment components are removed; local and unknown URL forms are omitted.
     pub remote_url: Option<String>,
     /// The submodule gitlink expected by the committed parent, if applicable.
     pub expected_commit: Option<String>,
@@ -212,15 +209,10 @@ pub struct ManagedToolInventory {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct IntegrationInventory {
-    pub github_authorization_present: bool,
     pub platform_ssh_state_root: PathBuf,
     pub platform_ssh_private_key_present: bool,
     pub platform_ssh_public_key_present: bool,
     pub platform_known_hosts_present: bool,
-    pub actions_runner_payload_present: bool,
-    pub actions_runner_registration_state_present: bool,
-    pub actions_runner_credentials_present: bool,
-    pub actions_runner_native_autostart_present: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -284,9 +276,7 @@ pub fn inspect_developer_setup(
 
     let repositories = match superworkspace_root.as_deref() {
         Some(root) => match VaporSuperworkspace::discover_from(root) {
-            Ok(superworkspace) => {
-                inspect_source_tree(&superworkspace, &mut diagnostics)
-            }
+            Ok(superworkspace) => inspect_source_tree(&superworkspace, &mut diagnostics),
             Err(_) => {
                 diagnostics.push("registered source tree could not be inventoried".to_owned());
                 Vec::new()
@@ -424,16 +414,12 @@ pub fn portable_developer_setup_profile(
         .iter()
         .filter_map(|source| source.relative_path.clone())
         .collect::<Vec<_>>();
-    let registrations_complete = inventory
-        .sources
-        .registered_sources
-        .iter()
-        .all(|source| {
-            !source.external
-                && source.relative_path.is_some()
-                && source.present
-                && source.matches_source_graph
-        });
+    let registrations_complete = inventory.sources.registered_sources.iter().all(|source| {
+        !source.external
+            && source.relative_path.is_some()
+            && source.present
+            && source.matches_source_graph
+    });
     let sources_complete = repository_pins_complete
         && registrations_complete
         && repositories.len() == repository_count;
@@ -472,10 +458,6 @@ pub fn portable_developer_setup_profile(
                 installed_on_export_host: tool.installed,
             })
             .collect(),
-        actions_runner_payload_requested: inventory.integrations.actions_runner_payload_present,
-        actions_runner_registration_requires_reauthorization: inventory
-            .integrations
-            .actions_runner_registration_state_present,
         derived_data: inventory
             .derived_data
             .iter()
@@ -521,59 +503,68 @@ pub fn validate_portable_developer_setup_profile(
         ));
     }
 
-    let mut repository_paths = BTreeMap::<String, ()>::new();
+    let mut repository_paths = BTreeMap::<String, String>::new();
+    let mut path_spellings = BTreeMap::<String, String>::new();
     for repository in &workspace.repositories {
-        validate_repository_pin(repository, true, &mut repository_paths)?;
+        validate_repository_pin(repository, true, &mut repository_paths, &mut path_spellings)?;
     }
     let root_paths = workspace
         .repositories
         .iter()
-        .map(|repository| PathBuf::from(&repository.relative_path))
+        .map(|repository| {
+            portable_path_key(&repository.relative_path)
+                .expect("repository paths were validated above")
+        })
         .collect::<Vec<_>>();
     for (index, path) in root_paths.iter().enumerate() {
         if root_paths
             .iter()
             .skip(index + 1)
-            .any(|other| path.starts_with(other) || other.starts_with(path))
+            .any(|other| portable_paths_overlap(path, other))
         {
             return Err(SetupProfileError::new(
-                "portable setup profile has overlapping root repository paths".to_owned(),
+                "portable setup profile has overlapping root repository paths or case-insensitive aliases".to_owned(),
             ));
         }
     }
-    let registered = workspace
-        .registered_sources
-        .iter()
-        .map(|path| {
-            safe_relative_path(path).ok_or_else(|| {
-                SetupProfileError::new(format!(
-                    "portable setup profile contains an unsafe source path '{path}'"
-                ))
-            })?;
-            Ok(path.as_str())
-        })
-        .collect::<Result<BTreeSet<_>, SetupProfileError>>()?;
-    if registered.len() != workspace.registered_sources.len() {
-        return Err(SetupProfileError::new(
-            "portable setup profile repeats a registered source path".to_owned(),
-        ));
-    }
-    for source in &registered {
-        let source_path = Path::new(source);
+    let mut registered = BTreeSet::new();
+    for source in &workspace.registered_sources {
+        safe_relative_path(source).ok_or_else(|| {
+            SetupProfileError::new(format!(
+                "portable setup profile contains an unsafe source path '{source}'"
+            ))
+        })?;
+        validate_path_spelling(source, &mut path_spellings)?;
+        let source_key = portable_path_key(source).expect("source path was validated above");
+        if !registered.insert(source_key.clone()) {
+            return Err(SetupProfileError::new(
+                "portable setup profile repeats or case-aliases a registered source path"
+                    .to_owned(),
+            ));
+        }
         if !root_paths
             .iter()
-            .any(|repository_path| source_path.starts_with(repository_path))
+            .any(|repository_path| portable_path_is_within(&source_key, repository_path))
         {
             return Err(SetupProfileError::new(format!(
                 "registered source '{source}' is not inside a pinned repository"
             )));
         }
     }
-    if workspace
+    let active_source = workspace
         .active_source
         .as_deref()
-        .is_some_and(|active| !registered.contains(active))
-    {
+        .map(|active| {
+            safe_relative_path(active).ok_or_else(|| {
+                SetupProfileError::new(format!(
+                    "portable setup profile contains an unsafe active source path '{active}'"
+                ))
+            })?;
+            validate_path_spelling(active, &mut path_spellings)?;
+            Ok(portable_path_key(active).expect("active source path was validated above"))
+        })
+        .transpose()?;
+    if active_source.is_some_and(|active| !registered.contains(&active)) {
         return Err(SetupProfileError::new(
             "portable setup profile's active source is not registered".to_owned(),
         ));
@@ -584,7 +575,8 @@ pub fn validate_portable_developer_setup_profile(
 fn validate_repository_pin(
     repository: &PortableRepositoryPin,
     root_repository: bool,
-    seen_paths: &mut BTreeMap<String, ()>,
+    seen_paths: &mut BTreeMap<String, String>,
+    path_spellings: &mut BTreeMap<String, String>,
 ) -> Result<(), SetupProfileError> {
     if safe_relative_path(&repository.relative_path).is_none() {
         return Err(SetupProfileError::new(format!(
@@ -592,10 +584,16 @@ fn validate_repository_pin(
             repository.relative_path
         )));
     }
-    if seen_paths
-        .insert(repository.relative_path.clone(), ())
-        .is_some()
-    {
+    validate_path_spelling(&repository.relative_path, path_spellings)?;
+    let path_key =
+        portable_path_key(&repository.relative_path).expect("repository path was validated above");
+    if let Some(previous) = seen_paths.insert(path_key, repository.relative_path.clone()) {
+        if previous != repository.relative_path {
+            return Err(SetupProfileError::new(format!(
+                "portable setup profile has case-insensitive repository path aliases '{}' and '{}'",
+                previous, repository.relative_path
+            )));
+        }
         return Err(SetupProfileError::new(format!(
             "portable setup profile repeats repository path '{}'",
             repository.relative_path
@@ -650,7 +648,7 @@ fn validate_repository_pin(
         )));
     }
     for submodule in &repository.submodules {
-        validate_repository_pin(submodule, false, seen_paths)?;
+        validate_repository_pin(submodule, false, seen_paths, path_spellings)?;
     }
     Ok(())
 }
@@ -659,24 +657,32 @@ fn portable_repository(
     repository: &RepositoryInventory,
     root_repository: bool,
 ) -> Result<PortableRepositoryPin, ()> {
+    portable_repository_with_parent(repository, root_repository, None)
+}
+
+fn portable_repository_with_parent(
+    repository: &RepositoryInventory,
+    root_repository: bool,
+    parent_remote: Option<&str>,
+) -> Result<PortableRepositoryPin, ()> {
     if safe_relative_path(&repository.relative_path).is_none() {
         return Err(());
     }
     let remote_url = repository
         .remote_url
         .as_deref()
-        .and_then(|remote| portable_remote_url(remote, root_repository));
+        .and_then(|remote| portable_repository_remote(remote, root_repository, parent_remote));
     let commit = repository
         .observed_commit
         .as_deref()
-    .filter(|commit| {
-        matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
-    })
-    .map(str::to_ascii_lowercase);
+        .filter(|commit| {
+            matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+        .map(str::to_ascii_lowercase);
     let submodules = repository
         .submodules
         .iter()
-        .map(|submodule| portable_repository(submodule, false))
+        .map(|submodule| portable_repository_with_parent(submodule, false, remote_url.as_deref()))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PortableRepositoryPin {
         relative_path: repository.relative_path.clone(),
@@ -718,21 +724,80 @@ fn portable_remote_url(value: &str, root_repository: bool) -> Option<String> {
 }
 
 fn portable_repository_complete(repository: &RepositoryInventory, root_repository: bool) -> bool {
+    portable_repository_complete_with_parent(repository, root_repository, None)
+}
+
+fn portable_repository_complete_with_parent(
+    repository: &RepositoryInventory,
+    root_repository: bool,
+    parent_remote: Option<&str>,
+) -> bool {
+    let remote_url = repository
+        .remote_url
+        .as_deref()
+        .and_then(|remote| portable_repository_remote(remote, root_repository, parent_remote));
     repository.availability == "available"
         && repository.observed_commit.as_ref().is_some_and(|commit| {
             matches!(commit.len(), 40 | 64) && commit.bytes().all(|b| b.is_ascii_hexdigit())
         })
-        && repository
-            .remote_url
-            .as_deref()
-            .and_then(|remote| portable_remote_url(remote, root_repository))
-            .is_some()
+        && remote_url.is_some()
         && repository.dirty.is_some()
         && (root_repository || repository.expected_commit.is_some())
-        && repository
-            .submodules
-            .iter()
-            .all(|submodule| portable_repository_complete(submodule, false))
+        && repository.submodules.iter().all(|submodule| {
+            portable_repository_complete_with_parent(submodule, false, remote_url.as_deref())
+        })
+}
+
+fn portable_repository_remote(
+    remote: &str,
+    root_repository: bool,
+    parent_remote: Option<&str>,
+) -> Option<String> {
+    let portable = portable_remote_url(remote, root_repository)?;
+    if portable.starts_with("./") || portable.starts_with("../") {
+        resolve_portable_submodule_remote(parent_remote?, &portable)
+    } else {
+        Some(portable)
+    }
+}
+
+/// Resolve Git's relative submodule URL form against the immediate parent's
+/// portable URL. The profile stores the resulting absolute URL so restoring
+/// the same repository graph does not depend on the destination layout.
+fn resolve_portable_submodule_remote(parent: &str, child: &str) -> Option<String> {
+    let parent = portable_remote_url(parent, true)?;
+    let (scheme, rest) = parent.split_once("://")?;
+    if !matches!(scheme, "http" | "https") {
+        return None;
+    }
+    let (authority, path) = rest.split_once('/')?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let mut segments = path.split('/').map(str::to_owned).collect::<Vec<_>>();
+    if segments.is_empty() || segments.iter().any(|segment| segment.is_empty()) {
+        return None;
+    }
+    if let Some(last) = segments.last_mut() {
+        if let Some(without_git) = last.strip_suffix(".git") {
+            *last = without_git.to_owned();
+        }
+    }
+    for segment in child.split('/') {
+        match segment {
+            "" => return None,
+            "." => {}
+            ".." => {
+                if segments.is_empty() {
+                    return None;
+                }
+                segments.pop();
+            }
+            value if value.contains(['?', '#', '\\']) => return None,
+            value => segments.push(value.to_owned()),
+        }
+    }
+    (!segments.is_empty()).then(|| format!("{scheme}://{authority}/{}", segments.join("/")))
 }
 
 fn append_gitlink_diagnostics(
@@ -948,66 +1013,14 @@ fn inspect_managed_tools(
 }
 
 fn inspect_integrations(user_data: &Path) -> IntegrationInventory {
-    let github_root = user_data.join("integrations/github-actions");
     let ssh_root = crate::product_layout::platform_ssh_access_root(user_data);
-    let runner_root = github_root.join("tools/runner");
-    #[cfg(target_os = "linux")]
-    let autostart = user_config_dir().map(|root| {
-        root.join("systemd/user/vapor-actions-runner.service")
-            .is_file()
-    });
-    #[cfg(target_os = "windows")]
-    let autostart = windows_runner_task_presence();
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    let autostart = None;
 
     IntegrationInventory {
-        github_authorization_present: github_root.join("authorization.json").is_file(),
         platform_ssh_state_root: ssh_root.clone(),
         platform_ssh_private_key_present: ssh_root.join("id_ed25519").is_file(),
         platform_ssh_public_key_present: ssh_root.join("id_ed25519.pub").is_file(),
         platform_known_hosts_present: ssh_root.join("known_hosts").is_file(),
-        actions_runner_payload_present: runner_root
-            .join(if cfg!(windows) { "run.cmd" } else { "run.sh" })
-            .is_file(),
-        actions_runner_registration_state_present: github_root.join("runner.json").is_file(),
-        actions_runner_credentials_present: runner_root.join(".credentials").is_file()
-            || runner_root.join(".credentials_rsaparams").is_file(),
-        actions_runner_native_autostart_present: autostart,
     }
-}
-
-#[cfg(target_os = "windows")]
-fn windows_runner_task_presence() -> Option<bool> {
-    let script = "$ErrorActionPreference = 'Stop'; try { Get-ScheduledTask -TaskName 'Vapor Actions Runner' -ErrorAction Stop | Out-Null; exit 0 } catch { if ($_.Exception -is [System.Management.Automation.CommandNotFoundException]) { exit 2 }; if ($_.CategoryInfo.Category.ToString() -eq 'ObjectNotFound') { exit 1 }; exit 2 }";
-    let output = Command::new("powershell.exe")
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            script,
-        ])
-        .output()
-        .ok()?;
-    scheduled_task_presence(output.status.code())
-}
-
-#[cfg(any(test, target_os = "windows"))]
-fn scheduled_task_presence(exit_code: Option<i32>) -> Option<bool> {
-    match exit_code {
-        Some(0) => Some(true),
-        Some(1) => Some(false),
-        _ => None,
-    }
-}
-
-fn user_config_dir() -> Option<PathBuf> {
-    env::var_os("XDG_CONFIG_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
 }
 
 fn registered_source_inventory(
@@ -1149,11 +1162,10 @@ fn inspect_repository(
         .map(|expected| expected.eq_ignore_ascii_case(&observed));
     inventory.availability = "available".to_owned();
 
-    if inventory.remote_url.is_none() {
-        inventory.remote_url = git_text(git, repository_root, &["remote", "get-url", "origin"])
-            .ok()
-            .and_then(|url| sanitize_remote_url(url.trim()));
-    }
+    inventory.remote_url = git_text(git, repository_root, &["remote", "get-url", "origin"])
+        .ok()
+        .and_then(|url| sanitize_remote_url(url.trim()))
+        .or_else(|| declared_url.as_deref().and_then(sanitize_remote_url));
     inventory.dirty = git_dirty_summary(git, repository_root).ok();
     if inventory.dirty.is_none() {
         diagnostics.push(format!(
@@ -1458,16 +1470,124 @@ fn valid_remote_host(host: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || ".-:[]".contains(character))
 }
 
+/// Parse the host-independent path grammar used in portable profiles.
+///
+/// Profiles use `/` separators on every platform. Windows-invalid names and
+/// DOS device stems are rejected here even when the profile is validated on
+/// Linux, so a Linux export cannot produce an unusable Windows destination.
 fn safe_relative_path(value: &str) -> Option<PathBuf> {
-    let path = PathBuf::from(value);
-    if path.is_absolute()
-        || path
-            .components()
-            .any(|component| !matches!(component, Component::Normal(_)))
-    {
+    let components = portable_path_components(value)?;
+    Some(
+        components
+            .into_iter()
+            .fold(PathBuf::new(), |mut path, part| {
+                path.push(part);
+                path
+            }),
+    )
+}
+
+fn portable_path_components(value: &str) -> Option<Vec<&str>> {
+    if value.is_empty() || value.starts_with('/') || value.contains('\\') {
         return None;
     }
-    Some(path)
+    let components = value.split('/').collect::<Vec<_>>();
+    if components.iter().any(|component| {
+        component.is_empty()
+            || *component == "."
+            || *component == ".."
+            || component.ends_with('.')
+            || component.ends_with(' ')
+            || component.len() > 255
+            || component.encode_utf16().count() > 255
+            || component.chars().any(|character| {
+                character <= '\u{001f}'
+                    || matches!(character, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+            })
+            || is_windows_device_name(component)
+    }) {
+        return None;
+    }
+    Some(components)
+}
+
+fn is_windows_device_name(component: &str) -> bool {
+    let basename = component
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches([' ', '.'])
+        .to_ascii_uppercase();
+    if matches!(
+        basename.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) {
+        return true;
+    }
+    ["COM", "LPT"].iter().any(|prefix| {
+        basename.strip_prefix(prefix).is_some_and(|suffix| {
+            matches!(
+                suffix,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        })
+    })
+}
+
+fn portable_path_key(value: &str) -> Option<String> {
+    Some(
+        portable_path_components(value)?
+            .into_iter()
+            // Uppercasing is deliberately conservative: rare Unicode names
+            // may compare equal here even where a particular Windows volume
+            // distinguishes them, but the profile will never alias a common
+            // case-insensitive destination silently.
+            .map(str::to_uppercase)
+            .collect::<Vec<_>>()
+            .join("/"),
+    )
+}
+
+fn validate_path_spelling(
+    value: &str,
+    spellings: &mut BTreeMap<String, String>,
+) -> Result<(), SetupProfileError> {
+    let components = portable_path_components(value).ok_or_else(|| {
+        SetupProfileError::new(format!("portable path '{value}' is not Windows-safe"))
+    })?;
+    let mut original_prefix = String::new();
+    let mut key_prefix = String::new();
+    for component in components {
+        if !original_prefix.is_empty() {
+            original_prefix.push('/');
+            key_prefix.push('/');
+        }
+        original_prefix.push_str(component);
+        key_prefix.push_str(&component.to_uppercase());
+        match spellings.get(&key_prefix) {
+            Some(existing) if existing != &original_prefix => {
+                return Err(SetupProfileError::new(format!(
+                    "portable setup profile contains case-insensitive path aliases '{existing}' and '{original_prefix}'"
+                )));
+            }
+            Some(_) => {}
+            None => {
+                spellings.insert(key_prefix.clone(), original_prefix.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn portable_paths_overlap(left: &str, right: &str) -> bool {
+    portable_path_is_within(left, right) || portable_path_is_within(right, left)
+}
+
+fn portable_path_is_within(path: &str, parent: &str) -> bool {
+    path == parent
+        || path
+            .strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 fn path_to_profile_string(path: &Path) -> String {
@@ -1509,7 +1629,10 @@ fn append_repository_pin_diagnostics(
                 diagnostics.push(format!(
                     "source '{}' is checked out at {}, while its parent gitlink expects {expected}",
                     repository.relative_path,
-                    repository.observed_commit.as_deref().unwrap_or("an unknown commit")
+                    repository
+                        .observed_commit
+                        .as_deref()
+                        .unwrap_or("an unknown commit")
                 ));
             }
         }
@@ -1591,9 +1714,8 @@ mod tests {
     use super::{
         PortableDeveloperSetupProfile, PortableRepositoryPin, PortableSuperworkspaceProfile,
         RepositoryInventory, SetupRoots, ToolchainInventory, append_repository_pin_diagnostics,
-        build_toolchain_readiness, derived, registered_source_inventory, sanitize_remote_url,
-        scheduled_task_presence,
-        validate_portable_developer_setup_profile,
+        build_toolchain_readiness, derived, registered_source_inventory, safe_relative_path,
+        sanitize_remote_url, validate_portable_developer_setup_profile,
     };
     use crate::BuildToolchainStatus;
     use std::path::{Path, PathBuf};
@@ -1643,7 +1765,7 @@ mod tests {
 
     fn portable_profile() -> PortableDeveloperSetupProfile {
         PortableDeveloperSetupProfile {
-            schema: 2,
+            schema: super::PORTABLE_PROFILE_SCHEMA,
             role: "developer".to_owned(),
             active_release: None,
             toolchain_pin: None,
@@ -1661,8 +1783,6 @@ mod tests {
                 active_source: Some("sources/Vapor-Client".to_owned()),
             }),
             managed_tools: Vec::new(),
-            actions_runner_payload_requested: false,
-            actions_runner_registration_requires_reauthorization: false,
             derived_data: Vec::new(),
             diagnostics: Vec::new(),
         }
@@ -1677,11 +1797,7 @@ mod tests {
     #[test]
     fn portable_setup_restore_validation_accepts_observed_submodule_drift() {
         let mut profile = portable_profile();
-        profile
-            .superworkspace
-            .as_mut()
-            .unwrap()
-            .repositories[0]
+        profile.superworkspace.as_mut().unwrap().repositories[0]
             .submodules
             .push(PortableRepositoryPin {
                 relative_path: "sources/Vapor-Client/Vapor".to_owned(),
@@ -1705,6 +1821,74 @@ mod tests {
         let error = validate_portable_developer_setup_profile(&profile)
             .expect_err("unsafe relative path must be rejected");
         assert!(error.to_string().contains("unsafe repository path"));
+    }
+
+    #[test]
+    fn portable_setup_restore_paths_use_a_canonical_windows_safe_grammar() {
+        for unsafe_path in [
+            "",
+            "/sources/client",
+            "C:client",
+            "C:/client",
+            "//server/share",
+            "sources\\client",
+            "sources//client",
+            "sources/./client",
+            "sources/../client",
+            "sources/name:stream",
+            "sources/NUL.txt",
+            "sources/COM¹.log",
+            "sources/trailing.",
+            "sources/trailing ",
+            "sources/control\u{0001}char",
+        ] {
+            assert!(
+                safe_relative_path(unsafe_path).is_none(),
+                "expected non-portable path to be rejected: {unsafe_path:?}"
+            );
+        }
+
+        assert_eq!(
+            safe_relative_path("sources/Loo-Cast").as_deref(),
+            Some(Path::new("sources/Loo-Cast"))
+        );
+        assert!(safe_relative_path("sources/project name").is_some());
+        assert!(safe_relative_path(&format!("sources/{}", "🧑".repeat(64))).is_none());
+        assert!(safe_relative_path("sources/\u{0085}name").is_some());
+    }
+
+    #[test]
+    fn portable_setup_restore_validation_rejects_case_aliasing_repository_roots() {
+        let mut profile = portable_profile();
+        profile
+            .superworkspace
+            .as_mut()
+            .unwrap()
+            .repositories
+            .push(PortableRepositoryPin {
+                relative_path: "Sources/vapor-client/child".to_owned(),
+                remote_url: Some("https://github.com/GHF-Studios/child".to_owned()),
+                commit: Some("b".repeat(40)),
+                expected_commit: None,
+                local_changes_excluded: false,
+                submodules: Vec::new(),
+            });
+
+        let error = validate_portable_developer_setup_profile(&profile)
+            .expect_err("case-insensitive root overlap must be rejected before restore");
+        assert!(error.to_string().contains("case-insensitive"));
+    }
+
+    #[test]
+    fn portable_setup_restore_validation_rejects_registered_source_case_aliases() {
+        let mut profile = portable_profile();
+        let workspace = profile.superworkspace.as_mut().unwrap();
+        workspace.registered_sources[0] = "sources/vapor-client".to_owned();
+        workspace.active_source = Some("sources/vapor-client".to_owned());
+
+        let error = validate_portable_developer_setup_profile(&profile)
+            .expect_err("registered source casing must match the pinned path spelling");
+        assert!(error.to_string().contains("case-insensitive"));
     }
 
     #[test]
@@ -1886,9 +2070,60 @@ mod tests {
     }
 
     #[test]
+    fn portable_profile_resolves_relative_submodule_remotes_and_stays_complete() {
+        let mut parent = repository("sources/Vapor-Client");
+        parent.remote_url = Some("https://github.com/GHF-Studios/Vapor-Client.git".to_owned());
+        parent.observed_commit = Some("a".repeat(40));
+        parent.dirty = Some(super::DirtyTreeSummary {
+            dirty: false,
+            changed_entries: 0,
+            untracked_entries: 0,
+        });
+        let mut child = repository("sources/Vapor-Client/Vapor");
+        child.remote_url = Some("../Vapor.git".to_owned());
+        child.expected_commit = Some("b".repeat(40));
+        child.observed_commit = Some("b".repeat(40));
+        child.dirty = Some(super::DirtyTreeSummary {
+            dirty: false,
+            changed_entries: 0,
+            untracked_entries: 0,
+        });
+        let mut nested = repository("sources/Vapor-Client/Vapor/Atlas");
+        nested.remote_url = Some("./nested/Atlas.git".to_owned());
+        nested.expected_commit = Some("c".repeat(40));
+        nested.observed_commit = Some("c".repeat(40));
+        nested.dirty = Some(super::DirtyTreeSummary {
+            dirty: false,
+            changed_entries: 0,
+            untracked_entries: 0,
+        });
+        child.submodules.push(nested);
+        parent.submodules.push(child);
+
+        let portable = super::portable_repository(&parent, true).expect("portable repo");
+        assert_eq!(
+            portable.submodules[0].remote_url.as_deref(),
+            Some("https://github.com/GHF-Studios/Vapor.git")
+        );
+        assert_eq!(
+            portable.submodules[0].submodules[0].remote_url.as_deref(),
+            Some("https://github.com/GHF-Studios/Vapor/nested/Atlas.git")
+        );
+        assert!(super::portable_repository_complete(&parent, true));
+        assert_eq!(
+            super::resolve_portable_submodule_remote(
+                "https://github.com/GHF-Studios/Vapor-Client.git",
+                "../../../outside.git"
+            ),
+            None
+        );
+    }
+
+    #[test]
     fn portable_repository_profile_preserves_observed_commit_and_parent_gitlink() {
         let mut parent = repository("sources/Vapor-Platform-Server");
-        parent.remote_url = Some("https://github.com/GHF-Studios/Vapor-Platform-Server.git".to_owned());
+        parent.remote_url =
+            Some("https://github.com/GHF-Studios/Vapor-Platform-Server.git".to_owned());
         parent.observed_commit = Some("a".repeat(40));
         parent.dirty = Some(super::DirtyTreeSummary {
             dirty: false,
@@ -1912,7 +2147,10 @@ mod tests {
 
         assert_eq!(portable.submodules[0].commit, Some("c".repeat(40)));
         assert_eq!(child_json["expected_commit"], "b".repeat(40));
-        assert!(super::portable_repository_complete(&parent.submodules[0], false));
+        assert!(super::portable_repository_complete(
+            &parent.submodules[0],
+            false
+        ));
     }
 
     #[test]
@@ -1996,13 +2234,5 @@ mod tests {
         assert!(readiness.iter().all(|tool| tool.managed_path.is_none()
             || tool.managed_path.as_deref() == Some("tools/zig")
             || tool.managed_path.as_deref() == Some("tools/llvm-mingw")));
-    }
-
-    #[test]
-    fn setup_profile_distinguishes_scheduled_runner_presence_from_query_failure() {
-        assert_eq!(scheduled_task_presence(Some(0)), Some(true));
-        assert_eq!(scheduled_task_presence(Some(1)), Some(false));
-        assert_eq!(scheduled_task_presence(Some(2)), None);
-        assert_eq!(scheduled_task_presence(None), None);
     }
 }

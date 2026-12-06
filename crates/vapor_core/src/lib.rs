@@ -36,6 +36,7 @@ pub mod resolution;
 pub mod role;
 pub mod run;
 pub mod setup_profile;
+pub mod setup_restore;
 pub mod source;
 pub mod steamcmd;
 pub mod storage;
@@ -137,7 +138,6 @@ pub use managed_tool::{
     find_executable, github_release_client,
 };
 
-
 pub use manifest::{ContentHeader, ContentManifest, ManifestError, parse_content_manifest};
 
 pub use operation::{
@@ -184,8 +184,8 @@ pub use role::{
 
 pub use source::{
     ResolvedSourceContext, SourceContextSource, SourceError, SourceState, active_source,
-    close_source, configure_superworkspace, forget_source, open_source, remember_source,
-    resolve_source_context, source_state, source_state_at_user_data_root,
+    close_source, configure_superworkspace, forget_source, open_source, register_restored_sources,
+    remember_source, resolve_source_context, source_state, source_state_at_user_data_root,
 };
 
 pub use setup_profile::{
@@ -195,6 +195,11 @@ pub use setup_profile::{
     PortableSuperworkspaceProfile, RepositoryInventory, RoleInventory, SetupProfileError,
     SetupRoots, SourceInventory, SourceReference, ToolchainInventory, inspect_developer_setup,
     portable_developer_setup_profile, validate_portable_developer_setup_profile,
+};
+
+pub use setup_restore::{
+    PortableDeveloperRestoreError, PortableDeveloperRestoreReport, PreservedSourceRoot,
+    restore_portable_developer_setup,
 };
 
 pub use superworkspace::{

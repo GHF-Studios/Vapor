@@ -3989,6 +3989,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vapor_atomic_fs"
+version = "0.5.0"
+dependencies = [
+ "rustix 1.1.5",
+]
+
+[[package]]
 name = "vapor_client"
 version = "0.5.0"
 dependencies = [
@@ -4016,7 +4023,6 @@ dependencies = [
  "vapor_core",
  "vapor_steam",
  "windows-sys 0.61.2",
- "zip",
 ]
 
 [[package]]
@@ -4108,6 +4114,7 @@ dependencies = [
  "tar",
  "tempfile",
  "toml",
+ "vapor_atomic_fs",
  "vapor_console_core",
  "vapor_content",
  "vapor_product_layout",
