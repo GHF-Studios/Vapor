@@ -694,14 +694,20 @@ fn promote_staged_bundle(
     tools_root: &Path,
 ) -> Result<(), CrossTargetToolchainError> {
     if !final_root.exists() {
-        return fs::rename(staging, final_root).map_err(|error| CrossTargetToolchainError::Io {
+        fs::rename(staging, final_root).map_err(|error| CrossTargetToolchainError::Io {
             path: final_root.to_path_buf(),
             message: error.to_string(),
-        });
+        })?;
+        prune_previous_bundles(tools_root, final_root, None);
+        return Ok(());
     }
 
+    let tool_name = final_root
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "tool".into());
     let previous_root = tools_root.join(format!(
-        "llvm-mingw-previous-{}-{}",
+        "{tool_name}-previous-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -723,7 +729,32 @@ fn promote_staged_bundle(
             message: format!("could not install the verified toolchain: {error}{restore_context}"),
         });
     }
+    prune_previous_bundles(tools_root, final_root, Some(&previous_root));
     Ok(())
+}
+
+/// Keep one verified rollback after a successful replacement and prune older
+/// copies for this tool only. A failed promotion returns before pruning, so the
+/// previous active bundle remains available for rollback.
+fn prune_previous_bundles(tools_root: &Path, active_root: &Path, retained: Option<&Path>) {
+    let tool_name = active_root
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_else(|| "tool".into());
+    let prefix = format!("{tool_name}-previous-");
+    let Ok(entries) = fs::read_dir(tools_root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if retained.is_some_and(|retained| retained == path)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            || !entry.file_name().to_string_lossy().starts_with(&prefix)
+        {
+            continue;
+        }
+        let _ = fs::remove_dir_all(path);
+    }
 }
 
 fn extract_archive(archive: &Path, destination: &Path) -> Result<(), CrossTargetToolchainError> {
@@ -1111,6 +1142,52 @@ mod tests {
             })
             .expect("previous bundle is preserved");
         assert!(preserved.join("old-toolchain.txt").is_file());
+        fs::remove_dir_all(root).expect("remove test toolchains");
+    }
+
+    #[test]
+    fn successful_promotion_keeps_only_the_latest_rollback_for_that_tool() {
+        let root = env::temp_dir().join(format!(
+            "vapor-zig-toolchain-swap-{}-{}",
+            std::process::id(),
+            unique_suffix()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let tools = root.join("tools");
+        let current = tools.join("zig");
+        fs::create_dir_all(&current).expect("create existing Zig toolchain");
+        fs::write(current.join("current.txt"), "current").expect("write existing toolchain marker");
+        let stale_previous = tools.join("zig-previous-old");
+        fs::create_dir_all(&stale_previous).expect("create stale Zig rollback");
+        fs::write(stale_previous.join("stale.txt"), "stale").expect("write stale rollback marker");
+        let unrelated_previous = tools.join("llvm-mingw-previous-other");
+        fs::create_dir_all(&unrelated_previous).expect("create another tool's rollback");
+        let staging = tools.join(".zig-staging");
+        fs::create_dir_all(&staging).expect("create staged Zig toolchain");
+        fs::write(staging.join("new.txt"), "verified").expect("write staged marker");
+
+        promote_staged_bundle(&staging, &current, &tools).expect("promote staged toolchain");
+
+        assert!(current.join("new.txt").is_file());
+        assert!(
+            !stale_previous.exists(),
+            "older Zig rollback should be pruned"
+        );
+        assert!(
+            unrelated_previous.exists(),
+            "promotion must preserve rollback copies belonging to another tool"
+        );
+        let zig_previous = fs::read_dir(&tools)
+            .expect("read tools directory")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| name.to_string_lossy().starts_with("zig-previous-"))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(zig_previous.len(), 1, "retain one Zig rollback");
+        assert!(zig_previous[0].join("current.txt").is_file());
         fs::remove_dir_all(root).expect("remove test toolchains");
     }
 
