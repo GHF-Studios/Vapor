@@ -609,6 +609,7 @@ mod tests {
             tracy_analysis_installed: false,
             status: crate::DeveloperEnvironmentStatus {
                 git_installed: ready,
+                git_error: None,
                 steamcmd_installed: ready,
                 rust_installed: ready,
                 rust_analyzer_installed: ready,

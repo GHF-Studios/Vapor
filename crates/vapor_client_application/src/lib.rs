@@ -194,6 +194,7 @@ fn installation_role_snapshot_for(
         Ok(tools) => vapor_client_protocol::InstallationRoleSnapshot {
             role: role.to_owned(),
             git_ready: tools.git_installed,
+            git_error: tools.git_error,
             steamcmd_ready: tools.steamcmd_installed,
             rust_ready: tools.rust_installed,
             rust_analyzer_ready: tools.rust_analyzer_installed,
@@ -308,6 +309,7 @@ mod installation_role_snapshot_tests {
     fn ready_tools() -> vapor_core::DeveloperEnvironmentStatus {
         vapor_core::DeveloperEnvironmentStatus {
             git_installed: true,
+            git_error: None,
             steamcmd_installed: true,
             rust_installed: true,
             rust_analyzer_installed: true,
@@ -344,8 +346,14 @@ mod installation_role_snapshot_tests {
 
         let mut missing_git = ready_tools();
         missing_git.git_installed = false;
+        missing_git.git_error =
+            Some("Git is missing. Install it with the host package manager.".into());
         let snapshot = installation_role_snapshot_for("developer", Ok(missing_git));
         assert!(!snapshot.developer_tools_ready());
+        assert_eq!(
+            snapshot.git_error.as_deref(),
+            Some("Git is missing. Install it with the host package manager.")
+        );
 
         let mut missing_steamcmd = ready_tools();
         missing_steamcmd.steamcmd_installed = false;

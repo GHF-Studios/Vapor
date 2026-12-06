@@ -2737,6 +2737,7 @@ mod tests {
         session.test_installation_role = Some(InstallationRoleSnapshot {
             role: "developer".to_owned(),
             git_ready: true,
+            git_error: None,
             steamcmd_ready: true,
             rust_ready: true,
             rust_analyzer_ready: true,

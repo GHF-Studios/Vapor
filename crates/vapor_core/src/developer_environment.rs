@@ -13,6 +13,7 @@ use std::fmt;
 #[derive(Debug, Clone)]
 pub struct DeveloperEnvironmentStatus {
     pub git_installed: bool,
+    pub git_error: Option<String>,
     pub steamcmd_installed: bool,
     pub rust_installed: bool,
     pub rust_analyzer_installed: bool,
@@ -111,8 +112,10 @@ impl DeveloperEnvironment {
 
     pub fn status(&self) -> DeveloperEnvironmentStatus {
         let toolchain = self.build_toolchain.status();
+        let git = crate::git_provider::resolve();
         DeveloperEnvironmentStatus {
-            git_installed: crate::git_provider::resolve().is_ok(),
+            git_installed: git.is_ok(),
+            git_error: git.err(),
             steamcmd_installed: self.steamcmd.is_installed(),
             rust_installed: toolchain.rust_installed,
             rust_analyzer_installed: toolchain.rust_analyzer_installed,
@@ -263,6 +266,7 @@ mod tests {
     fn status(rust_analyzer_installed: bool) -> DeveloperEnvironmentStatus {
         DeveloperEnvironmentStatus {
             git_installed: true,
+            git_error: None,
             steamcmd_installed: true,
             rust_installed: true,
             rust_analyzer_installed,

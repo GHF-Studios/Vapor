@@ -137,6 +137,9 @@ pub struct InstallationRoleSnapshot {
     pub role: String,
     #[serde(default)]
     pub git_ready: bool,
+    /// Host-owned Git detection failure and install/repair guidance, when unavailable.
+    #[serde(default)]
+    pub git_error: Option<String>,
     #[serde(default)]
     pub steamcmd_ready: bool,
     pub rust_ready: bool,
@@ -178,6 +181,7 @@ mod installation_role_snapshot_tests {
         InstallationRoleSnapshot {
             role: "developer".to_owned(),
             git_ready: true,
+            git_error: None,
             steamcmd_ready: true,
             rust_ready: true,
             rust_analyzer_ready: true,
@@ -212,8 +216,28 @@ mod installation_role_snapshot_tests {
         .expect("decode a snapshot from an older client");
 
         assert!(!snapshot.git_ready);
+        assert!(snapshot.git_error.is_none());
         assert!(!snapshot.steamcmd_ready);
         assert!(!snapshot.developer_tools_ready());
+    }
+
+    #[test]
+    fn role_snapshot_carries_system_git_readiness_guidance() {
+        let snapshot = InstallationRoleSnapshot {
+            git_ready: false,
+            git_error: Some("Git is missing; install it with the host package manager.".into()),
+            ..ready_snapshot()
+        };
+
+        let encoded = serde_json::to_string(&snapshot).expect("serialize role snapshot");
+        let decoded: InstallationRoleSnapshot =
+            serde_json::from_str(&encoded).expect("decode role snapshot");
+
+        assert!(!decoded.git_ready);
+        assert_eq!(
+            decoded.git_error.as_deref(),
+            Some("Git is missing; install it with the host package manager.")
+        );
     }
 }
 
