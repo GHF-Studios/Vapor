@@ -20,9 +20,9 @@ pub struct PortableDeveloperRestoreReport {
     pub active_source: Option<PathBuf>,
     pub developer_tools_configured: bool,
     pub ide_reconciled: bool,
-    /// Differences between export-time version observations and the current
-    /// setup after restore. These are informational; restore follows the
-    /// running Vapor release's current tool policy.
+    /// Differences between export-time non-toolchain version observations and
+    /// the current setup after restore. Rust toolchain pins are checked before
+    /// restore begins and must match this Vapor installation.
     pub version_observation_notes: Vec<String>,
     pub staging_cleanup_warnings: Vec<PathBuf>,
 }
@@ -166,6 +166,43 @@ fn compare_observed_version(
     ));
 }
 
+fn validate_toolchain_pin_matches_installation(
+    installation: &VaporInstallation,
+    exported: Option<&crate::ToolchainInventory>,
+) -> Result<(), String> {
+    let Some(exported) = exported else {
+        return Ok(());
+    };
+
+    let current = crate::ManagedToolchain::installation_pin(installation)
+        .map_err(|error| {
+            format!("could not read this Vapor installation's Rust toolchain pin: {error}")
+        })?
+        .ok_or_else(|| {
+            format!(
+                "the profile requires Rust {} {} ({}), but this Vapor installation does not declare a Rust toolchain pin; install the matching Vapor release before restoring",
+                exported.channel, exported.version, exported.date
+            )
+        })?;
+
+    if current.channel != exported.channel
+        || current.version != exported.version
+        || current.date != exported.date
+    {
+        return Err(format!(
+            "Rust toolchain pin mismatch: the profile requires {} {} ({}), but this Vapor installation provides {} {} ({}); install the matching Vapor release before restoring",
+            exported.channel,
+            exported.version,
+            exported.date,
+            current.channel,
+            current.version,
+            current.date,
+        ));
+    }
+
+    Ok(())
+}
+
 /// Restore a portable Developer setup using host Git and the shared setup,
 /// source-registration, and IDE lifecycle services.
 ///
@@ -219,6 +256,9 @@ fn restore_portable_developer_setup_with(
             "setup restore currently restores Developer profiles only; export a Developer setup profile",
         ));
     }
+
+    validate_toolchain_pin_matches_installation(installation, profile.toolchain_pin.as_ref())
+        .map_err(restore_error)?;
 
     let requested_root = match superworkspace_override {
         Some(root) => root.to_path_buf(),
@@ -1120,7 +1160,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_version_notes_report_observed_drift_without_enforcing_old_pins() {
+    fn version_notes_report_exported_observations_that_differ_from_current_state() {
         let mut exported = profile("developer");
         exported.active_release = Some("0.5.0-pre-alpha-0.1.1".to_owned());
         exported.toolchain_pin = Some(ToolchainInventory {
@@ -1202,6 +1242,62 @@ mod tests {
         );
         assert!(!error.developer_tools_configured);
         assert!(error.restored_source_roots.is_empty());
+    }
+
+    #[test]
+    fn restore_rejects_a_toolchain_pin_that_does_not_match_the_installed_vapor_release() {
+        use std::cell::Cell;
+
+        let temporary = tempfile::tempdir().expect("temporary Vapor home");
+        let installation = VaporInstallation::initialize_home(&temporary.path().join("vapor-home"))
+            .expect("initialize test Vapor home")
+            .with_test_user_data_root(temporary.path().join("vapor-user-data"));
+        fs::create_dir_all(installation.root.join("metadata")).expect("create metadata directory");
+        fs::write(
+            installation.root.join("metadata/toolchain.toml"),
+            "schema = 1\nchannel = \"stable\"\nversion = \"1.98.0\"\ndate = \"2026-08-06\"\n",
+        )
+        .expect("write installed toolchain pin");
+
+        let mut exported = profile("developer");
+        exported.toolchain_pin = Some(ToolchainInventory {
+            schema: Some(1),
+            channel: "stable".to_owned(),
+            version: "1.97.0".to_owned(),
+            date: "2026-07-09".to_owned(),
+        });
+        let destination = temporary.path().join("restored-workspace");
+        let setup_called = Cell::new(false);
+        let clone_called = Cell::new(false);
+
+        let error = restore_portable_developer_setup_with(
+            &installation,
+            &exported,
+            Some(&destination),
+            |_| {
+                setup_called.set(true);
+                Ok(())
+            },
+            |_, _, _, _, _| {
+                clone_called.set(true);
+                Ok(())
+            },
+            |_, _| Ok(()),
+        )
+        .expect_err("restore must not silently use a different pinned compiler");
+
+        assert!(error.message.contains("Rust toolchain pin mismatch"));
+        assert!(error.message.contains("1.97.0"));
+        assert!(error.message.contains("1.98.0"));
+        assert!(!setup_called.get(), "tool setup must not begin on mismatch");
+        assert!(
+            !clone_called.get(),
+            "source restore must not begin on mismatch"
+        );
+        assert!(
+            !destination.exists(),
+            "mismatch preflight must not create source paths"
+        );
     }
 
     #[test]
@@ -1534,16 +1630,17 @@ mod tests {
             .expect("stage parent-declared child content");
         super::run_git(
             &git,
-            ["-C", child_source_text.as_str(), "commit", "-m", "child baseline"],
+            [
+                "-C",
+                child_source_text.as_str(),
+                "commit",
+                "-m",
+                "child baseline",
+            ],
         )
         .expect("commit parent-declared child content");
         let expected_child_commit = git
-            .run_output_for_identity([
-                "-C",
-                child_source_text.as_str(),
-                "rev-parse",
-                "HEAD",
-            ])
+            .run_output_for_identity(["-C", child_source_text.as_str(), "rev-parse", "HEAD"])
             .expect("read parent-declared child commit");
         assert!(expected_child_commit.status.success());
         let expected_child_commit = String::from_utf8_lossy(&expected_child_commit.stdout)
@@ -1556,16 +1653,17 @@ mod tests {
             .expect("stage exported child content");
         super::run_git(
             &git,
-            ["-C", child_source_text.as_str(), "commit", "-m", "child observed"],
+            [
+                "-C",
+                child_source_text.as_str(),
+                "commit",
+                "-m",
+                "child observed",
+            ],
         )
         .expect("commit exported child content");
         let observed_child_commit = git
-            .run_output_for_identity([
-                "-C",
-                child_source_text.as_str(),
-                "rev-parse",
-                "HEAD",
-            ])
+            .run_output_for_identity(["-C", child_source_text.as_str(), "rev-parse", "HEAD"])
             .expect("read exported child commit");
         assert!(observed_child_commit.status.success());
         let observed_child_commit = String::from_utf8_lossy(&observed_child_commit.stdout)
@@ -1630,21 +1728,28 @@ mod tests {
         .expect("set the parent-declared child commit");
         super::run_git(
             &git,
-            ["-C", parent_source_text.as_str(), "add", ".gitmodules", "Child"],
+            [
+                "-C",
+                parent_source_text.as_str(),
+                "add",
+                ".gitmodules",
+                "Child",
+            ],
         )
         .expect("stage parent submodule declaration");
         super::run_git(
             &git,
-            ["-C", parent_source_text.as_str(), "commit", "-m", "parent baseline"],
+            [
+                "-C",
+                parent_source_text.as_str(),
+                "commit",
+                "-m",
+                "parent baseline",
+            ],
         )
         .expect("commit parent repository");
         let parent_commit = git
-            .run_output_for_identity([
-                "-C",
-                parent_source_text.as_str(),
-                "rev-parse",
-                "HEAD",
-            ])
+            .run_output_for_identity(["-C", parent_source_text.as_str(), "rev-parse", "HEAD"])
             .expect("read parent commit");
         assert!(parent_commit.status.success());
         let parent_commit = String::from_utf8_lossy(&parent_commit.stdout)
@@ -1686,12 +1791,7 @@ mod tests {
         .expect("production clone must restore the observed child commit");
 
         let parent_head = git
-            .run_output_for_identity([
-                "-C",
-                restored.to_str().unwrap(),
-                "rev-parse",
-                "HEAD",
-            ])
+            .run_output_for_identity(["-C", restored.to_str().unwrap(), "rev-parse", "HEAD"])
             .expect("inspect restored parent commit");
         assert!(parent_head.status.success());
         assert_eq!(
@@ -1701,12 +1801,7 @@ mod tests {
 
         let restored_child = restored.join("Child");
         let child_head = git
-            .run_output_for_identity([
-                "-C",
-                restored_child.to_str().unwrap(),
-                "rev-parse",
-                "HEAD",
-            ])
+            .run_output_for_identity(["-C", restored_child.to_str().unwrap(), "rev-parse", "HEAD"])
             .expect("inspect restored child commit");
         assert!(child_head.status.success());
         assert_eq!(
