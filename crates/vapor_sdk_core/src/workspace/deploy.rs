@@ -26,10 +26,11 @@ pub(super) fn workspace_deploy(
     }
 
     let executable_name = executable_name(target.executable);
-    let source_executable = cargo
-        .target_dir
-        .join(DEV_ARTIFACT_DIR)
-        .join(&executable_name);
+    let source_executable = built_executable_path(
+        &cargo.target_dir,
+        cargo.runtime_target,
+        &executable_name,
+    );
     let deployed_executable = cargo.toolchain.vapor_home.join("bin").join(executable_name);
     let alias_executable = cargo.toolchain.vapor_home.join(alias_name(target.alias));
     let activation_script = cargo.toolchain.vapor_home.join(activation_script_name());
@@ -45,6 +46,17 @@ pub(super) fn workspace_deploy(
         alias_executable,
         activation_script,
     })
+}
+
+fn built_executable_path(
+    target_dir: &Path,
+    runtime_target: &str,
+    executable_name: &str,
+) -> PathBuf {
+    target_dir
+        .join(runtime_target)
+        .join(DEV_ARTIFACT_DIR)
+        .join(executable_name)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,7 +137,10 @@ fn remove_legacy_bin_alias(target: &Path, alias: &Path) -> Result<(), WorkspaceC
     };
     let legacy_alias = target_parent.join(alias_name);
 
-    if legacy_alias != alias && fs::symlink_metadata(&legacy_alias).is_ok() {
+    if legacy_alias != alias
+        && legacy_alias != target
+        && fs::symlink_metadata(&legacy_alias).is_ok()
+    {
         fs::remove_file(legacy_alias)?;
     }
 
@@ -184,6 +199,50 @@ fn activation_script_name() -> &'static str {
         "vapor_env.cmd"
     } else {
         "vapor_env.sh"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{built_executable_path, remove_legacy_bin_alias};
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn built_executable_path_includes_cargo_target_triple_directory() {
+        assert_eq!(
+            built_executable_path(
+                Path::new("/vapor/targets/linux/project-id"),
+                "x86_64-unknown-linux-gnu",
+                "vapor",
+            ),
+            Path::new("/vapor/targets/linux/project-id/x86_64-unknown-linux-gnu/debug/vapor")
+        );
+    }
+
+    #[test]
+    fn alias_cleanup_preserves_the_promoted_executable() {
+        let test_root = std::env::temp_dir().join(format!(
+            "vapor-sdk-deploy-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock is after unix epoch")
+                .as_nanos()
+        ));
+        let bin_dir = test_root.join("bin");
+        fs::create_dir_all(&bin_dir).expect("create test bin directory");
+        let executable = bin_dir.join("vapor");
+        let alias = test_root.join("vapor");
+        fs::write(&executable, b"promoted executable").expect("write test executable");
+
+        remove_legacy_bin_alias(&executable, &alias).expect("clean legacy alias");
+
+        assert_eq!(
+            fs::read(&executable).expect("promoted executable must remain"),
+            b"promoted executable"
+        );
+        fs::remove_dir_all(test_root).expect("remove test directory");
     }
 }
 

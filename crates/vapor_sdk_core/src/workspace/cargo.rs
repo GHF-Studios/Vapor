@@ -17,7 +17,7 @@ pub(super) struct VaporCargo {
     pub(super) toolchain: ToolchainStatus,
     pub(super) target_dir: PathBuf,
     pub(super) identity: WorkspaceIdentity,
-    runtime_target: &'static str,
+    pub(super) runtime_target: &'static str,
     project_id: String,
     cargo_home: PathBuf,
 }
