@@ -40,7 +40,11 @@ impl EnvironmentPaths {
     pub fn discover_installation() -> Result<InstallationPaths, String> {
         let executable = env::current_exe()
             .map_err(|error| format!("failed to locate the running Vapor application: {error}"))?;
-        if env::var_os(VAPOR_HOME_ENV).is_some_and(|value| !value.is_empty()) {
+        if env::var_os(VAPOR_HOME_ENV).is_some_and(|value| !value.is_empty())
+            || env::var_os(vapor_product_layout::VAPOR_ROOT_ENV)
+                .is_some_and(|value| !value.is_empty())
+            || vapor_product_layout::vapor_root_from_executable(&executable).is_some()
+        {
             return InstallationPaths::from_application_executable(&executable);
         }
         InstallationPaths::from_executable(&executable)
@@ -154,6 +158,7 @@ pub struct InstallationPaths {
     executable: PathBuf,
     root: PathBuf,
     user_data_root: PathBuf,
+    state_directory: PathBuf,
     binaries: PathBuf,
     libraries: Option<PathBuf>,
     cargo: Option<PathBuf>,
@@ -165,6 +170,8 @@ impl InstallationPaths {
     #[cfg(test)]
     pub(crate) fn with_test_user_data_root(mut self, root: PathBuf) -> Self {
         self.user_data_root = root;
+        self.state_directory = vapor_product_layout::state_root_for(&self.user_data_root)
+            .expect("test Vapor state root is safe");
         self
     }
 
@@ -175,16 +182,13 @@ impl InstallationPaths {
     /// guessing app-data locations or duplicating Vapor-home discovery.
     pub fn from_application_executable(executable: &Path) -> Result<Self, String> {
         let executable = canonical_file(executable, "Vapor application executable")?;
-        let root = env::var_os(VAPOR_HOME_ENV)
+        let home = env::var_os(VAPOR_HOME_ENV)
             .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("USERPROFILE")
-                    .or_else(|| env::var_os("HOME"))
-                    .map(PathBuf::from)
-                    .map(|home| home.join("Vapor"))
-            })
-            .ok_or_else(|| "could not resolve the user's Vapor Home; set VAPOR_HOME".to_owned())?;
+            .map(PathBuf::from);
+        let selected_root = env::var_os(vapor_product_layout::VAPOR_ROOT_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let root = application_home_for(&executable, home.as_deref(), selected_root.as_deref())?;
         Self::from_home(root, executable)
     }
 
@@ -274,6 +278,8 @@ impl InstallationPaths {
         let user_data_root = VaporInstallation::from_explicit_root(root.clone())
             .map_err(|error| error.to_string())?
             .user_data_root();
+        let state_directory = vapor_product_layout::state_root_for(&user_data_root)
+            .map_err(|error| error.to_string())?;
         let libraries = optional_directory(&root, LIBRARY_DIR)?;
         let cargo = bundled_cargo_candidates(&root, &user_data_root)?
             .into_iter()
@@ -284,6 +290,7 @@ impl InstallationPaths {
             executable,
             root,
             user_data_root,
+            state_directory,
             binaries,
             libraries,
             cargo,
@@ -325,7 +332,7 @@ impl InstallationPaths {
 
     /// Persistent Vapor state directory.
     pub fn state_dir(&self) -> PathBuf {
-        self.user_data_root.join("state")
+        self.state_directory.clone()
     }
 
     /// Conventional `lib` directory, when installed.
@@ -360,6 +367,60 @@ impl InstallationPaths {
     pub fn product_root(&self) -> Option<&Path> {
         self.product_root.as_deref()
     }
+}
+
+/// Resolve the immutable application instance for a GUI/provider executable.
+///
+/// `VAPOR_HOME` remains a compatibility override for callers that already
+/// identify the active release directly. Otherwise, the selected Vapor root
+/// comes from `VAPOR_ROOT` or the root marker above the executable, and its
+/// active release pointer selects the app instance. No home-directory guess
+/// is made: the root is explicit or carried by the installation layout.
+fn application_home_for(
+    executable: &Path,
+    vapor_home: Option<&Path>,
+    selected_root: Option<&Path>,
+) -> Result<PathBuf, String> {
+    if let Some(home) = vapor_home {
+        return Ok(home.to_path_buf());
+    }
+
+    let root = if let Some(root) = selected_root {
+        let root = canonical_directory(root, "selected Vapor root")?;
+        let marker = root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME);
+        let marker_contents = fs::read_to_string(&marker).map_err(|error| {
+            format!(
+                "could not read the selected Vapor root marker: {error}\n  Vapor root: {}\n  expected:   {}\nhelp: select an initialized Vapor root with VAPOR_ROOT",
+                root.display(),
+                marker.display(),
+            )
+        })?;
+        if marker_contents != vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT {
+            return Err(format!(
+                "the selected Vapor root marker is invalid: {}",
+                marker.display()
+            ));
+        }
+        root
+    } else {
+        vapor_product_layout::vapor_root_from_executable(executable).ok_or_else(|| {
+            "could not identify the selected Vapor root; set VAPOR_ROOT or run Vapor from a marked installation".to_owned()
+        })?
+    };
+
+    let product = vapor_product_layout::StandaloneProductLayout::from_vapor_root(root.clone());
+    let version = product
+        .active_version()
+        .map_err(|error| format!("could not resolve the active Vapor release: {error}"))?
+        .ok_or_else(|| {
+            format!(
+                "the selected Vapor root has no active application release: {}",
+                root.display()
+            )
+        })?;
+    product
+        .release_root(&version)
+        .map_err(|error| format!("could not resolve the active Vapor release: {error}"))
 }
 
 fn explicit_product_root() -> Result<Option<PathBuf>, String> {
@@ -686,8 +747,83 @@ fn toolchain_version_key(name: &str) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::bundled_cargo_candidates;
+    use super::{application_home_for, bundled_cargo_candidates};
     use std::{env, fs, path::Path};
+
+    fn test_root(label: &str) -> std::path::PathBuf {
+        env::temp_dir().join(format!(
+            "vapor-provider-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ))
+    }
+
+    fn create_marked_application(root: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+        let version = "1.2.3";
+        let release = root.join("apps/vapor/releases").join(version);
+        let executable = release.join("bin/target/vapor-gui");
+        fs::create_dir_all(executable.parent().expect("executable parent"))
+            .expect("create application directories");
+        fs::write(&executable, "test executable").expect("write executable");
+        fs::write(
+            root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write Vapor root marker");
+        fs::write(
+            root.join("apps/vapor/active.version"),
+            format!("{version}\n"),
+        )
+        .expect("write active release pointer");
+        fs::write(
+            release.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write app instance marker");
+        (executable, release)
+    }
+
+    #[test]
+    fn application_discovery_uses_explicit_vapor_root_active_release() {
+        let root = test_root("explicit-root");
+        let (executable, release) = create_marked_application(&root);
+
+        let resolved = application_home_for(&executable, None, Some(&root))
+            .expect("resolve explicit selected root");
+
+        assert_eq!(resolved, release);
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn application_discovery_uses_root_marker_above_executable() {
+        let root = test_root("marker-root");
+        let (executable, release) = create_marked_application(&root);
+
+        let resolved = application_home_for(&executable, None, None)
+            .expect("resolve root from executable marker");
+
+        assert_eq!(resolved, release);
+        fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[test]
+    fn application_discovery_does_not_guess_a_home_based_vapor_root() {
+        let executable = test_root("unmarked-executable").join("vapor-gui");
+        fs::create_dir_all(executable.parent().expect("executable parent"))
+            .expect("create executable parent");
+        fs::write(&executable, "test executable").expect("write executable");
+
+        let error = application_home_for(&executable, None, None)
+            .expect_err("unmarked executable has no selected root");
+
+        assert!(error.contains("set VAPOR_ROOT"));
+        fs::remove_dir_all(executable.parent().expect("executable parent"))
+            .expect("remove test directory");
+    }
 
     #[test]
     fn installed_toolchain_metadata_selects_exact_cargo_independent_of_ambient_override() {

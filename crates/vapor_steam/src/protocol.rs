@@ -166,20 +166,26 @@ mod tests {
 
     #[test]
     fn rejects_malformed_and_oversized_requests() {
-        assert!(decode_request(b"{").unwrap_err().contains("invalid Steam provider request"));
+        assert!(
+            decode_request(b"{")
+                .unwrap_err()
+                .contains("invalid Steam provider request")
+        );
         let oversized = vec![b' '; MAX_MESSAGE_BYTES + 1];
-        assert!(encode_request(&ProviderRequest {
-            version: PROTOCOL_VERSION,
-            operation: ProviderOperation::SearchWorkshop {
-                app_id: 1,
-                query: String::from_utf8(oversized).unwrap(),
-                page: 1,
-                content_kind: None,
-                required_tags: Vec::new(),
-            },
-        })
-        .unwrap_err()
-        .contains("exceeds the message size limit"));
+        assert!(
+            encode_request(&ProviderRequest {
+                version: PROTOCOL_VERSION,
+                operation: ProviderOperation::SearchWorkshop {
+                    app_id: 1,
+                    query: String::from_utf8(oversized).unwrap(),
+                    page: 1,
+                    content_kind: None,
+                    required_tags: Vec::new(),
+                },
+            })
+            .unwrap_err()
+            .contains("exceeds the message size limit")
+        );
     }
 
     #[test]

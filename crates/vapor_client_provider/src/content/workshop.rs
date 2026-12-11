@@ -752,6 +752,11 @@ fn run_steamcmd_workshop_builds(
     for script in scripts {
         command.arg("+workshop_build_item").arg(script);
     }
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        paths.installation().user_data_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))
@@ -806,6 +811,11 @@ pub(super) fn run_steamcmd_workshop_downloads(
             .arg(download.app_id.to_string())
             .arg(&download.published_file_id);
     }
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        installation.user_data_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))

@@ -26,11 +26,8 @@ pub(super) fn workspace_deploy(
     }
 
     let executable_name = executable_name(target.executable);
-    let source_executable = built_executable_path(
-        &cargo.target_dir,
-        cargo.runtime_target,
-        &executable_name,
-    );
+    let source_executable =
+        built_executable_path(&cargo.target_dir, cargo.runtime_target, &executable_name);
     let deployed_executable = cargo.toolchain.vapor_home.join("bin").join(executable_name);
     let alias_executable = cargo.toolchain.vapor_home.join(alias_name(target.alias));
     let activation_script = cargo.toolchain.vapor_home.join(activation_script_name());
@@ -252,7 +249,7 @@ fn write_activation_script(
     destination: &Path,
 ) -> Result<(), WorkspaceCommandError> {
     let content = format!(
-        "@echo off\r\nset \"VAPOR_HOME=%~dp0\"\r\nif \"%VAPOR_HOME:~-1%\"==\"\\\" set \"VAPOR_HOME=%VAPOR_HOME:~0,-1%\"\r\nif not defined LOCALAPPDATA set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\nif not \"%LOCALAPPDATA:~1,2%\"==\":\\\" if not \"%LOCALAPPDATA:~0,2%\"==\"\\\\\" set \"LOCALAPPDATA=%USERPROFILE%\\AppData\\Local\"\r\nif not defined VAPOR_USER_DATA_ROOT set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\nset \"VAPOR_USER_DATA_ROOT=%VAPOR_USER_DATA_ROOT:/=\\%\"\r\nif not \"%VAPOR_USER_DATA_ROOT:~1,2%\"==\":\\\" if not \"%VAPOR_USER_DATA_ROOT:~0,2%\"==\"\\\\\" set \"VAPOR_USER_DATA_ROOT=%LOCALAPPDATA%\\Vapor\"\r\nset \"CARGO_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\cargo\\home\"\r\nset \"RUSTUP_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\home\"\r\nset \"RUSTUP_TOOLCHAIN={}\"\r\nset \"VAPOR_STEAM_HOME=%VAPOR_USER_DATA_ROOT%\\tools\\steamcmd\"\r\nset \"PATH=%VAPOR_HOME%;%VAPOR_HOME%\\bin;%RUSTUP_HOME%\\toolchains\\{}-{}\\bin;%CARGO_HOME%\\bin;%VAPOR_USER_DATA_ROOT%\\tools\\rustup\\bin;%VAPOR_STEAM_HOME%;%PATH%\"\r\n",
+        "@echo off\r\nset \"VAPOR_HOME=%~dp0\"\r\nif \"%VAPOR_HOME:~-1%\"==\"\\\" set \"VAPOR_HOME=%VAPOR_HOME:~0,-1%\"\r\nif defined VAPOR_ROOT goto vapor_root_validate\r\nset \"VAPOR_ROOT=%VAPOR_HOME%\"\r\n:vapor_root_search\r\nif exist \"%VAPOR_ROOT%\\Vapor-Root.toml\" goto vapor_root_ready\r\nfor %%I in (\"%VAPOR_ROOT%\\..\") do set \"VAPOR_ROOT_PARENT=%%~fI\"\r\nif /I \"%VAPOR_ROOT_PARENT%\"==\"%VAPOR_ROOT%\" goto vapor_root_missing\r\nset \"VAPOR_ROOT=%VAPOR_ROOT_PARENT%\"\r\ngoto vapor_root_search\r\n:vapor_root_validate\r\nif not exist \"%VAPOR_ROOT%\\Vapor-Root.toml\" goto vapor_root_missing\r\n:vapor_root_ready\r\nset \"VAPOR_ROOT=%VAPOR_ROOT:/=\\%\"\r\nset \"CARGO_HOME=%VAPOR_ROOT%\\tools\\cargo\\home\"\r\nset \"RUSTUP_HOME=%VAPOR_ROOT%\\tools\\rustup\\home\"\r\nset \"RUSTUP_TOOLCHAIN={}\"\r\nset \"VAPOR_STEAM_HOME=%VAPOR_ROOT%\\tools\\steamcmd\"\r\nset \"PATH=%VAPOR_HOME%;%VAPOR_HOME%\\bin;%RUSTUP_HOME%\\toolchains\\{}-{}\\bin;%CARGO_HOME%\\bin;%VAPOR_ROOT%\\tools\\rustup\\bin;%VAPOR_STEAM_HOME%;%PATH%\"\r\nset \"VAPOR_ROOT_PARENT=\"\r\ngoto :eof\r\n:vapor_root_missing\r\necho Vapor root is not selected; set VAPOR_ROOT or run Vapor setup. 1>&2\r\nexit /b 1\r\n",
         toolchain.toolchain.identifier(),
         toolchain.toolchain.identifier(),
         toolchain.host_triple
@@ -267,22 +264,36 @@ fn write_activation_script(
     destination: &Path,
 ) -> Result<(), WorkspaceCommandError> {
     let content = format!(
-        r#"# Source this file from the Vapor app root: . ./vapor_env.sh
+        r#"# Source this file from a Vapor workspace: . ./vapor_env.sh
 VAPOR_HOME=$(CDPATH= cd -- "$(dirname -- "${{BASH_SOURCE:-$0}}")" && pwd)
 export VAPOR_HOME
-case "${{VAPOR_USER_DATA_ROOT:-}}" in
+if [ -n "${{VAPOR_ROOT:-}}" ]; then
+    case "$VAPOR_ROOT" in
+        /*) ;;
+        *) echo "VAPOR_ROOT must be an absolute path." >&2; return 1 2>/dev/null || exit 1 ;;
+    esac
+    if [ ! -f "$VAPOR_ROOT/Vapor-Root.toml" ]; then
+        echo "VAPOR_ROOT does not identify a Vapor root: $VAPOR_ROOT" >&2
+        return 1 2>/dev/null || exit 1
+    fi
+else
+    VAPOR_ROOT_CANDIDATE="$VAPOR_HOME"
+    while [ "$VAPOR_ROOT_CANDIDATE" != "/" ]; do
+        if [ -f "$VAPOR_ROOT_CANDIDATE/Vapor-Root.toml" ]; then
+            export VAPOR_ROOT="$VAPOR_ROOT_CANDIDATE"
+            break
+        fi
+        VAPOR_ROOT_CANDIDATE=$(dirname -- "$VAPOR_ROOT_CANDIDATE")
+    done
+fi
+case "${{VAPOR_ROOT:-}}" in
     /*) ;;
-    *)
-        case "${{XDG_DATA_HOME:-}}" in
-            /*) export VAPOR_USER_DATA_ROOT="$XDG_DATA_HOME/vapor" ;;
-            *) export VAPOR_USER_DATA_ROOT="${{HOME:?HOME is required to locate Vapor User Data}}/.local/share/vapor" ;;
-        esac
-        ;;
+    *) echo "Vapor root is not selected; set VAPOR_ROOT or run Vapor setup." >&2; return 1 2>/dev/null || exit 1 ;;
 esac
-export CARGO_HOME="$VAPOR_USER_DATA_ROOT/tools/cargo/home"
-export RUSTUP_HOME="$VAPOR_USER_DATA_ROOT/tools/rustup/home"
+export CARGO_HOME="$VAPOR_ROOT/tools/cargo/home"
+export RUSTUP_HOME="$VAPOR_ROOT/tools/rustup/home"
 export RUSTUP_TOOLCHAIN="{}"
-export VAPOR_STEAM_HOME="$VAPOR_USER_DATA_ROOT/tools/steamcmd"
+export VAPOR_STEAM_HOME="$VAPOR_ROOT/tools/steamcmd"
 
 vapor_prepend_path() {{
     case ":$PATH:" in
@@ -292,13 +303,14 @@ vapor_prepend_path() {{
 }}
 
 vapor_prepend_path "$VAPOR_STEAM_HOME"
-vapor_prepend_path "$VAPOR_USER_DATA_ROOT/tools/rustup/bin"
+vapor_prepend_path "$VAPOR_ROOT/tools/rustup/bin"
 vapor_prepend_path "$RUSTUP_HOME/toolchains/{}-{}/bin"
 vapor_prepend_path "$CARGO_HOME/bin"
 vapor_prepend_path "$VAPOR_HOME/bin"
 vapor_prepend_path "$VAPOR_HOME"
 export PATH
 unset -f vapor_prepend_path
+unset VAPOR_ROOT_CANDIDATE
 "#,
         toolchain.toolchain.identifier(),
         toolchain.toolchain.identifier(),

@@ -40,6 +40,7 @@ pub struct OpenSshProvider {
 #[derive(Debug, Clone)]
 pub struct OpenSshTools {
     root: PathBuf,
+    vapor_root: PathBuf,
     ssh: PathBuf,
     ssh_keygen: PathBuf,
     windows: bool,
@@ -102,11 +103,11 @@ impl OpenSshProvider {
                 Path::new("openssh"),
                 ManagedToolActivationPolicy::ReplaceVerified,
                 |root| {
-                    validate_tools(root, self.windows)
+                    validate_tools(root, self.windows, &self.user_data_root)
                         .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
                 },
                 |root| {
-                    validate_tools(root, self.windows)
+                    validate_tools(root, self.windows, &self.user_data_root)
                         .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
                 },
             )
@@ -122,16 +123,21 @@ impl OpenSshProvider {
 
     /// Resolve explicit paths without inspecting host search paths.
     pub fn tools(&self) -> OpenSshTools {
-        OpenSshTools::from_root(self.user_data_root.join(INSTALL_PATH), self.windows)
+        OpenSshTools::from_root(
+            self.user_data_root.join(INSTALL_PATH),
+            self.windows,
+            self.user_data_root.clone(),
+        )
     }
 }
 
 impl OpenSshTools {
-    fn from_root(root: PathBuf, windows: bool) -> Self {
+    fn from_root(root: PathBuf, windows: bool, vapor_root: PathBuf) -> Self {
         let executable_root = root.join("bin");
         let suffix = if windows { ".exe" } else { "" };
         Self {
             root,
+            vapor_root,
             ssh: executable_root.join(format!("ssh{suffix}")),
             ssh_keygen: executable_root.join(format!("ssh-keygen{suffix}")),
             windows,
@@ -150,14 +156,15 @@ impl OpenSshTools {
 
     /// Validate both tools and their version-pinned runtime sidecars.
     pub fn validate(&self) -> Result<(), OpenSshError> {
-        validate_tools(&self.root, self.windows)
+        validate_tools(&self.root, self.windows, &self.vapor_root)
     }
 
     /// Report the exact version emitted by the managed client binary.
     pub fn version(&self) -> Result<String, OpenSshError> {
         self.validate()?;
-        let output = self
-            .command(&self.ssh)
+        let mut command = self.command(&self.ssh);
+        self.configure_temp_directory(&mut command)?;
+        let output = command
             .arg("-V")
             .output()
             .map_err(|source| io_error("run managed ssh version check", &self.ssh, source))?;
@@ -177,21 +184,24 @@ impl OpenSshTools {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.command(&self.ssh_keygen)
+        let mut command = self.command(&self.ssh_keygen);
+        self.configure_temp_directory(&mut command)?;
+        command
             .args(arguments)
             .output()
             .map_err(|source| io_error("run managed ssh-keygen", &self.ssh_keygen, source))
     }
 
     /// Start an SSH process with provider-owned runtime paths.
-    pub fn ssh_command<I, S>(&self, arguments: I) -> Command
+    pub fn ssh_command<I, S>(&self, arguments: I) -> Result<Command, OpenSshError>
     where
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
         let mut command = self.command(&self.ssh);
+        self.configure_temp_directory(&mut command)?;
         command.args(arguments);
-        command
+        Ok(command)
     }
 
     /// Start a managed SSH process with explicit arguments and terminal streams.
@@ -200,7 +210,8 @@ impl OpenSshTools {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.ssh_command(arguments)
+        let mut command = self.ssh_command(arguments)?;
+        command
             .stdin(Stdio::inherit())
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
@@ -223,10 +234,22 @@ impl OpenSshTools {
         }
         command
     }
+
+    fn configure_temp_directory(&self, command: &mut Command) -> Result<(), OpenSshError> {
+        crate::managed_process::configure_vapor_temp_directory(command, &self.vapor_root)
+            .map(|_| ())
+            .map_err(|source| {
+                io_error(
+                    "prepare managed OpenSSH temp directory",
+                    &self.vapor_root.join("tmp"),
+                    source,
+                )
+            })
+    }
 }
 
-fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
-    let tools = OpenSshTools::from_root(root.to_path_buf(), windows);
+fn validate_tools(root: &Path, windows: bool, vapor_root: &Path) -> Result<(), OpenSshError> {
+    let tools = OpenSshTools::from_root(root.to_path_buf(), windows, vapor_root.to_path_buf());
     for path in [&tools.ssh, &tools.ssh_keygen] {
         let metadata = fs::symlink_metadata(path)
             .map_err(|source| io_error("inspect managed OpenSSH executable", path, source))?;
@@ -241,8 +264,9 @@ fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
             "OpenSSH libcrypto.dll sidecar is missing",
         ));
     }
-    let version = tools
-        .command(&tools.ssh)
+    let mut version_command = tools.command(&tools.ssh);
+    tools.configure_temp_directory(&mut version_command)?;
+    let version = version_command
         .arg("-V")
         .output()
         .map_err(|source| io_error("run managed ssh version check", &tools.ssh, source))?;
@@ -251,10 +275,11 @@ fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
             "managed ssh could not load its runtime dependencies",
         ));
     }
-    let check_dir = private_temp_dir("vapor-openssh-health")?;
+    let check_dir = private_temp_dir(&vapor_root.join("tmp"), "vapor-openssh-health")?;
     let key_path = check_dir.join("health-check-key");
-    let generated = tools
-        .command(&tools.ssh_keygen)
+    let mut keygen_command = tools.command(&tools.ssh_keygen);
+    tools.configure_temp_directory(&mut keygen_command)?;
+    let generated = keygen_command
         .args([
             OsStr::new("-q"),
             OsStr::new("-t"),
@@ -284,7 +309,29 @@ fn validate_tools(root: &Path, windows: bool) -> Result<(), OpenSshError> {
     Ok(())
 }
 
-fn private_temp_dir(prefix: &str) -> Result<PathBuf, OpenSshError> {
+fn private_temp_dir(base: &Path, prefix: &str) -> Result<PathBuf, OpenSshError> {
+    match fs::symlink_metadata(base) {
+        Ok(metadata) if metadata.file_type().is_dir() => {}
+        Ok(_) => {
+            return Err(OpenSshError::InvalidPayload(
+                "Vapor temporary path is not a real directory",
+            ));
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(base)
+                .map_err(|source| io_error("create Vapor temporary directory", base, source))?;
+            let metadata = fs::symlink_metadata(base)
+                .map_err(|source| io_error("inspect Vapor temporary directory", base, source))?;
+            if !metadata.file_type().is_dir() {
+                return Err(OpenSshError::InvalidPayload(
+                    "Vapor temporary path is not a real directory",
+                ));
+            }
+        }
+        Err(source) => {
+            return Err(io_error("inspect Vapor temporary directory", base, source));
+        }
+    }
     for _ in 0..8 {
         let mut random = [0u8; 16];
         SystemRandom::new().fill(&mut random).map_err(|_| {
@@ -294,7 +341,7 @@ fn private_temp_dir(prefix: &str) -> Result<PathBuf, OpenSshError> {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect::<String>();
-        let directory = env::temp_dir().join(format!("{prefix}-{}-{suffix}", std::process::id()));
+        let directory = base.join(format!("{prefix}-{}-{suffix}", std::process::id()));
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -591,13 +638,21 @@ mod tests {
 
     #[test]
     fn tools_use_explicit_managed_paths_and_platform_suffixes() {
-        let linux = OpenSshTools::from_root(PathBuf::from("/vapor/tools/openssh"), false);
+        let linux = OpenSshTools::from_root(
+            PathBuf::from("/vapor/tools/openssh"),
+            false,
+            PathBuf::from("/vapor"),
+        );
         assert_eq!(linux.ssh(), Path::new("/vapor/tools/openssh/bin/ssh"));
         assert_eq!(
             linux.ssh_keygen(),
             Path::new("/vapor/tools/openssh/bin/ssh-keygen")
         );
-        let windows = OpenSshTools::from_root(PathBuf::from("C:/Vapor/tools/openssh"), true);
+        let windows = OpenSshTools::from_root(
+            PathBuf::from("C:/Vapor/tools/openssh"),
+            true,
+            PathBuf::from("C:/Vapor"),
+        );
         assert_eq!(
             windows.ssh(),
             Path::new("C:/Vapor/tools/openssh/bin/ssh.exe")
@@ -620,8 +675,10 @@ mod tests {
 
     #[test]
     fn health_check_directories_are_unique_and_private() {
-        let first = private_temp_dir("vapor-openssh-test").unwrap();
-        let second = private_temp_dir("vapor-openssh-test").unwrap();
+        let base =
+            std::env::temp_dir().join(format!("vapor-openssh-temp-test-{}", std::process::id()));
+        let first = private_temp_dir(&base, "vapor-openssh-test").unwrap();
+        let second = private_temp_dir(&base, "vapor-openssh-test").unwrap();
         assert_ne!(first, second);
         #[cfg(unix)]
         {
@@ -633,5 +690,25 @@ mod tests {
         }
         fs::remove_dir_all(first).unwrap();
         fs::remove_dir_all(second).unwrap();
+        fs::remove_dir_all(base).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn health_check_temp_base_rejects_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        let parent =
+            std::env::temp_dir().join(format!("vapor-openssh-symlink-test-{}", std::process::id()));
+        let outside = parent.join("outside");
+        let linked = parent.join("linked");
+        fs::create_dir_all(&outside).unwrap();
+        symlink(&outside, &linked).unwrap();
+
+        assert!(private_temp_dir(&linked, "vapor-openssh-test").is_err());
+        assert!(fs::read_dir(&outside).unwrap().next().is_none());
+
+        fs::remove_file(linked).unwrap();
+        fs::remove_dir_all(parent).unwrap();
     }
 }

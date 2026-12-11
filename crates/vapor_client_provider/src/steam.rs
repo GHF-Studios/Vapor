@@ -143,12 +143,19 @@ pub fn publish(
     }
     vapor_core::distribution::require_distribution_job("SteamPipe uploads")?;
     let steamcmd = executable(paths)?;
-    let output = vapor_core::managed_process::background_command(&steamcmd)
+    let mut command = vapor_core::managed_process::background_command(&steamcmd);
+    command
         .args(["+login", options.account, "+run_app_build"])
         .arg(&script)
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::inherit());
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        paths.installation().user_data_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
+    let output = command
         .output()
         .map_err(|error| format!("failed to start SteamCMD: {error}"))?;
     forward_steamcmd_output(&output.stdout, &output.stderr);

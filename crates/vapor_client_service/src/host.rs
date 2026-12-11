@@ -37,7 +37,7 @@ mod tests {
     }
 
     #[test]
-    fn vapor_user_data_owns_the_default_client_state_directory() {
+    fn explicitly_selected_vapor_root_owns_the_client_state_directory() {
         let context = ClientHostContext::resolve(
             ClientHostArguments {
                 application_executable: PathBuf::from("/install/bin/vapor-gui"),
@@ -48,7 +48,7 @@ mod tests {
                 ("HOME", "/home/player"),
                 ("XDG_DATA_HOME", "/home/player/.local/share"),
                 ("VAPOR_HOME", "/home/player/Vapor"),
-                ("VAPOR_USER_DATA_ROOT", "/home/player/Vapor/user-data"),
+                ("VAPOR_ROOT", "/mnt/vapor-root"),
             ]),
             HostPlatform::Linux,
         )
@@ -57,7 +57,7 @@ mod tests {
         assert_eq!(context.workspace_root, None);
         assert_eq!(
             context.state_directory,
-            PathBuf::from("/home/player/Vapor/user-data/state/studio")
+            PathBuf::from("/mnt/vapor-root/data/state/studio")
         );
     }
 

@@ -52,6 +52,9 @@ impl ApplicationCargo {
             rustc,
             rustdoc,
         );
+        environment
+            .ensure_temporary_directory()
+            .map_err(|error| format!("could not prepare Vapor temporary directory: {error}"))?;
         let path = application_path(
             root,
             tools_root,

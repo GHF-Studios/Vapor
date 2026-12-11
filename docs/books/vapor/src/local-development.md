@@ -11,16 +11,31 @@ A Vapor Workspace has its own `Workspace.vapor.toml`, Cargo workspace, and
 registered projects. `source open PATH` selects it for a Shell session. A
 Vapor Superworkspace is the developer's collection of repositories; it is a
 place to discover, clone, and edit source, not a second semantic content
-registry. Its canonical source directory is `~/Vapor/sources` on Linux and
-`%USERPROFILE%\Vapor\sources` on Windows. The replaceable Steam app owns only
-the shipped runtimes, app payload, and bootstrap entry points. Mutable Vapor
-tools, downloads, documentation, logs, and build output live in Vapor User Data.
-Linux uses `$XDG_DATA_HOME/vapor` when `XDG_DATA_HOME` is absolute, otherwise
-`~/.local/share/vapor`; Windows uses `%LOCALAPPDATA%\Vapor`. An absolute
-`VAPOR_USER_DATA_ROOT` overrides that location. `XDG_CONFIG_HOME` is for
-configuration that belongs in the XDG config area, not toolchains or build
-output. Existing `~/Vapor/user-data` contents remain in place; setup and repair
-do not migrate or remove them.
+registry. Each installation has one absolute, user-selected Vapor root on any
+mounted volume. The same relative layout is used on Linux and Windows:
+`apps/vapor/releases/`, `bin/`, `sources/`, `tools/`, `cache/`, `targets/`,
+`output/`, `config/`, `content/`, `data/state/`, `logs/`, and `tmp/`. Cargo and
+Rustup homes, managed tools, downloads, extraction/staging work, and operational
+temporary files also stay below the root. The selected path is recorded in
+`Vapor-Root.toml`; Vapor does not infer a fresh root from HOME, XDG,
+LocalAppData, or UserProfile and does not move existing data.
+
+Vapor's canonical Superworkspace and its cloned first-party repositories live
+under `<root>/sources`. A user may explicitly open another authored project
+outside it; that project remains user-owned and is not included in the root's
+move/restore guarantee. Host OS registrations (PATH/profile/registry/desktop
+links), host-owned dependencies, Steam-owned product payloads, and the website
+bootstrap executable remain outside by ownership; they are pointers or
+independent products, not alternate Vapor data roots. A Steam/depot launcher
+cannot discover a root on another drive merely by walking up from its own
+directory. After manually moving the whole root, use `vapor-installer app
+select-root --root <absolute-path>` to validate the active release and refresh
+the external launcher pointer without moving or deleting files.
+
+The new Linux storage volume is mounted read-write at `/mnt/storage_alpha` as
+Btrfs. The selected Vapor root is `/mnt/storage_alpha/Vapor`; no existing
+installation or source data has been migrated. Native
+Windows fresh-install and move behavior remains unverified.
 
 Open a repository directly when you know its path:
 
@@ -37,10 +52,13 @@ current directory to guess which project you meant.
 ## Managed development operations
 
 Use Vapor Shell operations to format, check, test, build, and validate declared
-Cargo workspaces. Vapor selects the pinned toolchain and User Data cache roots.
-The generated artifacts are stored under the User Data output area, not
-inside the source repository. `clean` clears a selected development cache while
-preserving release outputs, documentation, installed content, and source.
+Cargo workspaces. Vapor selects the pinned toolchain and root-local Cargo
+directories. Generated artifacts are stored under the root's `output/` and
+`targets/` areas, not inside the source repository. `clean` clears a selected
+development cache while preserving release outputs, documentation, installed
+content, and source. A source build is not evidence that the full root contract
+works until its selected root, tool state, temporary/staging paths, and child
+process environment all resolve beneath that same root.
 
 An omitted target uses the workspace runtime matrix when it declares one.
 Host-only output is an explicit fast path for local iteration. Do not use it as

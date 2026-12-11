@@ -27,7 +27,10 @@ pub fn publish(paths: &EnvironmentPaths) -> Result<String, String> {
         })?;
     let base_url = env::var("VAPOR_DOCS_BASE_URL").unwrap_or_else(|_| DEFAULT_DOCS_BASE_URL.into());
     let upload_url = upload_url(&base_url)?;
-    let bundle = build_bundle(paths.source().root())?;
+    let bundle = build_bundle(
+        paths.source().root(),
+        &paths.installation().user_data_root(),
+    )?;
     if bundle.len() > MAX_UPLOAD_BYTES {
         return Err(format!(
             "documentation archive is {} bytes; server upload limit is {MAX_UPLOAD_BYTES} bytes",
@@ -100,7 +103,7 @@ fn upload_url(base_url: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-fn build_bundle(source_root: &Path) -> Result<Vec<u8>, String> {
+fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String> {
     let client_root = if source_root.join("App-Source.vapor.toml").is_file() {
         source_root.to_path_buf()
     } else {
@@ -112,7 +115,7 @@ fn build_bundle(source_root: &Path) -> Result<Vec<u8>, String> {
             source_root.display()
         ));
     }
-    let staging = TemporarySite::create()?;
+    let staging = TemporarySite::create_under(&vapor_root.join("tmp"))?;
     let site = staging.path.join("site");
     fs::create_dir_all(&site).map_err(|error| error.to_string())?;
 
@@ -160,8 +163,19 @@ struct TemporarySite {
 }
 
 impl TemporarySite {
+    #[cfg(test)]
     fn create() -> Result<Self, String> {
         let root = env::temp_dir();
+        Self::create_under(&root)
+    }
+
+    fn create_under(root: &Path) -> Result<Self, String> {
+        fs::create_dir_all(root).map_err(|error| {
+            format!(
+                "could not create Vapor temporary directory '{}': {error}",
+                root.display()
+            )
+        })?;
         for attempt in 0..16 {
             let stamp = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -592,7 +606,7 @@ mod tests {
         fs::create_dir_all(source.path.join(".agents")).unwrap();
         fs::write(source.path.join(".agents/private.md"), "private\n").unwrap();
 
-        let bundle = build_bundle(&source.path).expect("curated archive");
+        let bundle = build_bundle(&source.path, &source.path).expect("curated archive");
         let archive_path = source.path.join("site.tar.gz");
         fs::write(&archive_path, bundle).unwrap();
         let listing = std::process::Command::new("tar")

@@ -8,8 +8,9 @@ use std::{
     env,
     ffi::OsStr,
     fs,
+    io::Read,
     path::{Path, PathBuf},
-    process::{Command, ExitStatus},
+    process::{Command, ExitStatus, Stdio},
 };
 
 const MINIMUM_GIT_VERSION: &str = "2.30.0";
@@ -18,6 +19,14 @@ const MINIMUM_GIT_VERSION: &str = "2.30.0";
 pub struct GitProvider {
     path: PathBuf,
     version: String,
+    temporary_root: Option<PathBuf>,
+}
+
+#[derive(Debug)]
+pub struct BoundedGitOutput {
+    pub status: ExitStatus,
+    pub stdout: Vec<u8>,
+    pub truncated: bool,
 }
 
 #[derive(Debug)]
@@ -93,35 +102,55 @@ impl GitProvider {
         self.configure_command(&mut command)
             .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
 
-        for name in [
-            "GIT_DIR",
-            "GIT_COMMON_DIR",
-            "GIT_WORK_TREE",
-            "GIT_INDEX_FILE",
-            "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_CEILING_DIRECTORIES",
-            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
-            "GIT_PREFIX",
-            "GIT_CONFIG",
-            "GIT_CONFIG_COUNT",
-            "GIT_CONFIG_PARAMETERS",
-        ] {
-            command.env_remove(name);
-        }
-        for (name, _) in env::vars_os() {
-            let normalized_name = name.to_string_lossy().to_ascii_uppercase();
-            if normalized_name.starts_with("GIT_CONFIG_KEY_")
-                || normalized_name.starts_with("GIT_CONFIG_VALUE_")
-            {
-                command.env_remove(name);
-            }
-        }
-        command.env("GIT_OPTIONAL_LOCKS", "0");
+        configure_identity_environment(&mut command);
         command.output()
     }
 
+    /// Run Git with repository identity selectors removed while retaining at
+    /// most `max_bytes` of stdout. A command that exceeds the limit is stopped.
+    /// Stderr is discarded because callers receive only a bounded display
+    /// preview and must not expose arbitrary provider diagnostics to a UI.
+    pub fn run_output_bounded_for_identity<I, S>(
+        &self,
+        arguments: I,
+        max_bytes: usize,
+    ) -> Result<BoundedGitOutput, std::io::Error>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<OsStr>,
+    {
+        let mut command = command_for_arguments(&self.path, arguments, cfg!(windows));
+        self.configure_command(&mut command)
+            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidInput, message))?;
+        configure_identity_environment(&mut command);
+        command.stdout(Stdio::piped()).stderr(Stdio::null());
+
+        let mut child = command.spawn()?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::Other, "Git stdout pipe was not created")
+        })?;
+        let read_limit = max_bytes.saturating_add(1).min(u64::MAX as usize) as u64;
+        let mut bytes = Vec::with_capacity(max_bytes.min(64 * 1024));
+        stdout.take(read_limit).read_to_end(&mut bytes)?;
+        let truncated = bytes.len() > max_bytes;
+        if truncated {
+            let _ = child.kill();
+        }
+        let status = child.wait()?;
+        bytes.truncate(max_bytes);
+        Ok(BoundedGitOutput {
+            status,
+            stdout: bytes,
+            truncated,
+        })
+    }
+
     fn configure_command(&self, command: &mut Command) -> Result<(), String> {
+        if let Some(root) = &self.temporary_root {
+            crate::managed_process::configure_vapor_temp_directory(command, root).map_err(
+                |error| format!("could not use Vapor's managed temp directory: {error}"),
+            )?;
+        }
         #[cfg(windows)]
         {
             // Git for Windows' cmd/git.exe expects its sibling runtime folders
@@ -149,6 +178,34 @@ impl GitProvider {
     }
 }
 
+fn configure_identity_environment(command: &mut Command) {
+    for name in [
+        "GIT_DIR",
+        "GIT_COMMON_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+        "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        "GIT_PREFIX",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
+        command.env_remove(name);
+    }
+    for (name, _) in env::vars_os() {
+        let normalized_name = name.to_string_lossy().to_ascii_uppercase();
+        if normalized_name.starts_with("GIT_CONFIG_KEY_")
+            || normalized_name.starts_with("GIT_CONFIG_VALUE_")
+        {
+            command.env_remove(name);
+        }
+    }
+    command.env("GIT_OPTIONAL_LOCKS", "0");
+}
+
 fn command_for_arguments<I, S>(path: &Path, arguments: I, enable_long_paths: bool) -> Command
 where
     I: IntoIterator<Item = S>,
@@ -164,10 +221,22 @@ where
 
 /// Resolve the first compatible system Git found on the current process PATH.
 pub fn resolve() -> Result<GitProvider, String> {
-    resolve_from_path(env::var_os("PATH").as_deref())
+    let vapor_root = vapor_product_layout::vapor_root().ok_or_else(|| {
+        "Vapor's selected root is unavailable; refusing to run Git with host temporary paths"
+            .to_owned()
+    })?;
+    resolve_from_path_and_root(env::var_os("PATH").as_deref(), Some(vapor_root))
 }
 
+#[cfg(test)]
 fn resolve_from_path(path: Option<&OsStr>) -> Result<GitProvider, String> {
+    resolve_from_path_and_root(path, None)
+}
+
+fn resolve_from_path_and_root(
+    path: Option<&OsStr>,
+    temporary_root: Option<PathBuf>,
+) -> Result<GitProvider, String> {
     let Some(path) = path.filter(|value| !value.is_empty()) else {
         return Err(missing_git_message());
     };
@@ -178,7 +247,7 @@ fn resolve_from_path(path: Option<&OsStr>) -> Result<GitProvider, String> {
         if !is_executable(&candidate) {
             continue;
         }
-        match verify(candidate) {
+        match verify(candidate, temporary_root.as_deref()) {
             Ok(provider) => return Ok(provider),
             Err(error) => rejected.push(error),
         }
@@ -204,14 +273,24 @@ fn resolve_from_path(path: Option<&OsStr>) -> Result<GitProvider, String> {
     }
 }
 
-fn verify(path: PathBuf) -> Result<GitProvider, GitVerificationFailure> {
-    let output = Command::new(&path)
-        .arg("--version")
-        .output()
-        .map_err(|error| GitVerificationFailure {
-            message: format!("could not run Git '{}': {error}", path.display()),
-            outdated: false,
-        })?;
+fn verify(
+    path: PathBuf,
+    temporary_root: Option<&Path>,
+) -> Result<GitProvider, GitVerificationFailure> {
+    let mut command = Command::new(&path);
+    command.arg("--version");
+    if let Some(root) = temporary_root {
+        crate::managed_process::configure_vapor_temp_directory(&mut command, root).map_err(
+            |error| GitVerificationFailure {
+                message: format!("could not use Vapor's managed temp directory: {error}"),
+                outdated: false,
+            },
+        )?;
+    }
+    let output = command.output().map_err(|error| GitVerificationFailure {
+        message: format!("could not run Git '{}': {error}", path.display()),
+        outdated: false,
+    })?;
     if !output.status.success() {
         return Err(GitVerificationFailure {
             message: format!(
@@ -250,6 +329,7 @@ fn verify(path: PathBuf) -> Result<GitProvider, GitVerificationFailure> {
     Ok(GitProvider {
         path,
         version: version.to_owned(),
+        temporary_root: temporary_root.map(Path::to_path_buf),
     })
 }
 
@@ -564,7 +644,7 @@ mod tests {
         )))
         .expect_err("unrecognized Git version must be rejected");
 
-        assert!(error.contains("returned an invalid version"));
+        assert!(error.contains("returned an invalid version"), "{error}");
         assert!(error.contains("Repair the existing system Git installation"));
         assert!(!error.contains("Git is missing"));
 
@@ -595,6 +675,7 @@ mod tests {
         let provider = GitProvider {
             path: PathBuf::from("/bin/sh"),
             version: "2.56.1".to_owned(),
+            temporary_root: None,
         };
 
         let output = provider

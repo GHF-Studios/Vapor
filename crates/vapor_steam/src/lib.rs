@@ -7,7 +7,7 @@
 use std::{
     fs,
     path::{Component, Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -172,14 +172,16 @@ fn with_workshop_items<T>(
         return Err("Steam provider returned a different Workshop staging ID".to_owned());
     }
 
-    let canonical_root = fs::canonicalize(&stage_root)
-        .map_err(|error| format!("Steam provider did not create its Vapor staging directory: {error}"))?;
+    let canonical_root = fs::canonicalize(&stage_root).map_err(|error| {
+        format!("Steam provider did not create its Vapor staging directory: {error}")
+    })?;
     let mut results = Vec::with_capacity(downloaded.items.len());
     for item in downloaded.items {
         let relative = validate_relative_item_path(&item.relative_path)?;
         let candidate = canonical_root.join(relative);
-        let canonical_item = fs::canonicalize(&candidate)
-            .map_err(|error| format!("Steam provider staged an unavailable Workshop item: {error}"))?;
+        let canonical_item = fs::canonicalize(&candidate).map_err(|error| {
+            format!("Steam provider staged an unavailable Workshop item: {error}")
+        })?;
         if !canonical_item.starts_with(&canonical_root) {
             return Err("Steam provider returned a Workshop path outside Vapor staging".to_owned());
         }
@@ -196,14 +198,22 @@ fn invoke(operation: ProviderOperation) -> Result<ProviderResult, String> {
         operation,
     };
     let encoded = encode_request(&request)?;
-    let mut child = Command::new(&executable)
+    let vapor_root = installation.user_data_root();
+    let mut command = vapor_core::managed_process::background_command(&executable);
+    command
         .env("VAPOR_HOME", &installation.root)
-        .env("VAPOR_USER_DATA_ROOT", installation.user_data_root())
+        .env("VAPOR_ROOT", &vapor_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not start Vapor Steam provider {}: {error}", executable.display()))?;
+        .stderr(Stdio::piped());
+    vapor_core::managed_process::configure_vapor_temp_directory(&mut command, &vapor_root)
+        .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
+    let mut child = command.spawn().map_err(|error| {
+        format!(
+            "could not start Vapor Steam provider {}: {error}",
+            executable.display()
+        )
+    })?;
     use std::io::Write as _;
     child
         .stdin
@@ -233,7 +243,10 @@ fn provider_executable() -> Result<PathBuf, String> {
     let parent = current
         .parent()
         .ok_or_else(|| "running Vapor executable has no containing directory".to_owned())?;
-    let provider = parent.join(format!("vapor-steam-provider{}", std::env::consts::EXE_SUFFIX));
+    let provider = parent.join(format!(
+        "vapor-steam-provider{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     if !provider.is_file() {
         return Err(format!(
             "Vapor Steam provider is not installed beside this app instance: {}",
@@ -248,7 +261,10 @@ fn provider_executable() -> Result<PathBuf, String> {
             .permissions()
             .mode();
         if mode & 0o111 == 0 {
-            return Err(format!("Vapor Steam provider is not executable: {}", provider.display()));
+            return Err(format!(
+                "Vapor Steam provider is not executable: {}",
+                provider.display()
+            ));
         }
     }
     Ok(provider)
@@ -258,7 +274,9 @@ fn validate_relative_item_path(value: &str) -> Result<PathBuf, String> {
     let path = Path::new(value);
     if path.as_os_str().is_empty()
         || path.is_absolute()
-        || path.components().any(|component| !matches!(component, Component::Normal(_)))
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err("Steam provider returned an unsafe Workshop relative path".to_owned());
     }
@@ -282,7 +300,11 @@ fn new_stage_id() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("{}-{time}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "{}-{time}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 struct StagingCleanup(PathBuf);
@@ -300,7 +322,10 @@ mod tests {
     #[test]
     fn generated_stage_ids_are_safe_provider_names() {
         let id = new_stage_id();
-        assert!(id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'));
+        assert!(
+            id.bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        );
         assert!(!id.is_empty());
     }
 

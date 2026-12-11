@@ -208,9 +208,9 @@ impl PlatformAccess {
         validate_request(&request)?;
         self.ensure_private_directory()?;
         let tools = OpenSshProvider::discover_for_user_data(&self.tool_user_data_root)
-        .ensure_installed()
-        .map_err(PlatformAccessError::OpenSsh)?
-        .tools;
+            .ensure_installed()
+            .map_err(PlatformAccessError::OpenSsh)?
+            .tools;
         let private_key = self.root.join("id_ed25519");
         self.ensure_key_pair(&tools, &private_key)?;
         let public_path = public_key_path(&private_key);
@@ -364,7 +364,8 @@ impl PlatformAccess {
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
-        let fingerprint = host_key_fingerprint(&tools, &metadata.host_key)?;
+        let fingerprint =
+            host_key_fingerprint(&tools, &self.tool_user_data_root, &metadata.host_key)?;
         if fingerprint != expected_fingerprint {
             return Err(PlatformAccessError::FingerprintMismatch {
                 expected: expected_fingerprint.to_owned(),
@@ -386,7 +387,7 @@ impl PlatformAccess {
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
-        host_key_fingerprint(&tools, &metadata.host_key)
+        host_key_fingerprint(&tools, &self.tool_user_data_root, &metadata.host_key)
     }
 
     fn connection_metadata(&self) -> Result<ConnectionMetadata, PlatformAccessError> {
@@ -430,6 +431,7 @@ impl PlatformAccess {
                 self.root.join("known_hosts"),
                 Some(&remote),
             )?)
+            .map_err(PlatformAccessError::OpenSsh)?
             .output()
             .map_err(|source| io_error("run managed SSH command", tools.ssh(), source))?;
         Ok(command_result(output))
@@ -735,6 +737,7 @@ fn same_public_key(derived: &str, stored: &str) -> bool {
 }
 fn host_key_fingerprint(
     tools: &OpenSshTools,
+    vapor_root: &Path,
     host_key: &str,
 ) -> Result<String, PlatformAccessError> {
     if !host_key.starts_with("ssh-ed25519 ") || host_key.chars().any(char::is_control) {
@@ -743,7 +746,10 @@ fn host_key_fingerprint(
         ));
     }
     let nonce = random_token()?;
-    let path = std::env::temp_dir().join(format!("vapor-host-key-{}-{nonce}", std::process::id()));
+    let temporary_root = vapor_root.join("tmp");
+    fs::create_dir_all(&temporary_root)
+        .map_err(|source| io_error("create Vapor temporary directory", &temporary_root, source))?;
+    let path = temporary_root.join(format!("vapor-host-key-{}-{nonce}", std::process::id()));
     atomic_private_write(&path, format!("{host_key}\n").as_bytes())?;
     let output = tools
         .keygen(["-l", "-E", "sha256", "-f", path.to_string_lossy().as_ref()])

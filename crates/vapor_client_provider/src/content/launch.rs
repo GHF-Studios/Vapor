@@ -431,7 +431,7 @@ pub fn run_packagepack_launch_with_output(
         .env("VAPOR_RUNTIME_TARGET", &plan.runtime_target)
         .env("VAPOR_GAME_ID", &plan.game_id)
         .env("VAPOR_GAME_ROOT", &plan.game_root);
-    command.env("VAPOR_USER_DATA_ROOT", &plan.user_data_root);
+    command.env(vapor_product_layout::VAPOR_ROOT_ENV, &plan.user_data_root);
     let status = vapor_core::managed_process::run(&mut command, report_output)
         .map_err(|error| format!("failed to launch '{}': {error}", plan.binary.display()))?;
     if status.success() {

@@ -265,7 +265,12 @@ impl Client {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         if let Some(user_data_root) = user_data_root {
-            command.env("VAPOR_USER_DATA_ROOT", user_data_root);
+            configure_vapor_temp_directory(&mut command, user_data_root).map_err(|error| {
+                ClientError::Spawn(format!(
+                    "could not use Vapor's managed temp directory: {error}"
+                ))
+            })?;
+            command.env(vapor_product_layout::VAPOR_ROOT_ENV, user_data_root);
         }
         if let Some(app_id) = bootstrap.workshop_app_id {
             command.arg("--workshop-app-id").arg(app_id.to_string());
@@ -733,6 +738,17 @@ fn spawn_shared_service(
         })?;
     let mut command = Command::new(service_path);
     configure_background_process(&mut command);
+    let vapor_root =
+        vapor_product_layout::vapor_root_from_executable(&bootstrap.application_executable)
+            .ok_or_else(|| {
+                ClientError::Spawn("could not resolve Vapor root for the Client service".to_owned())
+            })?;
+    configure_vapor_temp_directory(&mut command, &vapor_root).map_err(|error| {
+        ClientError::Spawn(format!(
+            "could not use Vapor's managed temp directory: {error}"
+        ))
+    })?;
+    command.env(vapor_product_layout::VAPOR_ROOT_ENV, &vapor_root);
     command
         .arg("--serve")
         .arg("--application-executable")
@@ -851,6 +867,35 @@ fn startup_diagnostics(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn configure_vapor_temp_directory(command: &mut Command, vapor_root: &Path) -> std::io::Result<()> {
+    let root = std::fs::symlink_metadata(vapor_root)?;
+    if root.file_type().is_symlink() || !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Vapor root is not a real directory",
+        ));
+    }
+    let temporary = vapor_root.join("tmp");
+    match std::fs::symlink_metadata(&temporary) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Vapor temp path is not a real directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&temporary)?;
+        }
+        Err(error) => return Err(error),
+    }
+    command
+        .env("TMPDIR", &temporary)
+        .env("TEMP", &temporary)
+        .env("TMP", &temporary);
+    Ok(())
+}
+
 #[cfg(windows)]
 fn configure_background_process(command: &mut Command) {
     use std::os::windows::process::CommandExt;
@@ -944,8 +989,9 @@ fn empty_snapshot() -> ClientSnapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        Client, ClientError, ClientHostConfig, ServiceHandshake, empty_snapshot, read_protocol,
-        service_log_path, service_sibling_path_for, startup_diagnostics,
+        Client, ClientError, ClientHostConfig, ServiceHandshake, configure_vapor_temp_directory,
+        empty_snapshot, read_protocol, service_log_path, service_sibling_path_for,
+        startup_diagnostics,
     };
     #[cfg(unix)]
     use super::{ensure_service_with_timeout, resolve_host_context};
@@ -969,6 +1015,52 @@ mod tests {
             legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
             state_directory: None,
         }
+    }
+
+    #[test]
+    fn client_service_temp_environment_uses_the_selected_root() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vapor-client-temp-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create selected root");
+        let mut command = std::process::Command::new("unused-test-program");
+        configure_vapor_temp_directory(&mut command, &root).expect("configure root temp");
+        for name in ["TMPDIR", "TEMP", "TMP"] {
+            let value = command
+                .get_envs()
+                .find_map(|(key, value)| (key == name).then_some(value).flatten())
+                .expect("temp variable is set");
+            assert_eq!(Path::new(value), root.join("tmp"));
+        }
+        std::fs::remove_dir_all(root).expect("remove selected root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_service_temp_environment_rejects_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "vapor-client-temp-link-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = fixture.join("root");
+        let outside = fixture.join("outside");
+        std::fs::create_dir_all(&root).expect("create selected root");
+        std::fs::create_dir_all(&outside).expect("create outside temp directory");
+        symlink(&outside, root.join("tmp")).expect("create temp symlink");
+        let mut command = std::process::Command::new("unused-test-program");
+        assert!(configure_vapor_temp_directory(&mut command, &root).is_err());
+        std::fs::remove_dir_all(fixture).expect("remove fixture");
     }
 
     #[test]
@@ -1115,6 +1207,15 @@ mod tests {
         let app_executable = root.join("app/bin/vapor-gui");
         let service = root.join("fake-service");
         fs::create_dir_all(&state).expect("create test state directory");
+        fs::create_dir_all(root.join("tmp")).expect("create Vapor temp directory");
+        fs::create_dir_all(app_executable.parent().expect("app executable parent"))
+            .expect("create app executable directory");
+        fs::write(
+            root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write Vapor root marker");
+        fs::write(&app_executable, b"test executable").expect("write app executable fixture");
         fs::write(
             &service,
             "#!/bin/sh\necho startup diagnostic >&2\nexec sleep 30\n",

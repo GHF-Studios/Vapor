@@ -64,16 +64,25 @@ impl ClientHostContext {
                     .map(PathBuf::from)
             })
             .or_else(|| {
-                env_value(inherited_environment, "VAPOR_USER_DATA_ROOT")
+                env_value(inherited_environment, vapor_product_layout::VAPOR_ROOT_ENV)
+                    .or_else(|| env_value(inherited_environment, "VAPOR_USER_DATA_ROOT"))
                     .map(PathBuf::from)
                     .filter(|root| root.is_absolute())
-                    .map(|root| root.join("state/studio"))
+                    .and_then(|root| {
+                        vapor_product_layout::state_root_for(&root)
+                            .ok()
+                            .map(|state| state.join("studio"))
+                    })
             })
             .or_else(|| {
-                vapor_product_layout::user_data_root().map(|root| root.join("state/studio"))
+                vapor_product_layout::user_data_root().and_then(|root| {
+                    vapor_product_layout::state_root_for(&root)
+                        .ok()
+                        .map(|state| state.join("studio"))
+                })
             })
             .ok_or_else(|| {
-                "Vapor Client data path is unavailable; set VAPOR_USER_DATA_ROOT or a platform home variable"
+                "Vapor root is not selected; launch Vapor from its chosen root or set VAPOR_ROOT"
                     .to_owned()
             })?;
         let app_root = args
