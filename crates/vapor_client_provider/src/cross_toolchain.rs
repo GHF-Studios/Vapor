@@ -88,15 +88,30 @@ pub fn configure_linker_env(
             ));
         }
         let inherited = env::var_os("PATH").unwrap_or_default();
-        let mut path_entries = vec![runtime];
-        path_entries.extend(env::split_paths(&inherited));
+        let mut path_entries = vec![PathBuf::from(
+            vapor_core::managed_process::external_process_path(&runtime),
+        )];
+        path_entries.extend(
+            env::split_paths(&inherited).map(|path| {
+                PathBuf::from(vapor_core::managed_process::external_process_path(&path))
+            }),
+        );
         let path = env::join_paths(path_entries).map_err(|error| {
             format!("failed to prepare the Windows cross-linker runtime path: {error}")
         })?;
         command
-            .env(cargo_linker_env(target), &compiler)
-            .env(cargo_compiler_env(target), &compiler)
-            .env(cargo_archiver_env(target), archiver)
+            .env(
+                cargo_linker_env(target),
+                vapor_core::managed_process::external_process_path(&compiler),
+            )
+            .env(
+                cargo_compiler_env(target),
+                vapor_core::managed_process::external_process_path(&compiler),
+            )
+            .env(
+                cargo_archiver_env(target),
+                vapor_core::managed_process::external_process_path(&archiver),
+            )
             .env("PATH", path);
     } else if target == LINUX_GNU_TARGET {
         // Core owns the Linux Zig provider contract for both native Linux and

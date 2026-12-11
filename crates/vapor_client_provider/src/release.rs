@@ -211,9 +211,16 @@ fn run_step(
     }
     command
         .arg("--manifest-path")
-        .arg(&source_manifest)
-        .current_dir(working_directory)
-        .env("CARGO_TARGET_DIR", target_directory);
+        .arg(vapor_core::managed_process::external_process_path(
+            &source_manifest,
+        ))
+        .current_dir(vapor_core::managed_process::external_process_path(
+            working_directory,
+        ))
+        .env(
+            "CARGO_TARGET_DIR",
+            vapor_core::managed_process::external_process_path(&target_directory),
+        );
     if matches!(step, BuildStep::Fmt) {
         command.args(["--", "--check"]);
     } else {

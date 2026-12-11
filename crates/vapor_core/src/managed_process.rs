@@ -2,7 +2,7 @@
 
 use crate::OperationOutputStream;
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs,
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
@@ -11,6 +11,20 @@ use std::{
     thread,
     time::Duration,
 };
+
+/// Convert an extended Windows path to the ordinary drive or UNC form used
+/// by external tools such as Cargo and LLVM-MinGW. Preserve the original OS
+/// string when no Windows verbatim prefix is present.
+pub fn external_process_path(path: &Path) -> OsString {
+    let display = path.to_string_lossy();
+    if let Some(unc_path) = display.strip_prefix(r"\\?\UNC\") {
+        OsString::from(format!(r"\\{unc_path}"))
+    } else if let Some(drive_path) = display.strip_prefix(r"\\?\") {
+        OsString::from(drive_path)
+    } else {
+        path.as_os_str().to_os_string()
+    }
+}
 
 /// Direct a managed child process's temporary files into the selected Vapor
 /// root. The root and `tmp` directory must be real directories; symlinks are
@@ -58,10 +72,11 @@ pub fn configure_vapor_temp_directory(
         Err(error) => return Err(error),
     }
 
+    let process_temporary = external_process_path(&temporary);
     command
-        .env("TMPDIR", &temporary)
-        .env("TEMP", &temporary)
-        .env("TMP", &temporary);
+        .env("TMPDIR", &process_temporary)
+        .env("TEMP", &process_temporary)
+        .env("TMP", &process_temporary);
     Ok(temporary)
 }
 
@@ -82,14 +97,15 @@ pub(crate) fn windows_powershell_executable() -> PathBuf {
 /// Use this for tools Vapor manages in the background. Commands that deliberately
 /// open a user terminal should keep using `Command::new` and request that window.
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
-    let mut command = Command::new(program);
+    let mut command = Command::new(external_process_path(Path::new(program.as_ref())));
     if let Some(root) = vapor_product_layout::vapor_root()
         && let Some(temporary) = existing_vapor_temp_directory(&root)
     {
+        let process_temporary = external_process_path(&temporary);
         command
-            .env("TMPDIR", &temporary)
-            .env("TEMP", &temporary)
-            .env("TMP", &temporary);
+            .env("TMPDIR", &process_temporary)
+            .env("TEMP", &process_temporary)
+            .env("TMP", &process_temporary);
     }
     configure_background_process(&mut command);
     command
@@ -430,14 +446,31 @@ pub fn write_to_terminal(stream: OperationOutputStream, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_OPERATION_OUTPUT_LINE_BYTES, configure_vapor_temp_directory, forward_output,
-        read_bounded_line,
+        MAX_OPERATION_OUTPUT_LINE_BYTES, configure_vapor_temp_directory, external_process_path,
+        forward_output, read_bounded_line,
     };
     use crate::OperationOutputStream;
     use std::{
         io::{BufReader, Cursor},
+        path::Path,
         process::Command,
     };
+
+    #[test]
+    fn external_process_paths_strip_windows_drive_and_unc_verbatim_prefixes() {
+        assert_eq!(
+            external_process_path(Path::new(r"\\?\D:\Vapor\tools\clang.exe")),
+            r"D:\Vapor\tools\clang.exe"
+        );
+        assert_eq!(
+            external_process_path(Path::new(r"\\?\UNC\server\share\Vapor\cargo.exe")),
+            r"\\server\share\Vapor\cargo.exe"
+        );
+        assert_eq!(
+            external_process_path(Path::new("/home/user/Vapor/tools/cargo")),
+            "/home/user/Vapor/tools/cargo"
+        );
+    }
 
     #[test]
     fn long_utf8_output_is_chunked_without_data_loss() {
