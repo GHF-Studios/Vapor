@@ -894,7 +894,7 @@ fn cargo_invocation_args(
         .map(std::ffi::OsString::from)
         .collect::<Vec<_>>();
     args.push("--manifest-path".into());
-    args.push(manifest.as_os_str().to_owned());
+    args.push(vapor_core::managed_process::external_process_path(manifest));
     match step {
         CargoStep::FmtCheck => args.extend(["--".into(), "--check".into()]),
         CargoStep::Clippy => args.extend(["--".into(), "-D".into(), "warnings".into()]),
@@ -940,8 +940,13 @@ fn run_step(
             .then_some(runtime_target.as_str()),
             &source_manifest,
         ))
-        .current_dir(working_directory)
-        .env("CARGO_TARGET_DIR", target_directory);
+        .current_dir(vapor_core::managed_process::external_process_path(
+            working_directory,
+        ))
+        .env(
+            "CARGO_TARGET_DIR",
+            vapor_core::managed_process::external_process_path(&target_directory),
+        );
     if is_foreign_target(Some(&runtime_target)) {
         // Cross-target outputs are build/package products rather than the
         // interactive host edit/run loop. Avoid retaining a second large

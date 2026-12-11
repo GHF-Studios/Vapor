@@ -125,9 +125,12 @@ pub fn configure_runtime_target_linker_env(
     let cc_key = format!("CC_{}", target.replace('-', "_"));
     let ar_key = format!("AR_{}", target.replace('-', "_"));
     command
-        .env(format!("CARGO_TARGET_{target_key}_LINKER"), &linker)
-        .env(cc_key, cc)
-        .env(ar_key, ar);
+        .env(
+            format!("CARGO_TARGET_{target_key}_LINKER"),
+            crate::managed_process::external_process_path(&linker),
+        )
+        .env(cc_key, crate::managed_process::external_process_path(&cc))
+        .env(ar_key, crate::managed_process::external_process_path(&ar));
     Ok(())
 }
 
@@ -135,7 +138,9 @@ fn prepend_managed_path(
     command: &mut Command,
     managed_bin: &Path,
 ) -> Result<(), CrossTargetToolchainError> {
-    let mut entries = vec![managed_bin.to_path_buf()];
+    let mut entries = vec![PathBuf::from(
+        crate::managed_process::external_process_path(managed_bin),
+    )];
     let inherited = command
         .get_envs()
         .find_map(|(name, value)| {
@@ -146,7 +151,11 @@ fn prepend_managed_path(
         })
         .or_else(|| env::var_os("PATH"));
     if let Some(inherited) = inherited {
-        entries.extend(env::split_paths(&inherited).filter(|entry| entry.as_path() != managed_bin));
+        entries.extend(
+            env::split_paths(&inherited)
+                .filter(|entry| entry.as_path() != managed_bin)
+                .map(|entry| PathBuf::from(crate::managed_process::external_process_path(&entry))),
+        );
     }
     let path = env::join_paths(entries).map_err(|error| CrossTargetToolchainError::Io {
         path: managed_bin.to_path_buf(),

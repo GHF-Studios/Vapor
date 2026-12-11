@@ -65,12 +65,9 @@ pub fn ensure_canonical_superworkspace(
 }
 
 pub(crate) fn windows_environment_path(path: &Path) -> String {
-    let path = path.to_string_lossy();
-    if let Some(unc_path) = path.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{unc_path}")
-    } else {
-        path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned()
-    }
+    crate::managed_process::external_process_path(path)
+        .to_string_lossy()
+        .into_owned()
 }
 
 #[derive(Debug)]
