@@ -170,7 +170,12 @@ pub fn source_state(installation: &VaporInstallation) -> Result<SourceState, Sou
 /// Standalone setup and removal tools may run after the installed App Instance
 /// has already been removed, so they cannot rely on installation discovery.
 pub fn source_state_at_user_data_root(user_data_root: &Path) -> Result<SourceState, SourceError> {
-    let state_path = user_data_root.join("state").join(SOURCE_STATE_FILE_NAME);
+    let state_path = vapor_product_layout::state_root_for(user_data_root)
+        .map_err(|error| SourceError::InvalidState {
+            path: user_data_root.to_path_buf(),
+            message: error.to_string(),
+        })?
+        .join(SOURCE_STATE_FILE_NAME);
     let persisted = load(&state_path)?;
     Ok(source_state_from_persisted(state_path, persisted))
 }
@@ -451,9 +456,9 @@ pub fn open_source(
     source_state(installation)
 }
 
-/// Validate that an authored source root is outside the installed App Instance
-/// and Vapor User Data. Sources under the canonical Superworkspace are already
-/// separate from both roots and remain available across app version changes.
+/// Validate that an authored source root is outside the replaceable App
+/// Instance. The selected Vapor root's dedicated `sources` child is the one
+/// allowed source location inside the otherwise-owned root.
 pub fn validate_source_location(
     installation: &VaporInstallation,
     source: &Path,
@@ -477,7 +482,9 @@ fn source_location_is_allowed(
     installation_root: &Path,
     user_data_root: &Path,
 ) -> bool {
-    !roots_overlap(source, installation_root) && !roots_overlap(source, user_data_root)
+    let sources_root = user_data_root.join("sources");
+    !roots_overlap(source, installation_root)
+        && (source.starts_with(&sources_root) || !roots_overlap(source, user_data_root))
 }
 
 fn superworkspace_location_is_allowed(
@@ -486,13 +493,21 @@ fn superworkspace_location_is_allowed(
     user_data_root: &Path,
     canonical_vapor_home: &Path,
 ) -> bool {
+    // The current portable layout places the registered Superworkspace at the
+    // selected root, beside apps/tools/data. The marker establishes ownership
+    // and the app releases must remain below that same root.
+    let is_selected_root = candidate == canonical_vapor_home
+        && candidate == user_data_root
+        && installation_root.starts_with(candidate.join("apps"));
+
     // Keep compatibility with explicitly selected legacy data roots nested
-    // under the source home. The current platform defaults keep them separate.
+    // under the source home.
     let legacy_managed_child = canonical_vapor_home.join("user-data");
     let is_legacy_shared_home = candidate == canonical_vapor_home
         && user_data_root == legacy_managed_child
         && installation_root.starts_with(user_data_root);
-    is_legacy_shared_home
+    is_selected_root
+        || is_legacy_shared_home
         || (!roots_overlap(candidate, installation_root)
             && !roots_overlap(candidate, user_data_root))
 }
@@ -508,7 +523,9 @@ pub fn validate_superworkspace_location(
     let data_root = installation.user_data_root();
     let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
     let candidate = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    let canonical_home = vapor_product_layout::canonical_vapor_home_root()
+    let canonical_home = vapor_product_layout::vapor_root_from_directory(&candidate)
+        .filter(|root| root == &candidate)
+        .or_else(vapor_product_layout::canonical_vapor_home_root)
         .map(|root| fs::canonicalize(&root).unwrap_or(root))
         .unwrap_or_default();
     if !superworkspace_location_is_allowed(
@@ -914,7 +931,29 @@ mod tests {
     }
 
     #[test]
-    fn canonical_vapor_superworkspace_is_separate_from_xdg_managed_data() {
+    fn selected_vapor_root_can_also_own_the_superworkspace() {
+        let root = Path::new("/mnt/Big Fat 1TB Storage/Vapor");
+        let installation = root.join("apps/vapor/releases/current");
+        assert!(superworkspace_location_is_allowed(
+            root,
+            &installation,
+            root,
+            root,
+        ));
+        assert!(source_location_is_allowed(
+            &root.join("sources/Vapor-Client"),
+            &installation,
+            root,
+        ));
+        assert!(!source_location_is_allowed(
+            &root.join("tools/rustup"),
+            &installation,
+            root,
+        ));
+    }
+
+    #[test]
+    fn legacy_canonical_vapor_superworkspace_is_separate_from_xdg_managed_data() {
         let home = Path::new("/users/tester/Vapor");
         let data = Path::new("/users/tester/.local/share/vapor");
         let installation = data.join("apps/vapor/releases/current");
@@ -1052,7 +1091,9 @@ mod tests {
             known: vec![prior_source],
         };
         save(&installation, &prior_state).expect("save prior state");
-        let state_path = user_data.join("state").join(SOURCE_STATE_FILE_NAME);
+        let state_path = vapor_product_layout::state_root_for(&user_data)
+            .unwrap()
+            .join(SOURCE_STATE_FILE_NAME);
         let original_state = fs::read(&state_path).expect("read prior state bytes");
 
         let superworkspace_root = temporary.path().join("restored-workspace");
@@ -1103,7 +1144,9 @@ mod tests {
             },
         )
         .expect("save prior state");
-        let state_path = user_data.join("state").join(SOURCE_STATE_FILE_NAME);
+        let state_path = vapor_product_layout::state_root_for(&user_data)
+            .unwrap()
+            .join(SOURCE_STATE_FILE_NAME);
         let original_state = fs::read(&state_path).expect("read prior state bytes");
 
         let superworkspace_root = temporary.path().join("restored-workspace");

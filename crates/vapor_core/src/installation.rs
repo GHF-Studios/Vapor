@@ -104,11 +104,23 @@ impl VaporInstallation {
     /// Resolve a caller-selected Vapor home. The home must carry Vapor's own
     /// marker; an `App.vapor.toml` Steam product manifest is never sufficient.
     pub fn from_explicit_root(root: PathBuf) -> Result<Self, InstallationError> {
+        vapor_product_layout::state_root_for(&root).map_err(|_| {
+            InstallationError::InvalidExplicitRoot {
+                root: root.clone(),
+                reason: "Vapor root must be a real directory and its state path must not traverse a symbolic link",
+            }
+        })?;
         let canonical_root = fs::canonicalize(&root).map_err(|source| InstallationError::Io {
             path: root.clone(),
             source,
         })?;
         validate_home_marker(&canonical_root)?;
+        vapor_product_layout::state_root_for(&canonical_root).map_err(|_| {
+            InstallationError::InvalidExplicitRoot {
+                root: canonical_root.clone(),
+                reason: "Vapor state path must not traverse a symbolic link or non-directory",
+            }
+        })?;
         Ok(Self {
             root: canonical_root,
             root_source: InstallationRootSource::Explicit,
@@ -164,6 +176,7 @@ impl VaporInstallation {
             "metadata",
             "resources",
             "sources",
+            "tmp",
         ] {
             let path = canonical_root.join(directory);
             fs::create_dir_all(&path).map_err(|source| InstallationError::Io { path, source })?;
@@ -839,6 +852,28 @@ impl VaporInstallation {
     /// Discover the active standalone Vapor home from inherited context or the
     /// location of the running Vapor binary. There is no Steam-app fallback.
     pub fn discover() -> Result<Self, InstallationError> {
+        let explicit_root = env::var_os(vapor_product_layout::VAPOR_ROOT_ENV)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from);
+        let root_source = if explicit_root.is_some() {
+            InstallationRootSource::Environment
+        } else {
+            InstallationRootSource::Executable
+        };
+        let root_from_executable = if explicit_root.is_none() {
+            env::current_exe().ok().and_then(|executable| {
+                vapor_product_layout::vapor_root_from_executable(&executable)
+            })
+        } else {
+            None
+        };
+        if let Some(root) = explicit_root.or(root_from_executable) {
+            let home = active_home_from_vapor_root(&root)?;
+            let mut installation = Self::from_explicit_root(home)?;
+            installation.root_source = root_source;
+            return Ok(installation);
+        }
+
         if let Some(root) = explicit_vapor_home() {
             let mut installation = Self::from_explicit_root(root)?;
             installation.root_source = InstallationRootSource::Environment;
@@ -858,7 +893,8 @@ impl VaporInstallation {
     /// Vapor owns its complete mutable state tree inside this independent home.
     pub fn user_data_root(&self) -> PathBuf {
         self.user_data_root_override.clone().unwrap_or_else(|| {
-            vapor_product_layout::user_data_root().unwrap_or_else(Self::user_data_root_fallback)
+            vapor_product_layout::vapor_root_from_directory(&self.root)
+                .unwrap_or_else(|| self.root.clone())
         })
     }
 
@@ -868,14 +904,15 @@ impl VaporInstallation {
         self
     }
 
-    fn user_data_root_fallback() -> PathBuf {
-        env::temp_dir().join("vapor-user-data")
-    }
-
     /// Canonical persisted state path under Vapor User Data. State survives
     /// switching or removing versioned Vapor App Instances.
-    pub fn state_root(&self) -> PathBuf {
-        self.user_data_root().join("state")
+    pub fn state_root(&self) -> Result<PathBuf, InstallationError> {
+        vapor_product_layout::state_root_for(&self.user_data_root()).map_err(|_| {
+            InstallationError::InvalidExplicitRoot {
+                root: self.user_data_root(),
+                reason: "Vapor state path is unsafe or cannot be inspected",
+            }
+        })
     }
 
     /// Path used for persisted state by legacy versioned Vapor App Instances.
@@ -883,11 +920,13 @@ impl VaporInstallation {
         self.root.join(LEGACY_STATE_DIR)
     }
 
-    /// Registered Superworkspace root, or the canonical home for a fresh setup.
-    /// The User Data registration remains authoritative across App Instance upgrades.
+    /// Registered Superworkspace root, or the selected Vapor root for a fresh
+    /// setup. The User Data registration remains authoritative across App
+    /// Instance upgrades.
     pub fn superworkspace_root(&self) -> Result<PathBuf, crate::SourceError> {
         let state = crate::source::source_state_at_user_data_root(&self.user_data_root())?;
-        let root = resolve_superworkspace_root(state.superworkspace, Self::default_home_root)?;
+        let selected_root = self.user_data_root();
+        let root = resolve_superworkspace_root(state.superworkspace, || Ok(selected_root))?;
         crate::source::validate_superworkspace_location(self, &root)?;
         Ok(root)
     }
@@ -899,7 +938,7 @@ impl VaporInstallation {
 
     /// Ensure the canonical persisted state directory exists.
     pub fn ensure_state_root(&self) -> Result<PathBuf, InstallationError> {
-        let state_root = self.state_root();
+        let state_root = self.state_root()?;
         match fs::symlink_metadata(&state_root) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(InstallationError::InvalidExplicitRoot {
@@ -2224,6 +2263,129 @@ fn home_root_from_executable(executable: &Path) -> Option<PathBuf> {
     }
 }
 
+fn active_home_from_vapor_root(root: &Path) -> Result<PathBuf, InstallationError> {
+    if !vapor_product_layout::has_valid_vapor_root_marker(root) {
+        return Err(InstallationError::InvalidExplicitRoot {
+            root: root.to_path_buf(),
+            reason: "selected root marker is invalid or the root is linked",
+        });
+    }
+    let root = fs::canonicalize(root).map_err(|source| InstallationError::Io {
+        path: root.to_path_buf(),
+        source,
+    })?;
+
+    let product = vapor_product_layout::StandaloneProductLayout::from_vapor_root(root.clone());
+    let version = product
+        .active_version()
+        .map_err(|_| InstallationError::InvalidExplicitRoot {
+            root: root.clone(),
+            reason: "active Vapor release pointer is invalid",
+        })?
+        .ok_or(InstallationError::InvalidExplicitRoot {
+            root: root.clone(),
+            reason: "selected root has no active Vapor release",
+        })?;
+    product
+        .release_root(&version)
+        .map_err(|_| InstallationError::InvalidExplicitRoot {
+            root,
+            reason: "active Vapor release version is invalid",
+        })
+}
+
+#[cfg(test)]
+mod selected_root_discovery_tests {
+    use super::{VAPOR_HOME_MANIFEST_FILE_NAME, active_home_from_vapor_root};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
+
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+
+    fn fixture_root() -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "vapor-selected-root-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn selected_root_resolves_the_active_release_home() {
+        let root = fixture_root();
+        let version = "0.5.0-pre-alpha-0.1.6";
+        let release = root.join("apps/vapor/releases").join(version);
+        fs::create_dir_all(&release).expect("create active release");
+        fs::write(
+            root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write selected-root marker");
+        fs::write(
+            release.join(VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write active-release marker");
+        fs::write(
+            root.join("apps/vapor/active.version"),
+            format!("{version}\n"),
+        )
+        .expect("write active-release pointer");
+
+        let resolved = active_home_from_vapor_root(&root).expect("resolve selected root");
+
+        assert_eq!(resolved, release.canonicalize().expect("canonical release"));
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn selected_root_without_marker_is_rejected() {
+        let root = fixture_root();
+        fs::create_dir_all(&root).expect("create unmarked root");
+
+        assert!(active_home_from_vapor_root(&root).is_err());
+
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn selected_root_symlink_is_rejected_before_canonicalization() {
+        use std::os::unix::fs::symlink;
+
+        let parent = fixture_root();
+        let actual_root = parent.join("actual");
+        let selected_root = parent.join("selected");
+        fs::create_dir_all(&actual_root).expect("create marked root");
+        fs::write(
+            actual_root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write selected-root marker");
+        let version = "0.5.0-pre-alpha-0.1.6";
+        let release = actual_root.join("apps/vapor/releases").join(version);
+        fs::create_dir_all(&release).expect("create active release");
+        fs::write(
+            release.join(VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write active-release marker");
+        fs::write(
+            actual_root.join("apps/vapor/active.version"),
+            format!("{version}\n"),
+        )
+        .expect("write active-release pointer");
+        symlink(&actual_root, &selected_root).expect("create selected-root symlink");
+
+        assert!(active_home_from_vapor_root(&selected_root).is_err());
+
+        fs::remove_dir_all(parent).expect("remove fixture");
+    }
+}
+
 #[derive(Debug)]
 pub enum InstallationError {
     CurrentExecutable(io::Error),
@@ -2365,7 +2527,7 @@ impl std::error::Error for InstallationError {
 
 #[cfg(test)]
 mod superworkspace_root_tests {
-    use super::{InstallationError, resolve_superworkspace_root};
+    use super::{InstallationError, VaporInstallation, resolve_superworkspace_root};
     use std::path::PathBuf;
 
     #[test]
@@ -2405,6 +2567,38 @@ mod superworkspace_root_tests {
         let root = resolve_superworkspace_root(None, || Err(InstallationError::HomeUnavailable));
 
         assert!(root.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn explicit_installation_rejects_a_symlinked_root_before_canonicalizing_it() {
+        use std::{fs, os::unix::fs::symlink};
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock is after Unix epoch")
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "vapor-explicit-root-symlink-{}-{nonce}",
+            std::process::id()
+        ));
+        let actual_root = fixture.join("actual");
+        let selected_root = fixture.join("selected");
+        fs::create_dir_all(&actual_root).expect("create test Vapor root");
+        fs::write(
+            actual_root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write test Vapor root marker");
+        symlink(&actual_root, &selected_root).expect("create selected-root symlink");
+
+        let error = VaporInstallation::from_explicit_root(selected_root.clone())
+            .expect_err("symlinked selected root is rejected");
+        assert!(
+            matches!(error, InstallationError::InvalidExplicitRoot { root, .. } if root == selected_root)
+        );
+        assert!(!actual_root.join("data/state").exists());
+        fs::remove_dir_all(fixture).expect("remove test fixture");
     }
 }
 

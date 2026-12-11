@@ -46,6 +46,27 @@ pub const WINDOWS_GNU_TARGET: &str = "x86_64-pc-windows-gnullvm";
 pub const LINUX_GNU_TARGET: &str = "x86_64-unknown-linux-gnu";
 pub const DEVELOPER_TARGETS: &[&str] = &[LINUX_GNU_TARGET, WINDOWS_GNU_TARGET];
 
+fn rustup_command_with_root(
+    rustup: &Path,
+    arguments: &[&str],
+    data_root: &Path,
+    rustup_home: &Path,
+    cargo_home: &Path,
+) -> Result<Command, ToolchainError> {
+    let mut command = crate::managed_process::background_command(rustup);
+    command
+        .args(arguments)
+        .env("RUSTUP_HOME", rustup_home)
+        .env("CARGO_HOME", cargo_home);
+    crate::managed_process::configure_vapor_temp_directory(&mut command, data_root).map_err(
+        |source| ToolchainError::Io {
+            path: data_root.join("tmp"),
+            source,
+        },
+    )?;
+    Ok(command)
+}
+
 /// Rust toolchain identity and roots applied to a Vapor-managed child process.
 ///
 /// Discovery and cache ownership stay with the caller. This type keeps the
@@ -82,6 +103,29 @@ impl RustToolchainCommandEnvironment {
         }
     }
 
+    /// Ensure the selected root's temporary directory exists and is not a
+    /// symlink that redirects compiler output outside Vapor.
+    pub fn ensure_temporary_directory(&self) -> io::Result<PathBuf> {
+        let path = self.data_root.join("tmp");
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Vapor temporary path is not a real directory: {}",
+                        path.display()
+                    ),
+                ))
+            }
+            Ok(_) => Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                fs::create_dir_all(&path)?;
+                Ok(path)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// Apply Vapor's chosen Rust tools and remove ambient compiler wrappers.
     pub fn apply_to(&self, command: &mut Command) {
         for (name, _) in env::vars_os() {
@@ -111,9 +155,18 @@ impl RustToolchainCommandEnvironment {
                 crate::cargo::core_cargo_target_dir(&self.data_root, host_target, runtime_target)
                     .expect("managed Cargo host and runtime target form a safe build-cache path"),
             )
-            .env("VAPOR_USER_DATA_ROOT", &self.data_root)
+            .env(vapor_product_layout::VAPOR_ROOT_ENV, &self.data_root)
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER");
+
+        // Compiler/build-script temp files can be large and are part of the
+        // selected Vapor root just like Cargo's target directory. Keep child
+        // tools from silently spilling them into the host's default temp area.
+        let temporary = self.data_root.join("tmp");
+        command
+            .env("TMPDIR", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMP", &temporary);
     }
 }
 
@@ -146,6 +199,9 @@ pub(crate) fn is_managed_build_environment_variable(name: &str) -> bool {
             | "ARFLAGS"
             | "CARGO_BUILD_RUSTC"
             | "CARGO_BUILD_RUSTDOC"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
     ) || name.starts_with("CARGO_PROFILE_")
         || (name.starts_with("CARGO_TARGET_")
             && ["_RUSTFLAGS", "_LINKER", "_AR", "_RUNNER"]
@@ -351,9 +407,9 @@ impl ManagedToolchain {
 
         let rustup = self.ensure_local_rustup(&mut report_output)?;
 
-        let mut install = crate::managed_process::background_command(&rustup);
-        install
-            .args([
+        let mut install = rustup_command_with_root(
+            &rustup,
+            &[
                 "toolchain",
                 "install",
                 self.pin.identifier(),
@@ -368,9 +424,11 @@ impl ManagedToolchain {
                 "rust-src",
                 "--component",
                 "rust-analyzer",
-            ])
-            .env("RUSTUP_HOME", &self.rustup_home)
-            .env("CARGO_HOME", &self.cargo_home);
+            ],
+            &self.data_root,
+            &self.rustup_home,
+            &self.cargo_home,
+        )?;
         let status = crate::managed_process::run(&mut install, |stream, text| {
             report_output(stream, "rustup toolchain install", text)
         })
@@ -387,17 +445,19 @@ impl ManagedToolchain {
         }
 
         for target_name in DEVELOPER_TARGETS {
-            let mut target = crate::managed_process::background_command(&rustup);
-            target
-                .args([
+            let mut target = rustup_command_with_root(
+                &rustup,
+                &[
                     "target",
                     "add",
                     target_name,
                     "--toolchain",
                     self.pin.identifier(),
-                ])
-                .env("RUSTUP_HOME", &self.rustup_home)
-                .env("CARGO_HOME", &self.cargo_home);
+                ],
+                &self.data_root,
+                &self.rustup_home,
+                &self.cargo_home,
+            )?;
             let status = crate::managed_process::run(&mut target, |stream, text| {
                 report_output(stream, "rustup target add", text)
             })
@@ -500,7 +560,7 @@ impl ManagedToolchain {
         let path = env::join_paths(paths).map_err(ToolchainError::JoinPaths)?;
 
         let mut command = crate::managed_process::background_command(program);
-        RustToolchainCommandEnvironment::new(
+        let environment = RustToolchainCommandEnvironment::new(
             &self.vapor_home,
             &self.data_root,
             &self.cargo_home,
@@ -508,8 +568,19 @@ impl ManagedToolchain {
             self.pin.identifier(),
             &self.rustc_path,
             self.rustc_path.with_file_name(executable_name("rustdoc")),
-        )
-        .apply_to(&mut command);
+        );
+        let temporary =
+            environment
+                .ensure_temporary_directory()
+                .map_err(|source| ToolchainError::Io {
+                    path: self.data_root.join("tmp"),
+                    source,
+                })?;
+        environment.apply_to(&mut command);
+        command
+            .env("TMPDIR", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMP", &temporary);
         command.env("PATH", path);
 
         Ok(command)
@@ -580,6 +651,11 @@ impl ManagedToolchain {
                 ])
                 .env("RUSTUP_HOME", &self.rustup_home)
                 .env("CARGO_HOME", &self.cargo_home);
+            crate::managed_process::configure_vapor_temp_directory(&mut install, &self.data_root)
+                .map_err(|source| ToolchainError::Io {
+                path: self.data_root.join("tmp"),
+                source,
+            })?;
             let mut failure_output = String::new();
             let status = crate::managed_process::run(&mut install, |stream, text| {
                 if failure_output.len() < MAX_RUSTUP_FAILURE_OUTPUT_BYTES {
@@ -1052,7 +1128,9 @@ impl std::error::Error for ToolchainError {
 
 #[cfg(test)]
 mod tests {
-    use super::{ManagedToolchain, RustToolchainCommandEnvironment, ToolchainError};
+    use super::{
+        ManagedToolchain, RustToolchainCommandEnvironment, ToolchainError, rustup_command_with_root,
+    };
     use crate::VaporInstallation;
     use std::{
         collections::BTreeMap,
@@ -1060,6 +1138,81 @@ mod tests {
         fs,
         process::Command,
     };
+
+    #[test]
+    fn temporary_directory_is_created_inside_the_selected_root_and_rejects_symlinks() {
+        let temporary = tempfile::tempdir().expect("temporary root");
+        let root = temporary.path().join("vapor");
+        fs::create_dir_all(&root).expect("create Vapor root");
+        let environment = RustToolchainCommandEnvironment::new(
+            root.join("apps/vapor"),
+            &root,
+            root.join("tools/cargo/home"),
+            root.join("tools/rustup/home"),
+            "1.97.0",
+            root.join("tools/rustup/home/bin/rustc"),
+            root.join("tools/rustup/home/bin/rustdoc"),
+        );
+
+        let temporary_path = environment
+            .ensure_temporary_directory()
+            .expect("create managed temporary directory");
+        assert_eq!(temporary_path, root.join("tmp"));
+        assert!(temporary_path.is_dir());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let external = temporary.path().join("external-temp");
+            fs::create_dir_all(&external).expect("create external target");
+            fs::remove_dir(&temporary_path).expect("remove managed temp directory");
+            symlink(&external, &temporary_path).expect("replace with symlink");
+            assert!(environment.ensure_temporary_directory().is_err());
+        }
+    }
+
+    #[test]
+    fn rustup_install_commands_create_and_use_selected_root_temp_directory() {
+        let temporary = tempfile::tempdir().expect("temporary root");
+        let root = temporary.path().join("Vapor Root");
+        fs::create_dir_all(&root).expect("create selected Vapor root");
+        let rustup_home = root.join("tools/rustup/home");
+        let cargo_home = root.join("tools/cargo/home");
+
+        let command = rustup_command_with_root(
+            &root.join("tools/rustup/home/bin/rustup"),
+            &["target", "add", "x86_64-pc-windows-gnu"],
+            &root,
+            &rustup_home,
+            &cargo_home,
+        )
+        .expect("configure root-owned Rustup command");
+
+        assert!(root.join("tmp").is_dir());
+        for variable in ["TMPDIR", "TEMP", "TMP"] {
+            assert_eq!(
+                command.get_envs().find(|(name, _)| *name == variable),
+                Some((
+                    std::ffi::OsStr::new(variable),
+                    Some(root.join("tmp").as_os_str())
+                ))
+            );
+        }
+        assert_eq!(
+            command.get_envs().find(|(name, _)| *name == "RUSTUP_HOME"),
+            Some((
+                std::ffi::OsStr::new("RUSTUP_HOME"),
+                Some(rustup_home.as_os_str())
+            ))
+        );
+        assert_eq!(
+            command.get_envs().find(|(name, _)| *name == "CARGO_HOME"),
+            Some((
+                std::ffi::OsStr::new("CARGO_HOME"),
+                Some(cargo_home.as_os_str())
+            ))
+        );
+    }
 
     #[test]
     fn rust_toolchain_environment_sets_pinned_paths_and_removes_wrappers() {
@@ -1111,6 +1264,12 @@ mod tests {
                 "/vapor/tools/rustup/home/toolchains/1.97.0/bin/rustdoc".into()
             ))
         );
+        for variable in ["TMPDIR", "TEMP", "TMP"] {
+            assert_eq!(
+                variables.get(OsStr::new(variable)),
+                Some(&Some("/vapor/user-data/tmp".into()))
+            );
+        }
         assert_eq!(variables.get(OsStr::new("RUSTC_WRAPPER")), Some(&None));
         assert_eq!(
             variables.get(OsStr::new("RUSTC_WORKSPACE_WRAPPER")),

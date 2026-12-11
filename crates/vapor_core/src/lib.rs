@@ -218,8 +218,9 @@ pub use tracy::{ManagedTracyRepair, ManagedTracyToolset, TRACY_PROFILER_VERSION,
 pub use uninstall::{
     UninstallError, UninstallOptions, UninstallReport, VaporDataErasurePlan,
     VaporDataErasureReport, erase_all_vapor_data, erase_all_vapor_data_from_plan,
-    plan_vapor_data_erasure, remove_standalone_machine_integration, uninstall_installation,
-    uninstall_installation_for,
+    plan_vapor_data_erasure, plan_vapor_data_erasure_for_root,
+    remove_standalone_machine_integration, remove_standalone_machine_integration_at,
+    uninstall_installation, uninstall_installation_for,
 };
 
 pub use workspace::{

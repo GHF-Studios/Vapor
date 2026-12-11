@@ -3,13 +3,67 @@
 use crate::OperationOutputStream;
 use std::{
     ffi::OsStr,
+    fs,
     io::{self, BufRead, BufReader, Read, Write},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, ExitStatus, Stdio},
     sync::mpsc,
     thread,
     time::Duration,
 };
+
+/// Direct a managed child process's temporary files into the selected Vapor
+/// root. The root and `tmp` directory must be real directories; symlinks are
+/// rejected so a changed path cannot silently redirect writes elsewhere.
+pub fn configure_vapor_temp_directory(
+    command: &mut Command,
+    vapor_root: &Path,
+) -> io::Result<PathBuf> {
+    let root_metadata = fs::symlink_metadata(vapor_root)?;
+    if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "Vapor root is not a real directory: {}",
+                vapor_root.display()
+            ),
+        ));
+    }
+
+    let temporary = vapor_root.join("tmp");
+    match fs::symlink_metadata(&temporary) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Vapor temp path is not a real directory: {}",
+                    temporary.display()
+                ),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            fs::create_dir(&temporary)?;
+            let metadata = fs::symlink_metadata(&temporary)?;
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "Vapor temp path is not a real directory: {}",
+                        temporary.display()
+                    ),
+                ));
+            }
+        }
+        Err(error) => return Err(error),
+    }
+
+    command
+        .env("TMPDIR", &temporary)
+        .env("TEMP", &temporary)
+        .env("TMP", &temporary);
+    Ok(temporary)
+}
 
 const MAX_OPERATION_OUTPUT_LINE_BYTES: usize = 8 * 1024;
 
@@ -29,8 +83,29 @@ pub(crate) fn windows_powershell_executable() -> PathBuf {
 /// open a user terminal should keep using `Command::new` and request that window.
 pub fn background_command(program: impl AsRef<OsStr>) -> Command {
     let mut command = Command::new(program);
+    if let Some(root) = vapor_product_layout::vapor_root()
+        && let Some(temporary) = existing_vapor_temp_directory(&root)
+    {
+        command
+            .env("TMPDIR", &temporary)
+            .env("TEMP", &temporary)
+            .env("TMP", &temporary);
+    }
     configure_background_process(&mut command);
     command
+}
+
+fn existing_vapor_temp_directory(vapor_root: &Path) -> Option<PathBuf> {
+    let root = fs::symlink_metadata(vapor_root).ok()?;
+    if root.file_type().is_symlink() || !root.is_dir() {
+        return None;
+    }
+    let temporary = vapor_root.join("tmp");
+    let metadata = fs::symlink_metadata(&temporary).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    Some(temporary)
 }
 
 /// Run a managed child while forwarding bounded stdout and stderr lines.
@@ -354,7 +429,10 @@ pub fn write_to_terminal(stream: OperationOutputStream, text: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_OPERATION_OUTPUT_LINE_BYTES, forward_output, read_bounded_line};
+    use super::{
+        MAX_OPERATION_OUTPUT_LINE_BYTES, configure_vapor_temp_directory, forward_output,
+        read_bounded_line,
+    };
     use crate::OperationOutputStream;
     use std::{
         io::{BufReader, Cursor},
@@ -386,6 +464,79 @@ mod tests {
                 .all(|chunk| chunk.len() <= MAX_OPERATION_OUTPUT_LINE_BYTES)
         );
         assert_eq!(chunks.concat(), source.trim_end_matches('\n'));
+    }
+
+    #[test]
+    fn background_temp_discovery_accepts_only_an_existing_real_root_temp_directory() {
+        let temporary = tempfile::tempdir().expect("temporary fixture");
+        let root = temporary.path().join("vapor");
+        std::fs::create_dir_all(root.join("tmp")).expect("create root temp directory");
+        assert_eq!(
+            super::existing_vapor_temp_directory(&root),
+            Some(root.join("tmp"))
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let external = temporary.path().join("external");
+            std::fs::create_dir(&external).expect("create external temp target");
+            std::fs::remove_dir(root.join("tmp")).expect("remove managed temp directory");
+            symlink(&external, root.join("tmp")).expect("create temp symlink");
+            assert_eq!(super::existing_vapor_temp_directory(&root), None);
+
+            let linked_root = temporary.path().join("linked-root");
+            symlink(&root, &linked_root).expect("create root symlink");
+            assert_eq!(super::existing_vapor_temp_directory(&linked_root), None);
+        }
+    }
+
+    #[test]
+    fn managed_child_temp_variables_point_beneath_the_selected_root() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock is after Unix epoch")
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("vapor-managed-temp-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create test root");
+        let mut command = Command::new("unused-test-program");
+
+        let temporary = configure_vapor_temp_directory(&mut command, &root)
+            .expect("configure root-owned temp directory");
+        for name in ["TMPDIR", "TEMP", "TMP"] {
+            let value = command
+                .get_envs()
+                .find_map(|(key, value)| (key == name).then_some(value).flatten())
+                .expect("temp variable is set");
+            assert_eq!(std::path::Path::new(value), temporary);
+        }
+        assert_eq!(temporary, root.join("tmp"));
+        std::fs::remove_dir_all(root).expect("remove test root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_child_temp_setup_rejects_a_symlinked_temp_directory() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock is after Unix epoch")
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "vapor-managed-temp-symlink-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = fixture.join("root");
+        let outside = fixture.join("outside");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir_all(&outside).expect("create outside directory");
+        symlink(&outside, root.join("tmp")).expect("create temp symlink");
+        let mut command = Command::new("unused-test-program");
+
+        assert!(configure_vapor_temp_directory(&mut command, &root).is_err());
+        std::fs::remove_dir_all(fixture).expect("remove test fixture");
     }
 
     #[test]

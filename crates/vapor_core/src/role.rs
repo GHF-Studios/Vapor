@@ -86,7 +86,7 @@ pub struct RoleTransitionReport {
 pub fn role_status(installation: &VaporInstallation) -> Result<RoleStatus, RoleError> {
     Ok(RoleStatus {
         installed_role: installed_role(installation)?,
-        state_path: role_state_path(installation),
+        state_path: role_state_path(installation)?,
     })
 }
 
@@ -337,8 +337,11 @@ fn persist_role(installation: &VaporInstallation, role: VaporRole) -> Result<(),
     fs::write(&path, source).map_err(|source| RoleError::Io { path, source })
 }
 
-fn role_state_path(installation: &VaporInstallation) -> PathBuf {
-    installation.state_root().join(ROLE_STATE_FILE_NAME)
+fn role_state_path(installation: &VaporInstallation) -> Result<PathBuf, RoleError> {
+    installation
+        .state_root()
+        .map(|root| root.join(ROLE_STATE_FILE_NAME))
+        .map_err(RoleError::Installation)
 }
 
 #[derive(Debug, Serialize, Deserialize)]

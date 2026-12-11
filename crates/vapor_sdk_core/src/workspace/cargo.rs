@@ -58,7 +58,7 @@ impl VaporCargo {
         )?;
         let mut command =
             vapor_core::managed_process::background_command(&self.toolchain.cargo_path);
-        RustToolchainCommandEnvironment::new(
+        let environment = RustToolchainCommandEnvironment::new(
             &self.toolchain.vapor_home,
             &self.toolchain.data_root,
             &self.cargo_home,
@@ -68,8 +68,9 @@ impl VaporCargo {
             self.toolchain
                 .cargo_path
                 .with_file_name(format!("rustdoc{}", env::consts::EXE_SUFFIX)),
-        )
-        .apply_to(&mut command);
+        );
+        environment.ensure_temporary_directory()?;
+        environment.apply_to(&mut command);
         command
             .args(targeted_cargo_args(args, self.runtime_target))
             .current_dir(&self.identity.workspace_root)

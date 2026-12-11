@@ -269,6 +269,8 @@ pub fn inspect_developer_setup(
     installation: &VaporInstallation,
 ) -> Result<DeveloperSetupInventory, SetupProfileError> {
     let user_data = installation.user_data_root();
+    let state_root = vapor_product_layout::state_root_for(&user_data)
+        .map_err(|error| SetupProfileError::new(error.to_string()))?;
     let data_layout = VaporUserDataLayout::from_root(user_data.clone());
     let mut diagnostics = Vec::new();
 
@@ -280,7 +282,7 @@ pub fn inspect_developer_setup(
                 superworkspace: None,
                 active: None,
                 known: Vec::new(),
-                state_path: user_data.join("state/sources.toml"),
+                state_path: state_root.join("sources.toml"),
             }
         }
     };
@@ -320,7 +322,7 @@ pub fn inspect_developer_setup(
 
     let toolchain_path = installation.root.join("metadata/toolchain.toml");
     let toolchain_pin = read_toolchain_pin(&toolchain_path, &mut diagnostics);
-    let role = read_role(&user_data.join("state/role.toml"), &mut diagnostics);
+    let role = read_role(&state_root.join("role.toml"), &mut diagnostics);
 
     let product = StandaloneProductLayout::from_user_data_root(user_data.clone());
     let active_release = match product.active_version() {
@@ -376,7 +378,8 @@ pub fn inspect_developer_setup(
         roots: SetupRoots {
             app_instance_root: installation.root.clone(),
             user_data: user_data.clone(),
-            state: user_data.join("state"),
+            state: vapor_product_layout::state_root_for(&user_data)
+                .map_err(|error| SetupProfileError::new(error.to_string()))?,
             superworkspace: superworkspace_root.clone(),
             sources: sources_root,
             cargo_home: data_layout.cargo_home(),
@@ -1748,11 +1751,14 @@ mod tests {
     use super::{
         PortableDeveloperSetupProfile, PortableRepositoryPin, PortableSuperworkspaceProfile,
         RepositoryInventory, SetupRoots, ToolchainInventory, append_repository_pin_diagnostics,
-        build_toolchain_readiness, derived, registered_source_inventory, safe_relative_path,
-        sanitize_remote_url, validate_portable_developer_setup_profile,
+        build_toolchain_readiness, derived, read_role, registered_source_inventory,
+        safe_relative_path, sanitize_remote_url, validate_portable_developer_setup_profile,
     };
     use crate::BuildToolchainStatus;
-    use std::path::{Path, PathBuf};
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+    };
 
     fn repository(relative_path: &str) -> RepositoryInventory {
         RepositoryInventory {
@@ -1795,6 +1801,32 @@ mod tests {
         assert!(root_json.get("vapor_home").is_none());
         assert_eq!(derived_json["regenerable_locally"], true);
         assert!(derived_json.get("reproducible").is_none());
+    }
+
+    #[test]
+    fn setup_profile_reads_role_from_fresh_root_data_state_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "vapor-setup-profile-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ));
+        let state_root = vapor_product_layout::state_root_for(&root).unwrap();
+        fs::create_dir_all(&state_root).expect("create fresh root state directory");
+        fs::write(
+            state_root.join("role.toml"),
+            "schema = 2\nrole = \"developer\"\n",
+        )
+        .expect("write Developer role");
+
+        let role = read_role(&state_root.join("role.toml"), &mut Vec::new());
+
+        assert_eq!(role.role, "developer");
+        assert!(role.state_present);
+        assert!(role.valid);
+        fs::remove_dir_all(root).expect("remove test root");
     }
 
     fn portable_profile() -> PortableDeveloperSetupProfile {

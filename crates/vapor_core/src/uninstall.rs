@@ -42,7 +42,7 @@ const LEGACY_STEAM_VAPOR_ENTRIES: &[&str] = &[
 pub struct UninstallOptions {
     pub purge_user_data: bool,
     pub purge_superworkspace: bool,
-    /// Permanently erase Vapor User Data and registered source checkouts.
+    /// Permanently erase the selected Vapor root and registered source checkouts.
     /// Unknown neighboring files in a shared Superworkspace are preserved.
     pub erase_all: bool,
 }
@@ -58,12 +58,15 @@ pub struct UninstallReport {
     pub preserved_superworkspace_entries: Vec<PathBuf>,
 }
 
-/// Read-only preview of every Vapor-owned root the standalone full wipe will remove.
+/// Read-only preview of every Vapor-owned path the full wipe will remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaporDataErasurePlan {
     /// Effective managed-data root from the shared product-layout resolver,
     /// including an absolute `VAPOR_USER_DATA_ROOT` override.
     pub user_data_root: PathBuf,
+    /// External path-only launcher locator, when it points to this root and
+    /// will be removed as part of the confirmed erase.
+    pub root_locator_to_remove: Option<PathBuf>,
     /// Existing roots from older Vapor path policies, removed only when a
     /// valid Vapor home manifest proves ownership.
     pub legacy_vapor_roots: Vec<PathBuf>,
@@ -86,14 +89,14 @@ pub struct VaporDataErasureReport {
     pub preserved_superworkspace_entries: Vec<PathBuf>,
 }
 
-/// Preview a full Vapor wipe without requiring an installed App Instance.
+/// Preview a full Vapor wipe from the selected root without requiring an installed App Instance.
 ///
 /// This is the path used by the website bootstrap after a normal app removal,
 /// when only Vapor User Data and the registered Superworkspace remain.
 pub fn plan_vapor_data_erasure() -> Result<VaporDataErasurePlan, UninstallError> {
     let user_data_root =
         vapor_product_layout::user_data_root().ok_or_else(|| UninstallError::Io {
-            path: PathBuf::from("Vapor User Data"),
+            path: PathBuf::from("Vapor root"),
             source: io::Error::new(
                 io::ErrorKind::NotFound,
                 "canonical user-data root is unavailable",
@@ -105,7 +108,18 @@ pub fn plan_vapor_data_erasure() -> Result<VaporDataErasurePlan, UninstallError>
 fn plan_vapor_data_erasure_at(
     user_data_root: PathBuf,
 ) -> Result<VaporDataErasurePlan, UninstallError> {
+    if !vapor_product_layout::has_valid_vapor_root_marker(&user_data_root) {
+        return Err(UninstallError::UnsafePurgeRoot {
+            path: user_data_root,
+        });
+    }
     let user_data_to_remove = preflight_owned_tree(&user_data_root, &[])?;
+    let user_data_root = user_data_to_remove
+        .clone()
+        .unwrap_or_else(|| user_data_root.clone());
+    let root_locator_to_remove = vapor_product_layout::user_home_directory().and_then(|home| {
+        vapor_product_layout::registered_vapor_root_pointer_for_at(&home, &user_data_root)
+    });
     let (legacy_vapor_roots, preserved_legacy_vapor_roots) =
         existing_legacy_vapor_roots(&user_data_root)?;
     let state = source_state_at_user_data_root(&user_data_root).map_err(UninstallError::Source)?;
@@ -127,7 +141,8 @@ fn plan_vapor_data_erasure_at(
         };
 
     Ok(VaporDataErasurePlan {
-        user_data_root: user_data_to_remove.unwrap_or(user_data_root),
+        user_data_root,
+        root_locator_to_remove,
         legacy_vapor_roots,
         preserved_legacy_vapor_roots,
         superworkspace_root,
@@ -135,6 +150,19 @@ fn plan_vapor_data_erasure_at(
         superworkspace_data,
         preserved_superworkspace_entries,
     })
+}
+
+/// Build the same full-erasure preview for an explicitly selected root.
+pub fn plan_vapor_data_erasure_for_root(
+    root: &Path,
+) -> Result<VaporDataErasurePlan, UninstallError> {
+    let root =
+        vapor_product_layout::vapor_root_for(cfg!(windows), None, None, None, None, Some(root))
+            .ok_or_else(|| UninstallError::Io {
+                path: root.to_path_buf(),
+                source: io::Error::new(io::ErrorKind::InvalidInput, "Vapor root must be absolute"),
+            })?;
+    plan_vapor_data_erasure_at(root)
 }
 
 fn existing_legacy_vapor_roots(
@@ -258,7 +286,7 @@ fn legacy_vapor_root_candidates(
     .collect()
 }
 
-/// Permanently erase Vapor User Data and registered source checkouts.
+/// Permanently erase the selected Vapor root and registered source checkouts.
 ///
 /// All roots and machine-integration files are validated before the first
 /// deletion. Unrecognized neighbors in the shared Superworkspace are kept.
@@ -272,12 +300,7 @@ pub fn erase_all_vapor_data() -> Result<VaporDataErasureReport, UninstallError> 
 pub fn erase_all_vapor_data_from_plan(
     reviewed_plan: &VaporDataErasurePlan,
 ) -> Result<VaporDataErasureReport, UninstallError> {
-    let plan = plan_vapor_data_erasure()?;
-    if &plan != reviewed_plan {
-        return Err(UninstallError::UnsafeSource {
-            message: "registered Vapor paths changed after the erase preview; review the updated paths and confirm again".to_owned(),
-        });
-    }
+    let plan = revalidate_vapor_data_erasure_plan(reviewed_plan)?;
     preflight_machine_integration_removal()?;
     let user_data_root = preflight_owned_tree(&plan.user_data_root, &[])?;
     let legacy_vapor_roots = plan
@@ -300,6 +323,29 @@ pub fn erase_all_vapor_data_from_plan(
         }
         None => None,
     };
+
+    if let Some(locator) = &plan.root_locator_to_remove {
+        let home = locator.parent().ok_or_else(|| UninstallError::Io {
+            path: locator.clone(),
+            source: io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Vapor root locator has no containing directory",
+            ),
+        })?;
+        let removed = vapor_product_layout::remove_registered_vapor_root_pointer_for_at(
+            home,
+            &plan.user_data_root,
+        )
+        .map_err(|source| UninstallError::Io {
+            path: locator.clone(),
+            source,
+        })?;
+        if !removed {
+            return Err(UninstallError::UnsafeSource {
+                message: "the Vapor root locator changed after the erase preview; review the updated paths and confirm again".to_owned(),
+            });
+        }
+    }
 
     let mut preserved_superworkspace_entries = Vec::new();
     let shared_home = superworkspace_root
@@ -326,7 +372,18 @@ pub fn erase_all_vapor_data_from_plan(
             remove_empty_directory(root)?;
         }
     }
-    let integration = remove_all_vapor_user_integration(&plan.user_data_root)?;
+    let mut integration = Vec::new();
+    if let Some(locator) = &plan.root_locator_to_remove {
+        integration.push(format!(
+            "Removed external Vapor launcher locator {}",
+            locator.display()
+        ));
+    }
+    for root in std::iter::once(plan.user_data_root.as_path())
+        .chain(plan.legacy_vapor_roots.iter().map(PathBuf::as_path))
+    {
+        integration.extend(remove_standalone_machine_integration_at(root)?);
+    }
 
     Ok(VaporDataErasureReport {
         user_data_root: plan.user_data_root,
@@ -338,17 +395,38 @@ pub fn erase_all_vapor_data_from_plan(
     })
 }
 
+fn revalidate_vapor_data_erasure_plan(
+    reviewed_plan: &VaporDataErasurePlan,
+) -> Result<VaporDataErasurePlan, UninstallError> {
+    let plan = plan_vapor_data_erasure_at(reviewed_plan.user_data_root.clone())?;
+    if &plan != reviewed_plan {
+        return Err(UninstallError::UnsafeSource {
+            message: "registered Vapor paths changed after the erase preview; review the updated paths and confirm again".to_owned(),
+        });
+    }
+    Ok(plan)
+}
+
 /// Remove shell/environment integration owned by the standalone product while
-/// preserving Vapor User Data and registered source checkouts.
+/// preserving the Vapor root and registered source checkouts.
 pub fn remove_standalone_machine_integration() -> Result<Vec<String>, UninstallError> {
     let user_data_root =
         vapor_product_layout::user_data_root().ok_or_else(|| UninstallError::Io {
-            path: PathBuf::from("Vapor User Data"),
+            path: PathBuf::from("Vapor root"),
             source: io::Error::new(
                 io::ErrorKind::NotFound,
                 "canonical user-data root is unavailable",
             ),
         })?;
+    remove_standalone_machine_integration_at(&user_data_root)
+}
+
+/// Remove shell/environment integration belonging to the explicitly selected
+/// Vapor root. Bootstrap installers use this because their own executable is
+/// outside the selected root and cannot discover it from its location.
+pub fn remove_standalone_machine_integration_at(
+    user_data_root: &Path,
+) -> Result<Vec<String>, UninstallError> {
     preflight_machine_integration_removal()?;
     let mut removed = Vec::new();
     if cfg!(windows) {
@@ -357,7 +435,7 @@ pub fn remove_standalone_machine_integration() -> Result<Vec<String>, UninstallE
         }
     } else {
         for profile in shell_profiles() {
-            if remove_managed_profile_blocks_under_root(&profile, &user_data_root)? {
+            if remove_managed_profile_blocks_under_root(&profile, user_data_root)? {
                 removed.push(format!(
                     "removed managed Vapor PATH block from {}",
                     profile.display()
@@ -623,7 +701,8 @@ fn is_shared_vapor_home_for(
         fs::canonicalize(user_data_root).unwrap_or_else(|_| user_data_root.to_path_buf());
     let legacy_data_child = root.join(vapor_product_layout::USER_DATA_DIRECTORY);
     let data_is_separate = !data_root.starts_with(root) && !root.starts_with(&data_root);
-    canonical_home == Some(root) && (data_root == legacy_data_child || data_is_separate)
+    canonical_home == Some(root)
+        && (data_root == root || data_root == legacy_data_child || data_is_separate)
 }
 
 fn path_is_within(path: &Path, parent: &Path) -> bool {
@@ -1129,73 +1208,6 @@ fn remove_machine_integration(
     }
 
     Ok(removed)
-}
-
-fn remove_all_vapor_user_integration(user_data_root: &Path) -> Result<Vec<String>, UninstallError> {
-    let mut removed = Vec::new();
-    if cfg!(windows) {
-        if remove_windows_user_vapor_integration(user_data_root)? {
-            removed.push("removed Vapor user PATH entries and environment roots".to_owned());
-        }
-    } else {
-        for profile in shell_profiles() {
-            if remove_any_managed_profile_block(&profile)? {
-                removed.push(format!(
-                    "removed managed Vapor PATH block from {}",
-                    profile.display()
-                ));
-            }
-        }
-    }
-    Ok(removed)
-}
-
-fn remove_any_managed_profile_block(path: &Path) -> Result<bool, UninstallError> {
-    let source = match fs::read_to_string(path) {
-        Ok(source) => source,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => {
-            return Err(UninstallError::Io {
-                path: path.to_path_buf(),
-                source,
-            });
-        }
-    };
-    let mut inside = false;
-    let mut changed = false;
-    let mut output = String::new();
-    for line in source.lines() {
-        if line == PROFILE_BLOCK_START {
-            if inside {
-                return Err(UninstallError::MalformedProfileBlock {
-                    path: path.to_path_buf(),
-                });
-            }
-            inside = true;
-            changed = true;
-            continue;
-        }
-        if inside {
-            if line == PROFILE_BLOCK_END {
-                inside = false;
-            }
-            continue;
-        }
-        output.push_str(line);
-        output.push('\n');
-    }
-    if inside {
-        return Err(UninstallError::MalformedProfileBlock {
-            path: path.to_path_buf(),
-        });
-    }
-    if changed {
-        fs::write(path, output).map_err(|source| UninstallError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    }
-    Ok(changed)
 }
 
 #[cfg(not(windows))]
@@ -1938,6 +1950,11 @@ impl Drop for PendingFullNuke {
 fn stage_full_nuke_after_process_exit(
     roots: &[PathBuf],
 ) -> Result<PendingFullNuke, UninstallError> {
+    // The target root is scheduled for deletion, so the detached self-removal
+    // worker and its commit/cancel handshake must outlive that root. These
+    // unique, short-lived OS-temp files are an intentional uninstall-only
+    // exception to the Vapor-rooted operational-temp rule; no app payload or
+    // persistent Vapor state is stored here.
     let temp = env::temp_dir();
     let suffix = format!("{}-{}", std::process::id(), now_nonce());
     let roots_file = temp.join(format!("vapor-full-nuke-{suffix}.json"));
@@ -2451,6 +2468,7 @@ mod tests {
         let root = Path::new("/users/example/Vapor");
         let legacy_data = root.join("user-data");
         let separate_data = Path::new("/users/example/.local/share/vapor");
+        assert!(is_shared_vapor_home_for(root, root, Some(root)));
         assert!(is_shared_vapor_home_for(root, &legacy_data, Some(root)));
         assert!(is_shared_vapor_home_for(root, separate_data, Some(root)));
         assert!(!is_shared_vapor_home_for(
@@ -2522,6 +2540,11 @@ mod tests {
         let legacy_data = home.join(".local/share/vapor");
         let legacy_config = home.join(".config/Vapor");
         std::fs::create_dir_all(&effective_root).expect("create effective override root");
+        std::fs::write(
+            effective_root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("mark selected Vapor root");
         std::fs::create_dir_all(&legacy_data).expect("create legacy data root");
         std::fs::create_dir_all(&legacy_config).expect("create legacy config root");
         std::fs::write(legacy_data.join("unrelated.txt"), "preserve me")
@@ -2560,6 +2583,58 @@ mod tests {
             vec![std::fs::canonicalize(&legacy_data).expect("canonical unmarked legacy root")]
         );
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn erase_plan_revalidation_uses_the_root_shown_in_the_preview() {
+        let root = std::env::temp_dir().join(format!(
+            "vapor-erase-reviewed-root-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create explicit root");
+        std::fs::write(
+            root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("mark selected Vapor root");
+        let preview =
+            super::plan_vapor_data_erasure_at(root.clone()).expect("preview explicit root");
+
+        let confirmed = super::revalidate_vapor_data_erasure_plan(&preview)
+            .expect("confirmation rechecks the reviewed root");
+
+        assert_eq!(confirmed, preview);
+        std::fs::remove_dir_all(root).expect("clean fixture");
+    }
+
+    #[test]
+    fn full_erase_plan_rejects_an_unmarked_directory() {
+        let root = std::env::temp_dir().join(format!(
+            "vapor-erase-unowned-root-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock after epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).expect("create unrelated directory");
+        let protected = root.join("keep.txt");
+        std::fs::write(&protected, "not Vapor data").expect("create unrelated data");
+
+        assert!(matches!(
+            super::plan_vapor_data_erasure_for_root(&root),
+            Err(super::UninstallError::UnsafePurgeRoot { .. })
+        ));
+        assert_eq!(
+            std::fs::read_to_string(&protected).unwrap(),
+            "not Vapor data"
+        );
+
+        std::fs::remove_dir_all(root).expect("clean fixture");
     }
 
     #[cfg(unix)]
