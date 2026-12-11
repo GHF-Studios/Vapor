@@ -113,6 +113,10 @@ fn application_path(
             entries.push(host_tools.to_path_buf());
         }
     }
+    entries = entries
+        .iter()
+        .map(|entry| PathBuf::from(vapor_core::managed_process::external_process_path(entry)))
+        .collect();
     env::join_paths(entries).map_err(|error| format!("failed to construct managed PATH: {error}"))
 }
 

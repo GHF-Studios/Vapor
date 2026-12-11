@@ -53,11 +53,19 @@ fn rustup_command_with_root(
     rustup_home: &Path,
     cargo_home: &Path,
 ) -> Result<Command, ToolchainError> {
-    let mut command = crate::managed_process::background_command(rustup);
+    let mut command = crate::managed_process::background_command(
+        crate::managed_process::external_process_path(rustup),
+    );
     command
         .args(arguments)
-        .env("RUSTUP_HOME", rustup_home)
-        .env("CARGO_HOME", cargo_home);
+        .env(
+            "RUSTUP_HOME",
+            crate::managed_process::external_process_path(rustup_home),
+        )
+        .env(
+            "CARGO_HOME",
+            crate::managed_process::external_process_path(cargo_home),
+        );
     crate::managed_process::configure_vapor_temp_directory(&mut command, data_root).map_err(
         |source| ToolchainError::Io {
             path: data_root.join("tmp"),
@@ -143,30 +151,54 @@ impl RustToolchainCommandEnvironment {
         let runtime_target = host
             .map(|target| target.triple())
             .unwrap_or("unsupported-host");
+        if let Some(current_dir) = command.get_current_dir() {
+            command.current_dir(crate::managed_process::external_process_path(current_dir));
+        }
+        let target_directory =
+            crate::cargo::core_cargo_target_dir(&self.data_root, host_target, runtime_target)
+                .expect("managed Cargo host and runtime target form a safe build-cache path");
+        let temporary = self.data_root.join("tmp");
         command
-            .env(crate::VAPOR_HOME_ENV, &self.vapor_home)
-            .env("CARGO_HOME", &self.cargo_home)
-            .env("RUSTUP_HOME", &self.rustup_home)
+            .env(
+                crate::VAPOR_HOME_ENV,
+                crate::managed_process::external_process_path(&self.vapor_home),
+            )
+            .env(
+                "CARGO_HOME",
+                crate::managed_process::external_process_path(&self.cargo_home),
+            )
+            .env(
+                "RUSTUP_HOME",
+                crate::managed_process::external_process_path(&self.rustup_home),
+            )
             .env("RUSTUP_TOOLCHAIN", &self.toolchain)
-            .env("RUSTC", &self.rustc)
-            .env("RUSTDOC", &self.rustdoc)
+            .env(
+                "RUSTC",
+                crate::managed_process::external_process_path(&self.rustc),
+            )
+            .env(
+                "RUSTDOC",
+                crate::managed_process::external_process_path(&self.rustdoc),
+            )
             .env(
                 "CARGO_TARGET_DIR",
-                crate::cargo::core_cargo_target_dir(&self.data_root, host_target, runtime_target)
-                    .expect("managed Cargo host and runtime target form a safe build-cache path"),
+                crate::managed_process::external_process_path(&target_directory),
             )
-            .env(vapor_product_layout::VAPOR_ROOT_ENV, &self.data_root)
+            .env(
+                vapor_product_layout::VAPOR_ROOT_ENV,
+                crate::managed_process::external_process_path(&self.data_root),
+            )
             .env_remove("RUSTC_WRAPPER")
             .env_remove("RUSTC_WORKSPACE_WRAPPER");
 
         // Compiler/build-script temp files can be large and are part of the
         // selected Vapor root just like Cargo's target directory. Keep child
         // tools from silently spilling them into the host's default temp area.
-        let temporary = self.data_root.join("tmp");
+        let process_temporary = crate::managed_process::external_process_path(&temporary);
         command
-            .env("TMPDIR", &temporary)
-            .env("TEMP", &temporary)
-            .env("TMP", &temporary);
+            .env("TMPDIR", &process_temporary)
+            .env("TEMP", &process_temporary)
+            .env("TMP", &process_temporary);
     }
 }
 
@@ -1275,6 +1307,51 @@ mod tests {
             variables.get(OsStr::new("RUSTC_WORKSPACE_WRAPPER")),
             Some(&None)
         );
+    }
+
+    #[test]
+    fn rust_toolchain_environment_normalizes_windows_paths_for_child_processes() {
+        let environment = RustToolchainCommandEnvironment::new(
+            r"\\?\D:\Vapor\apps\vapor",
+            r"\\?\D:\Vapor\userdata",
+            r"\\?\D:\Vapor\tools\cargo\home",
+            r"\\?\D:\Vapor\tools\rustup\home",
+            "1.97.0-x86_64-pc-windows-gnu",
+            r"\\?\D:\Vapor\tools\rustup\home\toolchains\1.97.0\bin\rustc.exe",
+            r"\\?\D:\Vapor\tools\rustup\home\toolchains\1.97.0\bin\rustdoc.exe",
+        );
+        let mut command = Command::new("cargo.exe");
+        command.current_dir(r"\\?\D:\Vapor\sources\Vapor-Client");
+
+        environment.apply_to(&mut command);
+
+        assert_eq!(
+            command.get_current_dir(),
+            Some(std::path::Path::new(r"D:\Vapor\sources\Vapor-Client"))
+        );
+        for variable in [
+            "VAPOR_HOME",
+            "VAPOR_ROOT",
+            "CARGO_HOME",
+            "RUSTUP_HOME",
+            "RUSTC",
+            "RUSTDOC",
+            "CARGO_TARGET_DIR",
+            "TMPDIR",
+            "TEMP",
+            "TMP",
+        ] {
+            let value = command
+                .get_envs()
+                .find(|(name, _)| *name == variable)
+                .and_then(|(_, value)| value)
+                .expect("managed path is configured")
+                .to_string_lossy();
+            assert!(
+                !value.starts_with(r"\\?\"),
+                "{variable} must use a child-process-compatible path, got {value}"
+            );
+        }
     }
 
     #[test]
