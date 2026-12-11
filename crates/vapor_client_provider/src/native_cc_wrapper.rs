@@ -4,13 +4,10 @@ fn normalize_argument(argument: OsString) -> OsString {
     let Some(value) = argument.to_str() else {
         return argument;
     };
-    OsString::from(
-        value
-            .replace(r"\\?\UNC\", r"\\")
-            .replace(r"\\?\", ""),
-    )
+    OsString::from(value.replace(r"\\?\UNC\", r"\\").replace(r"\\?\", ""))
 }
 
+#[cfg(not(test))]
 fn main() {
     let Some(compiler) = env::var_os("VAPOR_NATIVE_C_COMPILER") else {
         eprintln!("Vapor native compiler wrapper is missing VAPOR_NATIVE_C_COMPILER");
