@@ -78,9 +78,17 @@ pub fn configure_linker_env(
         let compiler = llvm_mingw_clang(root);
         let archiver = llvm_mingw_bin(root).join(executable("x86_64-w64-mingw32-ar"));
         require_target_tools(target, &[&compiler, &archiver])?;
+        #[cfg(windows)]
+        let c_compiler = {
+            let wrapper = ensure_native_cc_wrapper(root, command)?;
+            command.env("VAPOR_NATIVE_C_COMPILER", &compiler);
+            wrapper
+        };
+        #[cfg(not(windows))]
+        let c_compiler = compiler.clone();
         command
             .env(cargo_linker_env(target), &compiler)
-            .env(cargo_compiler_env(target), &compiler)
+            .env(cargo_compiler_env(target), c_compiler)
             .env(cargo_archiver_env(target), archiver);
     } else if target == LINUX_GNU_TARGET && target != host_runtime_target() {
         let linker = zig_linker_path(root, target);
@@ -112,7 +120,7 @@ pub fn copy_windows_runtime_dlls(
         let source = source_directory.join(dll);
         if !source.is_file() {
             return Err(format!(
-                "cannot stage Windows runtime DLL '{dll}': missing {}\nhelp: run `vapor-installer dev-env install` to install Vapor-owned llvm-mingw",
+                "cannot stage Windows runtime DLL '{dll}': missing {}\nhelp: run vapor-installer dev-env install to install Vapor-owned llvm-mingw",
                 source.display()
             ));
         }
@@ -127,6 +135,67 @@ pub fn copy_windows_runtime_dlls(
         copied += 1;
     }
     Ok(copied)
+}
+
+#[cfg(windows)]
+fn ensure_native_cc_wrapper(root: &Path, command: &Command) -> Result<PathBuf, String> {
+    let rustc = command
+        .get_envs()
+        .find_map(|(name, value)| (name == "RUSTC").then_some(value).flatten())
+        .ok_or_else(|| {
+            "Vapor's managed Cargo command has no RUSTC path for its native compiler wrapper"
+                .to_owned()
+        })?;
+    let directory = root.join("tools/cross/bin");
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "failed to create Vapor's native compiler directory '{}': {error}",
+            directory.display()
+        )
+    })?;
+    let source = directory.join("vapor-cc.rs");
+    let wrapper = directory.join(executable("vapor-cc"));
+    let contents = include_str!("native_cc_wrapper.rs");
+    let source_changed = fs::read(&source).map_or(true, |current| current != contents.as_bytes());
+    if !source_changed && wrapper.is_file() {
+        return Ok(wrapper);
+    }
+    fs::write(&source, contents).map_err(|error| {
+        format!(
+            "failed to write Vapor's native compiler wrapper source '{}': {error}",
+            source.display()
+        )
+    })?;
+    let temporary = directory.join(format!("vapor-cc-{}.tmp.exe", std::process::id()));
+    let output = Command::new(rustc)
+        .arg("--edition=2021")
+        .arg(&source)
+        .arg("-o")
+        .arg(&temporary)
+        .output()
+        .map_err(|error| format!("failed to compile Vapor's native compiler wrapper: {error}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "failed to compile Vapor's native compiler wrapper with managed rustc:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    if wrapper.exists() {
+        fs::remove_file(&wrapper).map_err(|error| {
+            format!(
+                "failed to replace Vapor's native compiler wrapper '{}': {error}",
+                wrapper.display()
+            )
+        })?;
+    }
+    fs::rename(&temporary, &wrapper).map_err(|error| {
+        format!(
+            "failed to activate Vapor's native compiler wrapper '{}': {error}",
+            wrapper.display()
+        )
+    })?;
+    Ok(wrapper)
 }
 
 fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> {
@@ -145,7 +214,7 @@ fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "cannot build target {target}: Vapor User Data cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run `vapor-installer dev-env install`",
+            "cannot build target {target}: Vapor User Data cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run vapor-installer dev-env install",
             missing.join("\n  - ")
         ))
     }
@@ -225,7 +294,10 @@ mod tests {
         }
 
         fn executable(&self, relative: &str) -> PathBuf {
-            let path = self.0.join(relative);
+            let path = self
+                .0
+                .join(format!("{relative}{}", std::env::consts::EXE_SUFFIX));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, b"test tool").unwrap();
             #[cfg(unix)]
             {
@@ -245,11 +317,13 @@ mod tests {
     }
 
     #[test]
-    fn windows_gnu_target_uses_the_same_mingw_compiler_and_archiver() {
+    fn windows_gnu_target_uses_managed_mingw_compiler_and_archiver() {
         let root = TestRoot::new();
         let compiler = root.executable("tools/llvm-mingw/bin/x86_64-w64-mingw32-clang");
         let archiver = root.executable("tools/llvm-mingw/bin/x86_64-w64-mingw32-ar");
         let mut command = vapor_core::managed_process::background_command("cargo");
+        #[cfg(windows)]
+        command.env("RUSTC", "rustc");
 
         configure_linker_env(&mut command, &root.0, WINDOWS_GNU_TARGET).unwrap();
 
@@ -269,13 +343,26 @@ mod tests {
             )),
             Some(&compiler)
         );
+        #[cfg(not(windows))]
         assert_eq!(
             environment.get(&format!("CC_{WINDOWS_GNU_TARGET}")),
             Some(&compiler)
         );
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                environment.get(&format!("CC_{WINDOWS_GNU_TARGET}")),
+                Some(&root.0.join("tools/cross/bin/vapor-cc.exe"))
+            );
+            assert_eq!(environment.get("VAPOR_NATIVE_C_COMPILER"), Some(&compiler));
+        }
         assert_eq!(
             environment.get(&format!("AR_{WINDOWS_GNU_TARGET}")),
             Some(&archiver)
         );
     }
 }
+
+#[cfg(test)]
+#[path = "native_cc_wrapper.rs"]
+mod native_cc_wrapper_tests;
