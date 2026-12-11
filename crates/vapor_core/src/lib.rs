@@ -15,6 +15,8 @@ pub mod development;
 pub mod distribution;
 pub mod ecosystem;
 pub mod git_provider;
+pub mod git_push;
+pub mod git_workspace;
 pub mod host;
 pub mod ide;
 pub mod ide_host;

@@ -442,6 +442,7 @@ fn player_service_rejects_workspace_run_configuration_without_developer_setup() 
     let executable = service_executable();
     let state_directory = root.with_extension("state");
     let user_data_root = root.join("vapor-user-data");
+    fs::create_dir_all(&user_data_root).expect("create selected Vapor root");
     let mut client = Client::spawn_with_user_data_root(
         &executable,
         ClientHostConfig {

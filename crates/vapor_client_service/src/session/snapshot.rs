@@ -3,14 +3,14 @@
 use super::{
     ClientSession,
     catalog::catalog_projection,
-    default_superworkspace_path,
     operation_registry::OperationResourceKey,
     workshop::{workshop_batch_review_snapshot, workshop_review_snapshot},
 };
 use vapor_client_protocol::{
     ActionProfile, AvailableAction, CatalogAction, ClientAction, ClientSnapshot, CompositionAction,
-    DurableStateSnapshot, HostSummary, InstallationRoleSnapshot, InstallationState,
-    LocalCapability, SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkspaceAction,
+    DurableStateSnapshot, GitLocalChangesSnapshot, HostSummary, InstallationRoleSnapshot,
+    InstallationState, LocalCapability, SavedBranchTaskMergeSnapshot,
+    SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkspaceAction,
 };
 
 impl ClientSession {
@@ -22,6 +22,17 @@ impl ClientSession {
                 .then(|| "A Library refresh is already running.".to_owned()),
         )];
         available_actions.extend([
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::RefreshSuperworkspaceGitState),
+                !self.bootstrap.fixture_mode && self.operation_registry.is_empty(),
+                if self.bootstrap.fixture_mode {
+                    Some("Unavailable in fixture mode.".to_owned())
+                } else if !self.operation_registry.is_empty() {
+                    Some("Wait for the active Vapor operation to finish first.".to_owned())
+                } else {
+                    None
+                },
+            ),
             AvailableAction::from_action(
                 &ClientAction::Workspace(WorkspaceAction::InitializeSuperworkspace),
                 !self.bootstrap.fixture_mode,
@@ -212,7 +223,136 @@ impl ClientSession {
         } else {
             None
         };
+        let branch_action_reason = if self.bootstrap.fixture_mode {
+            Some("Unavailable in fixture mode.".to_owned())
+        } else if installation_role.role != "developer" {
+            Some("Developer setup is required to change source branches.".to_owned())
+        } else if !installation_role.developer_tools_ready() {
+            Some(
+                "Developer setup is incomplete. Repair it before changing source branches."
+                    .to_owned(),
+            )
+        } else if !self.operation_registry.is_empty() {
+            Some("Wait for the active Vapor operation to finish first.".to_owned())
+        } else {
+            None
+        };
         available_actions.extend([
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::CreateLocalBranch {
+                    repository_name: String::new(),
+                    branch: String::new(),
+                    from: None,
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::InspectGitDiff {
+                    repository_name: String::new(),
+                    staged: false,
+                    paths: Vec::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::StageGitPaths {
+                    repository_name: String::new(),
+                    paths: Vec::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::UnstageGitPaths {
+                    repository_name: String::new(),
+                    paths: Vec::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::CommitGitPaths {
+                    repository_name: String::new(),
+                    message: String::new(),
+                    paths: Vec::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::PreviewBranchPush {
+                    repository_name: String::new(),
+                    remote: String::new(),
+                    destination_branch: String::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::ConfirmBranchPush {
+                    repository_name: String::new(),
+                    remote: String::new(),
+                    destination_branch: String::new(),
+                    confirmation_token: String::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::CheckoutLocalBranch {
+                    repository_name: String::new(),
+                    branch: String::new(),
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+                    repository_name: String::new(),
+                    path: String::new(),
+                    choice: vapor_client_domain::GitConflictChoice::Ours,
+                }),
+                branch_action_reason.is_none(),
+                branch_action_reason.clone(),
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+                    task_id: String::new(),
+                    repository_name: String::new(),
+                }),
+                !self.bootstrap.fixture_mode
+                    && self.operation_registry.is_empty()
+                    && self.bootstrap.state_directory.is_some(),
+                if self.bootstrap.fixture_mode {
+                    Some("Unavailable in fixture mode.".to_owned())
+                } else if !self.operation_registry.is_empty() {
+                    Some("Wait for the active Vapor operation to finish first.".to_owned())
+                } else if self.bootstrap.state_directory.is_none() {
+                    Some("Vapor state storage is not configured for this session.".to_owned())
+                } else {
+                    None
+                },
+            ),
+            AvailableAction::from_action(
+                &ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+                    task_id: String::new(),
+                    repository_name: String::new(),
+                }),
+                !self.bootstrap.fixture_mode
+                    && self.operation_registry.is_empty()
+                    && self.bootstrap.state_directory.is_some(),
+                if self.bootstrap.fixture_mode {
+                    Some("Unavailable in fixture mode.".to_owned())
+                } else if !self.operation_registry.is_empty() {
+                    Some("Wait for the active Vapor operation to finish first.".to_owned())
+                } else if self.bootstrap.state_directory.is_none() {
+                    Some("Vapor state storage is not configured for this session.".to_owned())
+                } else {
+                    None
+                },
+            ),
             AvailableAction::from_action(
                 &ClientAction::Composition(CompositionAction::Install {
                     composition_id: String::new(),
@@ -383,29 +523,165 @@ impl ClientSession {
             }
         };
         let is_configured = configured.is_some();
-        let root = configured.or_else(default_superworkspace_path);
+        let root = configured.or_else(|| installation.superworkspace_root().ok());
         let Some(root) = root else {
             return SuperworkspaceSnapshot {
                 status: "unavailable".to_owned(),
-                error: Some("Your home folder could not be resolved.".to_owned()),
+                error: Some("Choose a Vapor root and set up its sources folder first.".to_owned()),
                 ..SuperworkspaceSnapshot::default()
             };
         };
         let mut snapshot = SuperworkspaceSnapshot {
             status: "not-initialized".to_owned(),
             root: Some(root.display().to_string()),
+            git_diff_preview: self.superworkspace_git_diff_preview.clone(),
+            git_push_preview: self.superworkspace_git_push_preview.clone(),
             ..SuperworkspaceSnapshot::default()
         };
         match vapor_core::VaporSuperworkspace::discover_from(&root) {
             Ok(discovered) if discovered.root == root => {
                 snapshot.status = "ready".to_owned();
+                let git_provider = vapor_core::git_provider::resolve();
                 snapshot.repositories = discovered
                     .repositories
                     .into_iter()
-                    .map(|repository| SuperworkspaceRepositorySnapshot {
-                        name: repository.name,
-                        root: repository.root.display().to_string(),
-                        kind: repository.kind.to_string(),
+                    .map(|repository| {
+                        let (current_branch, local_branches, remote_tracking_branches, git_error) =
+                            match &git_provider {
+                                Ok(git) => match vapor_core::git_workspace::inspect_branch_refs(
+                                    git,
+                                    &repository.root,
+                                ) {
+                                    Ok(inventory) => (
+                                        inventory.current,
+                                        inventory.local,
+                                        inventory.remote_tracking,
+                                        None,
+                                    ),
+                                    Err(error) => (None, Vec::new(), Vec::new(), Some(error)),
+                                },
+                                Err(error) => (None, Vec::new(), Vec::new(), Some(error.clone())),
+                            };
+                        let mut local_changes = match &git_provider {
+                            Ok(git) => match vapor_core::git_workspace::inspect_local_changes(
+                                git,
+                                &repository.root,
+                            ) {
+                                Ok(changes) => GitLocalChangesSnapshot {
+                                    staged: changes.staged,
+                                    unstaged: changes.unstaged,
+                                    untracked: changes.untracked,
+                                    conflicted: changes.conflicted,
+                                    conflict_details: Vec::new(),
+                                    conflict_inspection_error: None,
+                                    branch_task_merge: None,
+                                    paths: changes
+                                        .paths
+                                        .into_iter()
+                                        .map(|path| vapor_client_protocol::GitChangePathSnapshot {
+                                            id: path.id,
+                                            display: path.display,
+                                            pathspecs: path.pathspecs,
+                                            selectable: path.selectable,
+                                            staged: path.staged,
+                                            unstaged: path.unstaged,
+                                            untracked: path.untracked,
+                                            conflicted: path.conflicted,
+                                        })
+                                        .collect(),
+                                    error: None,
+                                },
+                                Err(error) => GitLocalChangesSnapshot {
+                                    error: Some(error),
+                                    ..GitLocalChangesSnapshot::default()
+                                },
+                            },
+                            Err(error) => GitLocalChangesSnapshot {
+                                error: Some(error.clone()),
+                                ..GitLocalChangesSnapshot::default()
+                            },
+                        };
+                        if local_changes.error.is_none() {
+                            if let (Ok(git), Some(state_dir)) =
+                                (&git_provider, self.bootstrap.state_directory.as_deref())
+                            {
+                                match vapor_core::git_workspace::find_matching_task_merge(
+                                    git,
+                                    &repository.root,
+                                    state_dir,
+                                    &repository.name,
+                                ) {
+                                    Ok(Some((task_id, link))) => {
+                                        local_changes.branch_task_merge =
+                                            Some(SavedBranchTaskMergeSnapshot {
+                                                task_id,
+                                                branch: link.branch,
+                                                base_branch: link.base_branch,
+                                                base_commit: link.base_commit,
+                                            });
+                                    }
+                                    Ok(None) => {}
+                                    Err(error) => {
+                                        local_changes.conflict_inspection_error = Some(error)
+                                    }
+                                }
+                            }
+                        }
+                        if local_changes.error.is_none() && !local_changes.conflicted.is_empty() {
+                            match &git_provider {
+                                Ok(git) => {
+                                    match vapor_core::git_workspace::inspect_merge_conflicts(
+                                        git,
+                                        &repository.root,
+                                    ) {
+                                        Ok(conflicts) => {
+                                            local_changes.conflict_details = conflicts
+                                                .into_iter()
+                                                .map(|conflict| {
+                                                    let side = |side: Option<vapor_core::git_workspace::GitConflictSidePreview>| {
+                                                        side.map(|side| {
+                                                            vapor_client_protocol::GitConflictSideSnapshot {
+                                                                kind: match side.kind {
+                                                                    vapor_core::git_workspace::GitConflictSideKind::Blob => vapor_client_protocol::GitConflictSideKindSnapshot::Blob,
+                                                                    vapor_core::git_workspace::GitConflictSideKind::SubmoduleCommit => vapor_client_protocol::GitConflictSideKindSnapshot::SubmoduleCommit,
+                                                                },
+                                                                text: side.text,
+                                                                byte_len: side.byte_len,
+                                                                binary: side.binary,
+                                                                too_large: side.too_large,
+                                                                object_id: side.object_id,
+                                                            }
+                                                        })
+                                                    };
+                                                    vapor_client_protocol::GitMergeConflictSnapshot {
+                                                        path: conflict.path,
+                                                        base: side(conflict.base),
+                                                        ours: side(conflict.ours),
+                                                        theirs: side(conflict.theirs),
+                                                    }
+                                                })
+                                                .collect();
+                                        }
+                                        Err(error) => {
+                                            local_changes.conflict_inspection_error = Some(error)
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    local_changes.conflict_inspection_error = Some(error.clone())
+                                }
+                            }
+                        }
+                        SuperworkspaceRepositorySnapshot {
+                            name: repository.name,
+                            root: repository.root.display().to_string(),
+                            kind: repository.kind.to_string(),
+                            current_branch,
+                            local_branches,
+                            remote_tracking_branches,
+                            git_error,
+                            local_changes,
+                        }
                     })
                     .collect();
                 snapshot.available_repositories = self

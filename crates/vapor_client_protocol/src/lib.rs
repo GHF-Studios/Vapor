@@ -17,9 +17,9 @@ pub use language_server::{LanguageServerDiagnostics, parse_publish_diagnostics};
 
 pub use action::{
     AuthoringAction, CatalogAction, ClientAction, CompositionAction, CompositionDependency,
-    DeveloperAction, LanguageServerAction, LibraryAction, PublishingAction, SessionAction,
-    WorkshopAction, WorkshopMetadataDraft, WorkspaceAction, WorkspaceProjectSelection,
-    WorkspaceToolOperation,
+    DeveloperAction, GitConflictChoice, LanguageServerAction, LibraryAction, PublishingAction,
+    SessionAction, WorkshopAction, WorkshopMetadataDraft, WorkspaceAction,
+    WorkspaceProjectSelection, WorkspaceToolOperation,
 };
 pub use composition::{
     COMPOSITION_SCHEMA_VERSION, Composition, CompositionDocument, ContentReference,
@@ -45,16 +45,18 @@ pub use state::{
     CatalogConflict, CatalogDependency, CatalogEntry, CatalogItemAction, CatalogItemRole,
     CatalogLocation, CatalogLocationKind, ClientEvent, ClientRevision, ClientSnapshot,
     CompositionPreviewDependency, CompositionPreviewNode, CompositionPreviewSnapshot,
-    CompositionPreviewSource, DevelopmentSessionSnapshot, DurableStateSnapshot, HostSummary,
-    InstallationRoleSnapshot, LanguageServerStatus, OperationEvent, OperationOutputEvent,
-    OperationOutputStream, OperationPhase, OperationStatus, OperationSummary,
-    ProfileReportSnapshot, ProfileTraceSnapshot, ProfileZoneSnapshot, SourceMetadataRepairAction,
-    SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkshopAcquisitionBatchSnapshot,
-    WorkshopAcquisitionSnapshot, WorkshopBatchReviewSnapshot, WorkshopItemSnapshot,
-    WorkshopPackagePreviewSnapshot, WorkshopReviewItemSnapshot, WorkshopReviewSnapshot,
-    WorkshopSearchSnapshot, WorkshopSnapshot, WorkshopSubscriptionSnapshot,
-    WorkspaceContentSnapshot, WorkspaceFileResult, WorkspaceProjectCandidate,
-    WorkspaceSourceProject, WorkspaceWorkshopPolicy,
+    CompositionPreviewSource, DevelopmentSessionSnapshot, DurableStateSnapshot,
+    GitChangePathSnapshot, GitConflictSideKindSnapshot, GitConflictSideSnapshot,
+    GitDiffPreviewSnapshot, GitLocalChangesSnapshot, GitMergeConflictSnapshot,
+    GitPushPreviewSnapshot, HostSummary, InstallationRoleSnapshot, LanguageServerStatus,
+    OperationEvent, OperationOutputEvent, OperationOutputStream, OperationPhase, OperationStatus,
+    OperationSummary, ProfileReportSnapshot, ProfileTraceSnapshot, ProfileZoneSnapshot,
+    SavedBranchTaskMergeSnapshot, SourceMetadataRepairAction, SuperworkspaceRepositorySnapshot,
+    SuperworkspaceSnapshot, WorkshopAcquisitionBatchSnapshot, WorkshopAcquisitionSnapshot,
+    WorkshopBatchReviewSnapshot, WorkshopItemSnapshot, WorkshopPackagePreviewSnapshot,
+    WorkshopReviewItemSnapshot, WorkshopReviewSnapshot, WorkshopSearchSnapshot, WorkshopSnapshot,
+    WorkshopSubscriptionSnapshot, WorkspaceContentSnapshot, WorkspaceFileResult,
+    WorkspaceProjectCandidate, WorkspaceSourceProject, WorkspaceWorkshopPolicy,
 };
 
 /// Maximum serialized service protocol frame, including no line terminator.
@@ -199,6 +201,19 @@ mod tests {
             ClientAction::Workspace(WorkspaceAction::Discover { root: ".".into() }),
             ClientAction::Workspace(WorkspaceAction::DiscoverWorkspace { root: ".".into() }),
             ClientAction::Workspace(WorkspaceAction::Open { root: ".".into() }),
+            ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+                repository_name: "Vapor".into(),
+                path: "src/lib.rs".into(),
+                choice: GitConflictChoice::Theirs,
+            }),
+            ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+                task_id: "release-flow".into(),
+                repository_name: "Vapor".into(),
+            }),
+            ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+                task_id: "release-flow".into(),
+                repository_name: "Vapor".into(),
+            }),
             ClientAction::LanguageServer(LanguageServerAction::Start {
                 workspace_root: "/work".into(),
             }),
@@ -407,7 +422,7 @@ mod tests {
         ];
         assert_eq!(
             actions.len(),
-            95,
+            98,
             "update this catalog when adding/removing action variants"
         );
         for action in actions {

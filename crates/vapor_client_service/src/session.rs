@@ -6,6 +6,7 @@ use crate::{
 mod authoring;
 mod catalog;
 mod composition;
+mod git;
 mod library;
 mod operation_registry;
 mod publishing;
@@ -178,6 +179,9 @@ pub struct ClientSession {
     pending_catalog_refresh: bool,
     pending_workspace_discovery: bool,
     composition_preview: Option<vapor_client_protocol::CompositionPreviewSnapshot>,
+    superworkspace_git_diff_preview: Option<vapor_client_protocol::GitDiffPreviewSnapshot>,
+    superworkspace_git_push_preview: Option<vapor_client_protocol::GitPushPreviewSnapshot>,
+    pending_git_push_preview: Option<vapor_core::git_push::GitPushPreview>,
     workshop: WorkshopSnapshot,
     workshop_review: Option<WorkshopReviewState>,
     workshop_batch_review: Option<WorkshopBatchReviewState>,
@@ -207,6 +211,7 @@ enum BackgroundOperationMessage {
     CompleteWorkspaceDiscovery(Box<WorkspaceDiscoveryCompletion>),
     CompleteProfileAnalysis(Box<ProfileAnalysisCompletion>),
     CompleteRoleTransition(Box<RoleTransitionCompletion>),
+    CompleteGitPush(Box<GitPushOperationCompletion>),
 }
 
 impl BackgroundOperationMessage {
@@ -224,6 +229,7 @@ impl BackgroundOperationMessage {
             Self::CompleteWorkspaceDiscovery(completion) => Some(&completion.id),
             Self::CompleteProfileAnalysis(completion) => Some(&completion.id),
             Self::CompleteRoleTransition(completion) => Some(&completion.id),
+            Self::CompleteGitPush(completion) => Some(&completion.id),
         }
     }
 }
@@ -272,6 +278,16 @@ struct ProfileAnalysisCompletion {
 struct RoleTransitionCompletion {
     id: String,
     result: Result<String, String>,
+}
+
+struct GitPushOperationCompletion {
+    id: String,
+    result: GitPushOperationResult,
+}
+
+enum GitPushOperationResult {
+    Preview(Result<vapor_core::git_push::GitPushPreview, String>),
+    Confirm(Result<bool, String>),
 }
 
 struct CompositionOperationCompletion {
@@ -646,6 +662,9 @@ impl ClientSession {
             pending_catalog_refresh: false,
             pending_workspace_discovery: false,
             composition_preview: None,
+            superworkspace_git_diff_preview: None,
+            superworkspace_git_push_preview: None,
+            pending_git_push_preview: None,
             workshop: WorkshopSnapshot::default(),
             workshop_review: None,
             workshop_batch_review: None,
@@ -973,6 +992,341 @@ impl ClientSession {
                         error = Some(operation_error);
                     }
                 },
+                ClientAction::Workspace(WorkspaceAction::RefreshSuperworkspaceGitState) => {
+                    if self.bootstrap.fixture_mode {
+                        response_kind = ClientResponseKind::Rejected;
+                        error = Some(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot inspect real Superworkspace Git state."
+                                    .to_owned(),
+                            retryable: false,
+                        });
+                    } else if !self.operation_registry.is_empty() {
+                        response_kind = ClientResponseKind::Rejected;
+                        error = Some(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before refreshing Git state.".to_owned(),
+                            retryable: true,
+                        });
+                    } else {
+                        self.superworkspace_git_diff_preview = None;
+                        self.revision.0 = self.revision.0.saturating_add(1);
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::InspectGitDiff {
+                    repository_name,
+                    staged,
+                    paths,
+                }) => {
+                    self.superworkspace_git_diff_preview = None;
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot inspect real Superworkspace Git diffs."
+                                    .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before inspecting Git diffs.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        inspect_superworkspace_diff(&repository_name, staged, &paths)
+                    };
+                    match result {
+                        Ok(preview) => {
+                            self.superworkspace_git_diff_preview = Some(preview);
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::StageGitPaths {
+                    repository_name,
+                    paths,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot change real Superworkspace Git state."
+                                    .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before staging Git paths.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        stage_superworkspace_git_paths(&repository_name, &paths)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::UnstageGitPaths {
+                    repository_name,
+                    paths,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot change real Superworkspace Git state."
+                                    .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before unstaging Git paths.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        unstage_superworkspace_git_paths(&repository_name, &paths)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+                    repository_name,
+                    path,
+                    choice,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot change real Superworkspace Git state."
+                                    .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before resolving Git conflicts.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        resolve_superworkspace_git_conflict(&repository_name, &path, choice)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+                    task_id,
+                    repository_name,
+                }) => {
+                    let result = if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before continuing the merge.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        self.continue_branch_task_merge(&task_id, &repository_name)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+                    task_id,
+                    repository_name,
+                }) => {
+                    let result = if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before aborting the merge.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        self.abort_branch_task_merge(&task_id, &repository_name)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::CommitGitPaths {
+                    repository_name,
+                    message,
+                    paths,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message:
+                                "Fixture sessions cannot change real Superworkspace Git state."
+                                    .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before committing Git paths.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        commit_superworkspace_git_paths(&repository_name, &message, &paths)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::PreviewBranchPush {
+                    repository_name,
+                    remote,
+                    destination_branch,
+                }) => match self.start_branch_push_preview(
+                    repository_name,
+                    remote,
+                    destination_branch,
+                ) {
+                    Ok(()) => {
+                        response_kind = ClientResponseKind::OperationAccepted;
+                        self.revision.0 = self.revision.0.saturating_add(1);
+                    }
+                    Err(operation_error) => {
+                        response_kind = ClientResponseKind::Rejected;
+                        error = Some(operation_error);
+                    }
+                },
+                ClientAction::Workspace(WorkspaceAction::ConfirmBranchPush {
+                    repository_name,
+                    remote,
+                    destination_branch,
+                    confirmation_token,
+                }) => match self.start_branch_push_confirmation(
+                    repository_name,
+                    remote,
+                    destination_branch,
+                    confirmation_token,
+                ) {
+                    Ok(()) => {
+                        response_kind = ClientResponseKind::OperationAccepted;
+                        self.revision.0 = self.revision.0.saturating_add(1);
+                    }
+                    Err(operation_error) => {
+                        response_kind = ClientResponseKind::Rejected;
+                        error = Some(operation_error);
+                    }
+                },
+                ClientAction::Workspace(WorkspaceAction::CreateLocalBranch {
+                    repository_name,
+                    branch,
+                    from,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Fixture sessions cannot change real Superworkspace branches."
+                                .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before changing branches.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        create_superworkspace_branch(&repository_name, &branch, from.as_deref())
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
+                ClientAction::Workspace(WorkspaceAction::CheckoutLocalBranch {
+                    repository_name,
+                    branch,
+                }) => {
+                    let result = if self.bootstrap.fixture_mode {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Fixture sessions cannot change real Superworkspace branches."
+                                .to_owned(),
+                            retryable: false,
+                        })
+                    } else if !self.operation_registry.is_empty() {
+                        Err(ServiceError {
+                            code: ServiceErrorCode::ActionUnavailable,
+                            message: "Wait for the active Vapor operation to finish before changing branches.".to_owned(),
+                            retryable: true,
+                        })
+                    } else {
+                        checkout_superworkspace_branch(&repository_name, &branch)
+                    };
+                    match result {
+                        Ok(()) => {
+                            self.superworkspace_git_diff_preview = None;
+                            self.revision.0 = self.revision.0.saturating_add(1);
+                        }
+                        Err(operation_error) => {
+                            response_kind = ClientResponseKind::Rejected;
+                            error = Some(operation_error);
+                        }
+                    }
+                }
                 ClientAction::Workspace(vapor_client_protocol::WorkspaceAction::Open { root }) => {
                     let requested = PathBuf::from(&root);
                     if self.bootstrap.fixture_mode
@@ -1949,6 +2303,9 @@ impl ClientSession {
                 BackgroundOperationMessage::CompleteRoleTransition(completion) => {
                     self.apply_role_transition_completion(*completion);
                 }
+                BackgroundOperationMessage::CompleteGitPush(completion) => {
+                    self.apply_git_push_completion(*completion);
+                }
             }
         }
     }
@@ -2222,13 +2579,6 @@ fn is_installed_application_root(root: &Path) -> bool {
     root.join("App.vapor.toml").is_file() && !root.join("Workspace.vapor.toml").is_file()
 }
 
-fn default_superworkspace_path() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .map(|home| home.join("Vapor"))
-}
-
 fn configured_superworkspace_root() -> Result<PathBuf, String> {
     let installation =
         vapor_core::VaporInstallation::discover().map_err(|error| error.to_string())?;
@@ -2236,8 +2586,8 @@ fn configured_superworkspace_root() -> Result<PathBuf, String> {
         .map_err(|error| error.to_string())?
         .superworkspace;
     let root = configured
-        .or_else(default_superworkspace_path)
-        .ok_or_else(|| "Your home folder could not be resolved.".to_owned())?;
+        .or_else(|| installation.superworkspace_root().ok())
+        .ok_or_else(|| "Choose a Vapor root and set up its sources folder first.".to_owned())?;
     let discovered = vapor_core::VaporSuperworkspace::discover_from(&root)
         .map_err(|_| "Set up the Vapor source folder before finding repositories.".to_owned())?;
     if discovered.root != root {
@@ -2247,6 +2597,169 @@ fn configured_superworkspace_root() -> Result<PathBuf, String> {
         ));
     }
     Ok(root)
+}
+
+fn create_superworkspace_branch(
+    repository_name: &str,
+    branch: &str,
+    from: Option<&str>,
+) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    vapor_core::git_workspace::create_local_branch(&git, &repository_root, branch, from)
+        .map(|_| ())
+        .map_err(|message| ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        })
+}
+
+fn checkout_superworkspace_branch(repository_name: &str, branch: &str) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    vapor_core::git_workspace::checkout_local_branch(&git, &repository_root, branch)
+        .map(|_| ())
+        .map_err(|message| ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        })
+}
+
+fn inspect_superworkspace_diff(
+    repository_name: &str,
+    staged: bool,
+    paths: &[String],
+) -> Result<vapor_client_protocol::GitDiffPreviewSnapshot, ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    let scope = if staged {
+        vapor_core::git_workspace::GitDiffScope::Staged
+    } else {
+        vapor_core::git_workspace::GitDiffScope::Unstaged
+    };
+    let preview = vapor_core::git_workspace::inspect_diff(&git, &repository_root, scope, paths)
+        .map_err(|message| ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        })?;
+    Ok(vapor_client_protocol::GitDiffPreviewSnapshot {
+        repository_name: repository_name.to_owned(),
+        staged,
+        paths: paths.to_vec(),
+        patch: preview.patch,
+        truncated: preview.truncated,
+    })
+}
+
+fn stage_superworkspace_git_paths(
+    repository_name: &str,
+    paths: &[String],
+) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    vapor_core::git_workspace::stage_paths(&git, &repository_root, paths).map_err(|message| {
+        ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        }
+    })
+}
+
+fn unstage_superworkspace_git_paths(
+    repository_name: &str,
+    paths: &[String],
+) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    vapor_core::git_workspace::unstage_paths(&git, &repository_root, paths).map_err(|message| {
+        ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        }
+    })
+}
+
+fn resolve_superworkspace_git_conflict(
+    repository_name: &str,
+    path: &str,
+    choice: vapor_client_domain::GitConflictChoice,
+) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    let choice = match choice {
+        vapor_client_domain::GitConflictChoice::Ours => {
+            vapor_core::git_workspace::GitConflictChoice::Ours
+        }
+        vapor_client_domain::GitConflictChoice::Theirs => {
+            vapor_core::git_workspace::GitConflictChoice::Theirs
+        }
+    };
+    vapor_core::git_workspace::resolve_merge_conflict(&git, &repository_root, path, choice).map_err(
+        |message| ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        },
+    )
+}
+
+fn commit_superworkspace_git_paths(
+    repository_name: &str,
+    message: &str,
+    paths: &[String],
+) -> Result<(), ServiceError> {
+    let (repository_root, git) = resolve_superworkspace_repository(repository_name)?;
+    vapor_core::git_workspace::commit_paths(&git, &repository_root, message, paths).map_err(
+        |message| ServiceError {
+            code: ServiceErrorCode::InvalidRequest,
+            message,
+            retryable: false,
+        },
+    )
+}
+
+fn resolve_superworkspace_repository(
+    repository_name: &str,
+) -> Result<(PathBuf, vapor_core::git_provider::GitProvider), ServiceError> {
+    if repository_name.trim().is_empty() || repository_name.len() > 128 {
+        return Err(invalid_client_action_request(
+            "Choose a valid registered source repository.",
+        ));
+    }
+    let root = configured_superworkspace_root().map_err(|message| ServiceError {
+        code: ServiceErrorCode::ActionUnavailable,
+        message,
+        retryable: true,
+    })?;
+    let superworkspace =
+        vapor_core::VaporSuperworkspace::discover_from(&root).map_err(|error| ServiceError {
+            code: ServiceErrorCode::ActionUnavailable,
+            message: format!("Could not inspect the registered Vapor sources: {error}"),
+            retryable: true,
+        })?;
+    let matches = superworkspace
+        .repositories
+        .iter()
+        .filter(|repository| repository.name == repository_name)
+        .collect::<Vec<_>>();
+    let repository = match matches.as_slice() {
+        [repository] => *repository,
+        [] => {
+            return Err(invalid_client_action_request(
+                "That repository is not registered in the Vapor Superworkspace.",
+            ));
+        }
+        _ => {
+            return Err(invalid_client_action_request(
+                "The repository name is ambiguous in the Vapor Superworkspace.",
+            ));
+        }
+    };
+    let git = vapor_core::git_provider::resolve().map_err(|error| ServiceError {
+        code: ServiceErrorCode::ProviderFailure,
+        message: format!("Could not resolve system Git: {error}"),
+        retryable: true,
+    })?;
+    Ok((repository.root.clone(), git))
 }
 
 pub(super) fn invalid_client_action_request(message: &str) -> ServiceError {
@@ -4170,6 +4683,59 @@ mod tests {
     }
 
     #[test]
+    fn fixture_mode_refuses_real_superworkspace_diff_previews() {
+        let mut session = ClientSession::new(ClientHostConfig {
+            application_executable: PathBuf::from("/app/bin/vapor-gui"),
+            workshop_app_id: None,
+            workspace_root: None,
+            active_composition_id: None,
+            fixture_mode: true,
+            legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
+            state_directory: None,
+        });
+
+        let response = session.dispatch(request(
+            Some(0),
+            ClientAction::Workspace(WorkspaceAction::InspectGitDiff {
+                repository_name: "Vapor".to_owned(),
+                staged: false,
+                paths: Vec::new(),
+            }),
+        ));
+
+        assert_eq!(response.kind, ClientResponseKind::Rejected);
+        assert_eq!(
+            response.error.expect("fixture boundary error").code,
+            ServiceErrorCode::ActionUnavailable
+        );
+        assert!(response.snapshot.superworkspace.git_diff_preview.is_none());
+    }
+
+    #[test]
+    fn fixture_mode_refuses_saved_task_merge_continue_and_abort() {
+        let mut session = session();
+        for action in [
+            ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+                task_id: "task-1".to_owned(),
+                repository_name: "Vapor/Core".to_owned(),
+            }),
+            ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+                task_id: "task-1".to_owned(),
+                repository_name: "Vapor/Core".to_owned(),
+            }),
+        ] {
+            let response = session.dispatch(request(Some(0), action));
+
+            assert_eq!(response.kind, ClientResponseKind::Rejected);
+            assert_eq!(response.revision, ClientRevision(0));
+            assert_eq!(
+                response.error.expect("fixture boundary error").code,
+                ServiceErrorCode::ActionUnavailable
+            );
+        }
+    }
+
+    #[test]
     fn fixture_mode_refuses_registry_and_authoring_operations() {
         let root = fixture_temp_workspace("fixture-guarded-workspace");
         let mut session = ClientSession::new(ClientHostConfig {
@@ -4199,6 +4765,36 @@ mod tests {
         assert_eq!(registry.kind, ClientResponseKind::Rejected);
         assert_eq!(
             registry.error.expect("authoring boundary error").code,
+            ServiceErrorCode::ActionUnavailable
+        );
+
+        let branch_change = session.dispatch(request(
+            None,
+            ClientAction::Workspace(WorkspaceAction::CreateLocalBranch {
+                repository_name: "fixture".to_owned(),
+                branch: "feature/guarded".to_owned(),
+                from: None,
+            }),
+        ));
+        assert_eq!(branch_change.kind, ClientResponseKind::Rejected);
+        assert_eq!(
+            branch_change.error.expect("fixture branch guard").code,
+            ServiceErrorCode::ActionUnavailable
+        );
+        let conflict_resolution = session.dispatch(request(
+            None,
+            ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+                repository_name: "fixture".to_owned(),
+                path: "src/lib.rs".to_owned(),
+                choice: vapor_client_domain::GitConflictChoice::Theirs,
+            }),
+        ));
+        assert_eq!(conflict_resolution.kind, ClientResponseKind::Rejected);
+        assert_eq!(
+            conflict_resolution
+                .error
+                .expect("fixture conflict guard")
+                .code,
             ServiceErrorCode::ActionUnavailable
         );
         assert!(root.exists());
