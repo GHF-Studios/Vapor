@@ -21,9 +21,13 @@ impl ApplicationCargo {
     /// Discover the installed app's Cargo toolchain for this operation.
     pub fn discover(paths: &EnvironmentPaths) -> Result<Self, String> {
         let installation = paths.installation();
-        let cargo = installation
-            .try_bundled_cargo()?
-            .ok_or_else(|| "Vapor User Data has no managed Cargo executable".to_owned())?;
+        let cargo = installation.try_bundled_cargo()?.ok_or_else(|| {
+            format!(
+                "Vapor User Data at '{}' has no managed Cargo executable for app instance '{}'",
+                installation.user_data_root().display(),
+                installation.root().display(),
+            )
+        })?;
         let toolchain_bin = cargo
             .parent()
             .ok_or_else(|| format!("managed Cargo has no parent: {}", cargo.display()))?;
