@@ -24,7 +24,10 @@ pub fn rename_directory_noreplace(source: &Path, destination: &Path) -> io::Resu
     {
         use std::os::windows::ffi::OsStrExt;
 
-        #[link(name = "Kernel32")]
+        // llvm-mingw ships the import archive as `libkernel32.a`. Keep the
+        // name lowercase so case-sensitive hosts can resolve it while
+        // cross-linking Windows targets.
+        #[link(name = "kernel32")]
         unsafe extern "system" {
             fn MoveFileW(existing_name: *const u16, new_name: *const u16) -> i32;
         }
