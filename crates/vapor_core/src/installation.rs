@@ -86,7 +86,7 @@ impl fmt::Display for InstallationRootSource {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
             Self::Explicit => "explicit Vapor home",
-            Self::Environment => VAPOR_HOME_ENV,
+            Self::Environment => vapor_product_layout::VAPOR_ROOT_ENV,
             Self::Executable => "executable under Vapor home",
             Self::DefaultHome => "default Vapor home",
         })
@@ -871,12 +871,6 @@ impl VaporInstallation {
             let home = active_home_from_vapor_root(&root)?;
             let mut installation = Self::from_explicit_root(home)?;
             installation.root_source = root_source;
-            return Ok(installation);
-        }
-
-        if let Some(root) = explicit_vapor_home() {
-            let mut installation = Self::from_explicit_root(root)?;
-            installation.root_source = InstallationRootSource::Environment;
             return Ok(installation);
         }
 
@@ -2199,12 +2193,6 @@ fn find_prefixed_entry(root: &Path, prefix: &str) -> Result<Option<PathBuf>, Ins
     Ok(None)
 }
 
-fn explicit_vapor_home() -> Option<PathBuf> {
-    env::var_os(VAPOR_HOME_ENV)
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-}
-
 fn platform_home_root() -> Option<PathBuf> {
     vapor_product_layout::vapor_root()
 }
@@ -2402,7 +2390,7 @@ impl fmt::Display for InstallationError {
             ),
             Self::NotFound { executable } => write!(
                 formatter,
-                "no standalone Vapor home is active for `{}`; install Vapor or provide {VAPOR_HOME_ENV}",
+                "no selected Vapor root is available for `{}`; choose a root or launch Vapor from its marked installation",
                 executable.display()
             ),
             Self::HomeUnavailable => {

@@ -19,7 +19,7 @@ use std::{
     env, fs,
     path::{Path, PathBuf},
 };
-use vapor_core::{ManagedToolchain, VAPOR_HOME_ENV, VAPOR_PRODUCT_ROOT_ENV, VaporInstallation};
+use vapor_core::{ManagedToolchain, VAPOR_PRODUCT_ROOT_ENV, VaporInstallation};
 
 /// Conventional installation directory containing runtime libraries.
 pub const LIBRARY_DIR: &str = "lib";
@@ -40,9 +40,7 @@ impl EnvironmentPaths {
     pub fn discover_installation() -> Result<InstallationPaths, String> {
         let executable = env::current_exe()
             .map_err(|error| format!("failed to locate the running Vapor application: {error}"))?;
-        if env::var_os(VAPOR_HOME_ENV).is_some_and(|value| !value.is_empty())
-            || env::var_os(vapor_product_layout::VAPOR_ROOT_ENV)
-                .is_some_and(|value| !value.is_empty())
+        if env::var_os(vapor_product_layout::VAPOR_ROOT_ENV).is_some_and(|value| !value.is_empty())
             || vapor_product_layout::vapor_root_from_executable(&executable).is_some()
         {
             return InstallationPaths::from_application_executable(&executable);
@@ -182,14 +180,11 @@ impl InstallationPaths {
     /// guessing app-data locations or duplicating Vapor-home discovery.
     pub fn from_application_executable(executable: &Path) -> Result<Self, String> {
         let executable = canonical_file(executable, "Vapor application executable")?;
-        let home = env::var_os(VAPOR_HOME_ENV)
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from);
         let selected_root = env::var_os(vapor_product_layout::VAPOR_ROOT_ENV)
             .filter(|value| !value.is_empty())
             .map(PathBuf::from);
         let selected_root = selected_vapor_root_for_application(&executable, selected_root);
-        let root = application_home_for(&executable, home.as_deref(), selected_root.as_deref())?;
+        let root = application_home_for(&executable, selected_root.as_deref())?;
         Self::from_home(root, executable)
     }
 
@@ -373,13 +368,10 @@ impl InstallationPaths {
 /// Resolve the immutable application instance for a GUI/provider executable.
 ///
 /// `VAPOR_ROOT` is authoritative when present and selects its active release.
-/// `VAPOR_HOME` remains a compatibility override only when no root is selected.
-/// Otherwise, the root comes from the marker above the executable. No home-
-/// directory guess is made: the root is explicit or carried by the installation
-/// layout.
+/// Otherwise, the selected root comes from the marker above the executable.
+/// No prior home variable or home-directory guess participates in discovery.
 fn application_home_for(
     executable: &Path,
-    vapor_home: Option<&Path>,
     selected_root: Option<&Path>,
 ) -> Result<PathBuf, String> {
     let root = if let Some(root) = selected_root {
@@ -399,8 +391,6 @@ fn application_home_for(
             ));
         }
         root
-    } else if let Some(home) = vapor_home {
-        return Ok(home.to_path_buf());
     } else {
         vapor_product_layout::vapor_root_from_executable(executable).ok_or_else(|| {
             "could not identify the selected Vapor root; set VAPOR_ROOT or run Vapor from a marked installation".to_owned()
@@ -799,62 +789,42 @@ mod tests {
         let root = test_root("explicit-root");
         let (executable, release) = create_marked_application(&root);
 
-        let resolved = application_home_for(&executable, None, Some(&root))
-            .expect("resolve explicit selected root");
+        let resolved =
+            application_home_for(&executable, Some(&root)).expect("resolve explicit selected root");
 
         assert_eq!(resolved, release);
         fs::remove_dir_all(root).expect("remove test root");
     }
 
     #[test]
-    fn application_discovery_prefers_explicit_root_over_legacy_home_override() {
-        let selected_root = test_root("selected-root-over-legacy-home");
+    fn application_discovery_prefers_explicit_root_over_executable_root() {
+        let selected_root = test_root("explicit-root-over-executable-root");
         let (_selected_executable, selected_release) = create_marked_application(&selected_root);
-        let legacy_root = test_root("legacy-home-override");
-        let (_legacy_executable, legacy_release) = create_marked_application(&legacy_root);
+        let executable_root = test_root("other-executable-root");
+        let (_other_executable, executable_release) = create_marked_application(&executable_root);
 
         let resolved = application_home_for(
-            &legacy_release.join("bin/target/vapor-gui"),
-            Some(&legacy_release),
+            &executable_release.join("bin/target/vapor-gui"),
             Some(&selected_root),
         )
-        .expect("explicit selected root must win over the legacy app-home override");
+        .expect("explicit selected root must win over the executable root");
 
         assert_eq!(resolved, selected_release);
         fs::remove_dir_all(selected_root).expect("remove selected root");
-        fs::remove_dir_all(legacy_root).expect("remove legacy root");
+        fs::remove_dir_all(executable_root).expect("remove other executable root");
     }
 
     #[test]
-    fn application_discovery_prefers_executable_root_over_legacy_home_override() {
-        let selected_root = test_root("executable-root-over-legacy-home");
-        let (executable, selected_release) = create_marked_application(&selected_root);
-        let legacy_root = test_root("legacy-home-for-executable-root");
-        let (_legacy_executable, legacy_release) = create_marked_application(&legacy_root);
-        let selected_root = selected_vapor_root_for_application(&executable, None);
-
-        let resolved =
-            application_home_for(&executable, Some(&legacy_release), selected_root.as_deref())
-                .expect("marked executable root must win over the legacy app-home override");
-
-        assert_eq!(resolved, selected_release);
-        fs::remove_dir_all(selected_root.expect("executable root discovered"))
-            .expect("remove selected root");
-        fs::remove_dir_all(legacy_root).expect("remove legacy root");
-    }
-
-    #[test]
-    fn application_discovery_keeps_legacy_home_compatibility_without_selected_root() {
-        let legacy_home = test_root("legacy-home-only").join("legacy-app");
-        let executable = test_root("unmarked-legacy-executable").join("vapor-gui");
+    fn application_discovery_rejects_unmarked_executable_without_selected_root() {
+        let executable = test_root("unmarked-executable-without-root").join("vapor-gui");
         fs::create_dir_all(executable.parent().expect("executable parent"))
             .expect("create executable parent");
         fs::write(&executable, "test executable").expect("write executable");
 
-        let resolved = application_home_for(&executable, Some(&legacy_home), None)
-            .expect("legacy VAPOR_HOME remains supported without a selected root");
+        let error = application_home_for(&executable, None)
+            .expect_err("an unmarked executable without a selected root must not be adopted");
 
-        assert_eq!(resolved, legacy_home);
+        assert!(error.contains("could not identify the selected Vapor root"));
         fs::remove_dir_all(executable.parent().expect("executable directory"))
             .expect("remove executable directory");
     }
@@ -864,8 +834,8 @@ mod tests {
         let root = test_root("marker-root");
         let (executable, release) = create_marked_application(&root);
 
-        let resolved = application_home_for(&executable, None, None)
-            .expect("resolve root from executable marker");
+        let resolved =
+            application_home_for(&executable, None).expect("resolve root from executable marker");
 
         assert_eq!(resolved, release);
         fs::remove_dir_all(root).expect("remove test root");
@@ -879,11 +849,11 @@ mod tests {
         fs::write(&executable, "test executable").expect("write executable");
 
         if let Some(selected_root) = selected_vapor_root_for_application(&executable, None) {
-            let resolved = application_home_for(&executable, None, Some(&selected_root))
+            let resolved = application_home_for(&executable, Some(&selected_root))
                 .expect("a marked ancestor is a valid selected Vapor root");
             assert!(resolved.starts_with(selected_root));
         } else {
-            let error = application_home_for(&executable, None, None)
+            let error = application_home_for(&executable, None)
                 .expect_err("unmarked executable has no selected root");
             assert!(error.contains("set VAPOR_ROOT"));
         }
