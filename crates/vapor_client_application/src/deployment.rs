@@ -12,6 +12,7 @@ pub fn deploy_application_with_context(
     workspace_root: &Path,
     target_triples: &[String],
     skip_documentation: bool,
+    release: bool,
     context: &vapor_core::OperationContext,
 ) -> Result<String, String> {
     if context.is_cancelled() {
@@ -28,11 +29,19 @@ pub fn deploy_application_with_context(
     let manifest = vapor_client_provider::workspace::WorkspaceManifest::load(&paths)?;
 
     context.set_phase(vapor_core::OperationPhase::Staging);
-    let promoted = vapor_client_provider::release::promotion::promote_for_targets(
-        &paths,
-        &manifest,
-        target_triples,
-    )?;
+    let promoted = if release {
+        vapor_client_provider::release::promotion::promote_release_for_targets(
+            &paths,
+            &manifest,
+            target_triples,
+        )?
+    } else {
+        vapor_client_provider::release::promotion::promote_for_targets(
+            &paths,
+            &manifest,
+            target_triples,
+        )?
+    };
     if context.is_cancelled() {
         return Err("deployment was cancelled after binary promotion".to_owned());
     }
@@ -56,8 +65,12 @@ pub fn deploy_application_with_context(
         |path| format!("documentation refreshed at {}", path.display()),
     );
     Ok(format!(
-        "Promoted {promoted} runtime artifact(s); {documentation_summary}; synchronized {} script(s), {} tool(s), {} SteamPipe template(s), and {} launch script(s).",
-        assets.scripts, assets.tools, assets.steam_templates, assets.launch_scripts
+        "Promoted {promoted} {profile} runtime artifact(s); {documentation_summary}; synchronized {} script(s), {} tool(s), {} SteamPipe template(s), and {} launch script(s).",
+        assets.scripts,
+        assets.tools,
+        assets.steam_templates,
+        assets.launch_scripts,
+        profile = if release { "release" } else { "debug" },
     ))
 }
 

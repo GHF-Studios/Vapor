@@ -98,9 +98,13 @@ fn promote_for_targets_in_profile(
         for binary in project.binaries() {
             for target in &targets {
                 let filename = target.binary_file_name(binary);
-                let source = target
-                    .build_output_root(output_root, project.name(), profile, build_output_layout)
-                    .join(&filename);
+                let source = target.build_output_file(
+                    output_root,
+                    project.name(),
+                    profile,
+                    &filename,
+                    build_output_layout,
+                );
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -132,9 +136,13 @@ fn promote_for_targets_in_profile(
         }
         for target in &targets {
             for library in project.libraries(target.triple()) {
-                let source = target
-                    .build_output_root(output_root, project.name(), profile, build_output_layout)
-                    .join(library);
+                let source = target.build_output_file(
+                    output_root,
+                    project.name(),
+                    profile,
+                    library,
+                    build_output_layout,
+                );
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -231,6 +239,32 @@ impl RuntimeTarget {
             BuildOutputLayout::HostDefault | BuildOutputLayout::ExplicitTarget => {
                 root.join(self.triple()).join(cargo_profile)
             }
+        }
+    }
+
+    fn build_output_file(
+        &self,
+        output: &Path,
+        project: &str,
+        profile: &str,
+        filename: &str,
+        layout: BuildOutputLayout,
+    ) -> PathBuf {
+        let explicit = self
+            .build_output_root(output, project, profile, BuildOutputLayout::ExplicitTarget)
+            .join(filename);
+        if matches!(layout, BuildOutputLayout::ExplicitTarget) || explicit.is_file() {
+            return explicit;
+        }
+
+        let implicit = self
+            .build_output_root(output, project, profile, BuildOutputLayout::HostDefault)
+            .join(filename);
+        if implicit.is_file() {
+            implicit
+        } else {
+            // Report the root-managed layout when neither candidate exists.
+            explicit
         }
     }
 
@@ -375,5 +409,55 @@ mod tests {
             ),
             Path::new("/vapor/user/output/dev/vapor/debug")
         );
+    }
+
+    #[test]
+    fn managed_host_artifact_is_preferred_over_implicit_cargo_layout() {
+        let target = RuntimeTarget::many(&[crate::host_runtime_target()])
+            .expect("host target")
+            .remove(0);
+        let output = std::env::temp_dir().join(format!(
+            "vapor-promotion-layout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let explicit = target
+            .build_output_root(
+                &output,
+                "vapor",
+                "release",
+                super::BuildOutputLayout::ExplicitTarget,
+            )
+            .join("vapor-ide-host");
+        let implicit = target
+            .build_output_root(
+                &output,
+                "vapor",
+                "release",
+                super::BuildOutputLayout::HostDefault,
+            )
+            .join("vapor-ide-host");
+        std::fs::create_dir_all(explicit.parent().expect("explicit parent"))
+            .expect("create explicit root");
+        std::fs::create_dir_all(implicit.parent().expect("implicit parent"))
+            .expect("create implicit root");
+        std::fs::write(&explicit, b"managed").expect("write explicit artifact");
+        std::fs::write(&implicit, b"implicit").expect("write implicit artifact");
+
+        assert_eq!(
+            target.build_output_file(
+                &output,
+                "vapor",
+                "release",
+                "vapor-ide-host",
+                super::BuildOutputLayout::HostDefault,
+            ),
+            explicit
+        );
+
+        std::fs::remove_dir_all(output).expect("remove temporary artifact roots");
     }
 }

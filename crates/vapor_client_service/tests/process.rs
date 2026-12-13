@@ -374,6 +374,7 @@ fn fixture_service_rejects_workspace_run_configuration_requests() {
             ClientAction::Workspace(WorkspaceAction::DeployApplication {
                 target_triples: vec![],
                 skip_documentation: true,
+                release: false,
             }),
             Some(client.latest_snapshot().revision),
         )

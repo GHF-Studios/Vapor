@@ -173,11 +173,13 @@ impl ClientSession {
             WorkspaceAction::DeployApplication {
                 target_triples,
                 skip_documentation,
+                release,
             } => {
                 super::validate_runtime_target_matrix(&target_triples)?;
                 WorkspaceOperationKind::DeployApplication {
                     target_triples,
                     skip_documentation,
+                    release,
                 }
             }
             WorkspaceAction::PackageApplication { target_triples } => {
@@ -817,11 +819,13 @@ fn execute_workspace_operation(
         WorkspaceOperationKind::DeployApplication {
             target_triples,
             skip_documentation,
+            release,
         } => vapor_client_application::deploy_application_with_context(
             executable,
             root,
             &target_triples,
             skip_documentation,
+            release,
             &context,
         )
         .map(WorkspaceOperationResult::CompletedWithSummary),

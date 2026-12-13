@@ -234,6 +234,7 @@ mod tests {
             ClientAction::Workspace(WorkspaceAction::DeployApplication {
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],
                 skip_documentation: true,
+                release: false,
             }),
             ClientAction::Workspace(WorkspaceAction::PackageApplication {
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],

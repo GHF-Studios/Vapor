@@ -432,6 +432,7 @@ enum WorkspaceOperationKind {
     DeployApplication {
         target_triples: Vec<String>,
         skip_documentation: bool,
+        release: bool,
     },
     PackageApplication {
         target_triples: Vec<String>,

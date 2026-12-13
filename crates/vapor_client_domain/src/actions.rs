@@ -170,6 +170,9 @@ pub enum WorkspaceAction {
         target_triples: Vec<String>,
         #[serde(default)]
         skip_documentation: bool,
+        /// Promote release-profile build outputs instead of debug-profile outputs.
+        #[serde(default)]
+        release: bool,
     },
     /// Build release outputs and stage the local first-party application package.
     PackageApplication {
