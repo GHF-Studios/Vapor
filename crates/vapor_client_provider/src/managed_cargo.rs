@@ -7,7 +7,7 @@ use std::{
 };
 use vapor_core::RustToolchainCommandEnvironment;
 
-/// Cargo from persistent Vapor User Data, with the app's pinned Rust environment.
+/// Cargo from persistent Vapor root, with the app's pinned Rust environment.
 ///
 /// Its output directory remains operation-owned: callers select the target
 /// directory that matches the workspace and build purpose.
@@ -23,8 +23,8 @@ impl ApplicationCargo {
         let installation = paths.installation();
         let cargo = installation.try_bundled_cargo()?.ok_or_else(|| {
             format!(
-                "Vapor User Data at '{}' has no managed Cargo executable for app instance '{}'",
-                installation.user_data_root().display(),
+                "Vapor root at '{}' has no managed Cargo executable for app instance '{}'",
+                installation.vapor_root().display(),
                 installation.root().display(),
             )
         })?;
@@ -45,7 +45,7 @@ impl ApplicationCargo {
             .ok_or_else(|| "managed Rust toolchain has no stable directory name".to_owned())?
             .to_os_string();
         let root = installation.root();
-        let tools_root = installation.user_data_root();
+        let tools_root = installation.vapor_root();
         let root_layout = vapor_core::VaporRootLayout::from_root(tools_root.to_path_buf());
         let environment = RustToolchainCommandEnvironment::new(
             root,

@@ -7,7 +7,7 @@
 
 use crate::{
     BuildToolchainStatus, ManagedToolchain, VaporInstallation, VaporRole,
-    product_layout::{StandaloneProductLayout, VaporUserDataLayout},
+    product_layout::{StandaloneProductLayout, VaporRootLayout},
     source::{self, SourceState},
     superworkspace::{SuperworkspaceRepositoryKind, VaporSuperworkspace},
 };
@@ -120,7 +120,7 @@ pub struct HostIdentity {
 pub struct SetupRoots {
     /// Root of the active immutable Vapor App Instance, not the Superworkspace.
     pub app_instance_root: PathBuf,
-    pub user_data: PathBuf,
+    pub vapor_root: PathBuf,
     pub state: PathBuf,
     pub superworkspace: Option<PathBuf>,
     pub sources: Option<PathBuf>,
@@ -268,13 +268,13 @@ impl SetupProfileError {
 pub fn inspect_developer_setup(
     installation: &VaporInstallation,
 ) -> Result<DeveloperSetupInventory, SetupProfileError> {
-    let user_data = installation.user_data_root();
-    let state_root = vapor_product_layout::state_root_for(&user_data)
+    let vapor_root = installation.vapor_root();
+    let state_root = vapor_product_layout::state_root_for(&vapor_root)
         .map_err(|error| SetupProfileError::new(error.to_string()))?;
-    let data_layout = VaporUserDataLayout::from_root(user_data.clone());
+    let data_layout = VaporRootLayout::from_root(vapor_root.clone());
     let mut diagnostics = Vec::new();
 
-    let source_state = match source::source_state_at_user_data_root(&user_data) {
+    let source_state = match source::source_state_at_vapor_root(&vapor_root) {
         Ok(state) => state,
         Err(_) => {
             diagnostics.push("source registration is invalid or unreadable".to_owned());
@@ -324,7 +324,7 @@ pub fn inspect_developer_setup(
     let toolchain_pin = read_toolchain_pin(&toolchain_path, &mut diagnostics);
     let role = read_role(&state_root.join("role.toml"), &mut diagnostics);
 
-    let product = StandaloneProductLayout::from_user_data_root(user_data.clone());
+    let product = StandaloneProductLayout::from_vapor_root(vapor_root.clone());
     let active_release = match product.active_version() {
         Ok(version) => version,
         Err(_) => {
@@ -339,11 +339,11 @@ pub fn inspect_developer_setup(
 
     let host_prerequisites = inspect_host_prerequisites();
     let tools = inspect_managed_tools(installation, &data_layout, toolchain_pin.as_ref());
-    let integrations = inspect_integrations(&user_data);
+    let integrations = inspect_integrations(&vapor_root);
     let derived_data = vec![
         derived("cargo-targets", data_layout.cargo_targets()),
         derived("cargo-build-cache", data_layout.build_cache()),
-        derived("generated-output", data_layout.output_root()),
+        derived("generated-output", data_layout.output()),
         derived("cargo-home", data_layout.cargo_home()),
         derived("rustup-home", data_layout.rustup_home()),
     ];
@@ -377,8 +377,8 @@ pub fn inspect_developer_setup(
         host: host_identity(),
         roots: SetupRoots {
             app_instance_root: installation.root.clone(),
-            user_data: user_data.clone(),
-            state: vapor_product_layout::state_root_for(&user_data)
+            vapor_root: vapor_root.clone(),
+            state: vapor_product_layout::state_root_for(&vapor_root)
                 .map_err(|error| SetupProfileError::new(error.to_string()))?,
             superworkspace: superworkspace_root.clone(),
             sources: sources_root,
@@ -386,7 +386,7 @@ pub fn inspect_developer_setup(
             rustup_home: data_layout.rustup_home(),
             cargo_targets: data_layout.cargo_targets(),
             build_cache: data_layout.build_cache(),
-            output: data_layout.output_root(),
+            output: data_layout.output(),
             app_releases: product.releases_root(),
         },
         installation: InstallationInventory {
@@ -928,11 +928,11 @@ fn read_role(path: &Path, diagnostics: &mut Vec<String>) -> RoleInventory {
 
 fn inspect_managed_tools(
     installation: &VaporInstallation,
-    layout: &VaporUserDataLayout,
+    layout: &VaporRootLayout,
     toolchain_pin: Option<&ToolchainInventory>,
 ) -> Vec<ManagedToolInventory> {
     let mut result = Vec::new();
-    let steamcmd = crate::ManagedSteamCmd::discover_for_user_data(layout.root());
+    let steamcmd = crate::ManagedSteamCmd::discover_for_vapor_root(layout.root());
     result.push(ManagedToolInventory {
         provider: "steamcmd".to_owned(),
         installed: Some(steamcmd.is_installed()),
@@ -998,7 +998,7 @@ fn inspect_managed_tools(
         }),
     }
 
-    let openssh = crate::OpenSshProvider::discover_for_user_data(layout.root());
+    let openssh = crate::OpenSshProvider::discover_for_vapor_root(layout.root());
     let ssh_tools = openssh.tools();
     let openssh_version = ssh_tools.version().ok();
     let openssh_installed = openssh_version.is_some();
@@ -1049,8 +1049,8 @@ fn inspect_host_prerequisites() -> Vec<HostPrerequisiteInventory> {
     }]
 }
 
-fn inspect_integrations(user_data: &Path) -> IntegrationInventory {
-    let ssh_root = crate::product_layout::platform_ssh_access_root(user_data);
+fn inspect_integrations(vapor_root: &Path) -> IntegrationInventory {
+    let ssh_root = crate::product_layout::platform_ssh_access_root(vapor_root);
 
     IntegrationInventory {
         platform_ssh_state_root: ssh_root.clone(),
@@ -1779,7 +1779,7 @@ mod tests {
             app_instance_root: PathBuf::from(
                 "/home/leslie/.local/share/vapor/apps/vapor/releases/0.5.0",
             ),
-            user_data: PathBuf::from("/home/leslie/.local/share/vapor"),
+            vapor_root: PathBuf::from("/home/leslie/.local/share/vapor"),
             state: PathBuf::from("/home/leslie/.local/share/vapor/state"),
             superworkspace: Some(PathBuf::from("/home/leslie/Vapor")),
             sources: Some(PathBuf::from("/home/leslie/Vapor/sources")),
@@ -1867,7 +1867,7 @@ mod tests {
             },
             roots: SetupRoots {
                 app_instance_root: PathBuf::from("/tmp/app"),
-                user_data: PathBuf::from("/tmp/vapor"),
+                vapor_root: PathBuf::from("/tmp/vapor"),
                 state: PathBuf::from("/tmp/vapor/state"),
                 superworkspace: Some(PathBuf::from("/tmp/workspace")),
                 sources: Some(PathBuf::from("/tmp/workspace/sources")),

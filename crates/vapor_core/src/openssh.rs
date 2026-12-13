@@ -1,7 +1,7 @@
 //! Signed, Vapor-managed OpenSSH client installation and invocation.
 //!
 //! The provider installs only `ssh`, `ssh-keygen`, and declared runtime
-//! sidecars under Vapor User Data. It never searches the host PATH.
+//! sidecars under Vapor root. It never searches the host PATH.
 
 use crate::{
     ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, VaporInstallation, release,
@@ -29,10 +29,10 @@ const MAX_ARCHIVE_ENTRIES: usize = 2_000;
 const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
 const INSTALL_PATH: &str = "tools/openssh";
 
-/// A verified OpenSSH provider under Vapor User Data.
+/// A verified OpenSSH provider under Vapor root.
 #[derive(Debug, Clone)]
 pub struct OpenSshProvider {
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     windows: bool,
 }
 
@@ -58,23 +58,23 @@ pub struct OpenSshInstallReport {
 }
 
 impl OpenSshProvider {
-    /// Discover OpenSSH using the active Vapor installation's User Data root.
+    /// Discover OpenSSH using the active Vapor installation's Vapor root.
     pub fn discover() -> Result<Self, OpenSshError> {
         let installation = VaporInstallation::discover().map_err(OpenSshError::Installation)?;
-        Ok(Self::discover_for_user_data(&installation.user_data_root()))
+        Ok(Self::discover_for_vapor_root(&installation.vapor_root()))
     }
 
-    /// Construct a provider for an already resolved Vapor User Data root.
-    pub fn discover_for_user_data(user_data_root: &Path) -> Self {
+    /// Construct a provider for an already resolved Vapor root root.
+    pub fn discover_for_vapor_root(vapor_root: &Path) -> Self {
         Self {
-            user_data_root: user_data_root.to_path_buf(),
+            vapor_root: vapor_root.to_path_buf(),
             windows: cfg!(target_os = "windows"),
         }
     }
 
     /// Return the signed active installation or download, verify, and stage it.
     pub fn ensure_installed(&self) -> Result<OpenSshInstallReport, OpenSshError> {
-        let mut stage = ManagedToolStage::create(&self.user_data_root, "openssh")
+        let mut stage = ManagedToolStage::create(&self.vapor_root, "openssh")
             .map_err(OpenSshError::ManagedTool)?;
         let tools = self.tools();
         if tools.validate().is_ok() {
@@ -103,11 +103,11 @@ impl OpenSshProvider {
                 Path::new("openssh"),
                 ManagedToolActivationPolicy::ReplaceVerified,
                 |root| {
-                    validate_tools(root, self.windows, &self.user_data_root)
+                    validate_tools(root, self.windows, &self.vapor_root)
                         .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
                 },
                 |root| {
-                    validate_tools(root, self.windows, &self.user_data_root)
+                    validate_tools(root, self.windows, &self.vapor_root)
                         .map_err(|error| Box::new(error) as crate::ManagedToolValidationError)
                 },
             )
@@ -124,9 +124,9 @@ impl OpenSshProvider {
     /// Resolve explicit paths without inspecting host search paths.
     pub fn tools(&self) -> OpenSshTools {
         OpenSshTools::from_root(
-            self.user_data_root.join(INSTALL_PATH),
+            self.vapor_root.join(INSTALL_PATH),
             self.windows,
-            self.user_data_root.clone(),
+            self.vapor_root.clone(),
         )
     }
 }

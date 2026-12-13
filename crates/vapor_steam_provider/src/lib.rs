@@ -67,7 +67,7 @@ fn download_items(
     }
     let installation = VaporInstallation::discover().map_err(|error| error.to_string())?;
     let stage_root = installation
-        .user_data_root()
+        .vapor_root()
         .join("cache/steam-workshop")
         .join(stage_id);
     fs::create_dir_all(stage_root.parent().expect("stage root has parent"))

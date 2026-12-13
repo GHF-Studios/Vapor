@@ -65,7 +65,6 @@ impl ClientHostContext {
             })
             .or_else(|| {
                 env_value(inherited_environment, vapor_product_layout::VAPOR_ROOT_ENV)
-                    .or_else(|| env_value(inherited_environment, "VAPOR_USER_DATA_ROOT"))
                     .map(PathBuf::from)
                     .filter(|root| root.is_absolute())
                     .and_then(|root| {
@@ -75,7 +74,7 @@ impl ClientHostContext {
                     })
             })
             .or_else(|| {
-                vapor_product_layout::user_data_root().and_then(|root| {
+                vapor_product_layout::vapor_root().and_then(|root| {
                     vapor_product_layout::state_root_for(&root)
                         .ok()
                         .map(|state| state.join("studio"))

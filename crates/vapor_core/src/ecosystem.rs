@@ -300,14 +300,14 @@ fn prepare_destination(
         .sources_root()
         .map_err(EcosystemError::Source)?;
     let managed_sources = fs::canonicalize(&managed_sources).unwrap_or(managed_sources);
-    let user_data = installation.user_data_root();
-    let user_data_root = fs::canonicalize(&user_data).unwrap_or(user_data);
+    let vapor_root = installation.vapor_root();
+    let vapor_root = fs::canonicalize(&vapor_root).unwrap_or(vapor_root);
     let is_managed_source_destination = destination.starts_with(&managed_sources);
     let overlaps_installation =
         destination.starts_with(&installation_root) || installation_root.starts_with(&destination);
-    let overlaps_user_data =
-        destination.starts_with(&user_data_root) || user_data_root.starts_with(&destination);
-    if overlaps_user_data || (overlaps_installation && !is_managed_source_destination) {
+    let overlaps_vapor_root =
+        destination.starts_with(&vapor_root) || vapor_root.starts_with(&destination);
+    if overlaps_vapor_root || (overlaps_installation && !is_managed_source_destination) {
         return Err(EcosystemError::OverlapsInstallation {
             destination,
             installation: installation_root,
@@ -689,7 +689,7 @@ impl fmt::Display for EcosystemError {
             } => {
                 write!(
                     formatter,
-                    "source destination `{}` overlaps a Vapor runtime or User Data root `{}`; checkouts belong beneath the separate canonical sources directory",
+                    "source destination `{}` overlaps a Vapor runtime or Vapor root `{}`; checkouts belong beneath the separate canonical sources directory",
                     destination.display(),
                     installation.display()
                 )

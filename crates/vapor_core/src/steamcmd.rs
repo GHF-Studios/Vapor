@@ -27,7 +27,7 @@ const MAX_ARCHIVE_ENTRIES: usize = 20_000;
 
 #[derive(Debug, Clone)]
 pub struct ManagedSteamCmd {
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     install_root: PathBuf,
     executable: PathBuf,
     windows: bool,
@@ -40,12 +40,12 @@ pub struct ManagedSteamCmdRepair {
 
 impl ManagedSteamCmd {
     pub fn discover(installation: &VaporInstallation) -> Self {
-        Self::discover_for_user_data(&installation.user_data_root())
+        Self::discover_for_vapor_root(&installation.vapor_root())
     }
 
-    pub fn discover_for_user_data(user_data_root: &Path) -> Self {
+    pub fn discover_for_vapor_root(vapor_root: &Path) -> Self {
         let windows = cfg!(target_os = "windows");
-        let install_root = user_data_root.join(INSTALL_RELATIVE);
+        let install_root = vapor_root.join(INSTALL_RELATIVE);
         let executable = if windows {
             install_root.join("steamcmd.exe")
         } else {
@@ -56,7 +56,7 @@ impl ManagedSteamCmd {
                 .unwrap_or_else(|| install_root.join("steamcmd"))
         };
         Self {
-            user_data_root: user_data_root.to_path_buf(),
+            vapor_root: vapor_root.to_path_buf(),
             install_root,
             executable,
             windows,
@@ -88,14 +88,14 @@ impl ManagedSteamCmd {
     pub fn install_missing(&mut self) -> Result<ManagedSteamCmdRepair, SteamCmdError> {
         // Serialize readiness inspection with acquisition/promotion. A second
         // setup waits for the first, then sees the completed managed install.
-        let mut stage = ManagedToolStage::create(&self.user_data_root, "steamcmd")
+        let mut stage = ManagedToolStage::create(&self.vapor_root, "steamcmd")
             .map_err(SteamCmdError::ManagedTool)?;
         if self.is_installed() {
             return Ok(ManagedSteamCmdRepair::default());
         }
-        ensure_directory(&self.user_data_root, &self.user_data_root)?;
-        let tools_root = self.user_data_root.join("tools");
-        ensure_directory(&self.user_data_root, &tools_root)?;
+        ensure_directory(&self.vapor_root, &self.vapor_root)?;
+        let tools_root = self.vapor_root.join("tools");
+        ensure_directory(&self.vapor_root, &tools_root)?;
         match fs::symlink_metadata(&self.install_root) {
             Ok(_) => return Err(SteamCmdError::IncompleteExisting(self.install_root.clone())),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -404,7 +404,7 @@ fn ensure_directory(root: &Path, path: &Path) -> Result<(), SteamCmdError> {
             return Err(SteamCmdError::UnsafeManagedPath(path.to_path_buf()));
         }
         let canonical_root = fs::canonicalize(root)
-            .map_err(|source| io_error("resolve Vapor User Data", root, source))?;
+            .map_err(|source| io_error("resolve Vapor root", root, source))?;
         let canonical_path = fs::canonicalize(path)
             .map_err(|source| io_error("resolve SteamCMD parent", path, source))?;
         if !canonical_path.starts_with(canonical_root) {
@@ -413,8 +413,8 @@ fn ensure_directory(root: &Path, path: &Path) -> Result<(), SteamCmdError> {
         return Ok(());
     }
     fs::create_dir_all(path).map_err(|source| io_error("create SteamCMD parent", path, source))?;
-    let canonical_root = fs::canonicalize(root)
-        .map_err(|source| io_error("resolve Vapor User Data", root, source))?;
+    let canonical_root =
+        fs::canonicalize(root).map_err(|source| io_error("resolve Vapor root", root, source))?;
     let canonical_path = fs::canonicalize(path)
         .map_err(|source| io_error("resolve SteamCMD parent", path, source))?;
     if !canonical_path.starts_with(canonical_root) {
@@ -502,9 +502,9 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
-    fn provider_uses_only_canonical_user_data_tool_path() {
+    fn provider_uses_only_canonical_vapor_root_tool_path() {
         let root = Path::new("/canonical/user/data");
-        let provider = ManagedSteamCmd::discover_for_user_data(root);
+        let provider = ManagedSteamCmd::discover_for_vapor_root(root);
         assert_eq!(provider.install_root(), root.join("tools/steamcmd"));
         assert!(provider.executable().starts_with(root));
     }
@@ -526,11 +526,11 @@ mod tests {
     #[test]
     fn incomplete_existing_destination_is_never_replaced() {
         let temp = tempdir().unwrap();
-        let user_data = temp.path().join("data");
-        fs::create_dir_all(user_data.join("tools/steamcmd")).unwrap();
-        let sentinel = user_data.join("tools/steamcmd/keep.txt");
+        let vapor_root = temp.path().join("data");
+        fs::create_dir_all(vapor_root.join("tools/steamcmd")).unwrap();
+        let sentinel = vapor_root.join("tools/steamcmd/keep.txt");
         fs::write(&sentinel, "existing data").unwrap();
-        let mut provider = ManagedSteamCmd::discover_for_user_data(&user_data);
+        let mut provider = ManagedSteamCmd::discover_for_vapor_root(&vapor_root);
         assert!(matches!(
             provider.install_missing(),
             Err(SteamCmdError::IncompleteExisting(_))
@@ -541,8 +541,8 @@ mod tests {
     #[test]
     fn readiness_checks_expected_executable_not_host_path() {
         let temp = tempdir().unwrap();
-        let user_data = temp.path().join("data");
-        let provider = ManagedSteamCmd::discover_for_user_data(&user_data);
+        let vapor_root = temp.path().join("data");
+        let provider = ManagedSteamCmd::discover_for_vapor_root(&vapor_root);
         assert!(!provider.is_installed());
         fs::create_dir_all(provider.install_root()).unwrap();
         fs::write(provider.executable(), b"fixture").unwrap();

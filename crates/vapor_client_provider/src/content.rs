@@ -2,7 +2,7 @@
 //!
 //! The module keeps SteamUGC and filesystem staging behind Vapor content
 //! operations. Authored intent is read from source role-specific manifests; generated
-//! mutable state is written under Vapor User Data outside the Steam app root.
+//! mutable state is written under Vapor root outside the Steam app root.
 
 use crate::{
     discovery::{EnvironmentPaths, InstallationPaths, ensure_contained},
@@ -52,7 +52,7 @@ use workshop::{
 const CONTENT_STATE_SCHEMA: u32 = 1;
 const FINGERPRINT_ALGORITHM: &str = "vapor-fnv1a-64-v1";
 
-/// Canonical Vapor User Data layout for generated content state.
+/// Canonical Vapor root layout for generated content state.
 #[derive(Debug, Clone)]
 pub struct ContentLayout {
     app_content: PathBuf,
@@ -74,7 +74,7 @@ pub struct ContentLayout {
 impl ContentLayout {
     /// Build mutable content paths outside the replaceable Steam installation.
     pub fn new(installation: &InstallationPaths) -> Self {
-        let app_content = installation.user_data_root().join("content");
+        let app_content = installation.vapor_root().join("content");
         let state = installation.state_dir().join("content");
         Self {
             steam_downloads: app_content.join("workshop/downloads"),
@@ -365,7 +365,7 @@ pub fn acquire(
                 .published_file_id()
                 .map_or_else(|| slug(artifact.id()), ToOwned::to_owned);
             let cache_root = layout.cache().join("packages").join(cache_key);
-            reset_directory(installation.user_data_root(), &cache_root)?;
+            reset_directory(installation.vapor_root(), &cache_root)?;
             copy_tree(package.root(), &cache_root, package.root(), &[])?;
             let receipt = write_receipt(
                 installation,
@@ -588,7 +588,7 @@ fn import_workshop_item_with_constraints(
         .steam_downloads()
         .join(app_id.to_string())
         .join(published_file_id);
-    reset_directory(installation.user_data_root(), &observed_root)?;
+    reset_directory(installation.vapor_root(), &observed_root)?;
     copy_tree(provider_root, &observed_root, provider_root, &[])?;
     let artifact = read_deployed_manifest(&observed_root)?;
     if let Some(requirements) = constraints.and_then(|all| all.get(artifact.id())) {
@@ -978,7 +978,7 @@ pub fn uninstall(
         layout.disabled().join(&artifact_id),
     ] {
         if root.exists() {
-            remove_directory(installation.user_data_root(), &root)?;
+            remove_directory(installation.vapor_root(), &root)?;
             removed = true;
         }
     }
@@ -2346,7 +2346,7 @@ fn install_package(
     source: &str,
 ) -> Result<InstallReport, String> {
     let target = layout.installed().join(artifact.id());
-    reset_directory(installation.user_data_root(), &target)?;
+    reset_directory(installation.vapor_root(), &target)?;
     fs::create_dir_all(&target).map_err(io("create installed content", &target))?;
     copy_tree(artifact_root, &target, artifact_root, &[])?;
     let fingerprint = fingerprint_tree(&target)?;
@@ -2436,7 +2436,7 @@ fn move_enabled_state(
         fs::create_dir_all(parent).map_err(io("create content state parent", parent))?;
     }
     if to_root.exists() {
-        remove_directory(installation.user_data_root(), &to_root)?;
+        remove_directory(installation.vapor_root(), &to_root)?;
     }
     fs::rename(&from_root, &to_root).map_err(io("move content artifact root", &from_root))?;
     let fingerprint = fingerprint_tree(&to_root)?;
@@ -2922,7 +2922,7 @@ title = "Movement"
 
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let paths = EnvironmentPaths::from_installation_and_source_path(
             installation.clone(),
             &workspace_root,
@@ -3038,7 +3038,7 @@ title = "Movement"
         .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let layout = ContentLayout::new(&installation);
         let content_id = "publisher/project/cache-me";
         let cache_root = layout.cache().join("packages/3762162550");
@@ -3099,7 +3099,7 @@ title = "Movement"
         .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let layout = ContentLayout::new(&installation);
         let content_id = "publisher/project/versioned";
         let published_file_id = "3762162551";

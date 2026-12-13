@@ -509,7 +509,7 @@ mod tests {
         let root = tempfile::tempdir().expect("temporary Vapor home");
         let installation = VaporInstallation::initialize_home(root.path())
             .expect("initialize Vapor home")
-            .with_test_user_data_root(root.path().join("vapor-user-data"));
+            .with_test_vapor_root(root.path().join("vapor-user-data"));
         (root, installation)
     }
 

@@ -202,23 +202,23 @@ pub fn source_state(installation: &VaporInstallation) -> Result<SourceState, Sou
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let persisted = load(&state_path, &installation.user_data_root())?;
+    let persisted = load(&state_path, &installation.vapor_root())?;
 
     Ok(source_state_from_persisted(state_path, persisted))
 }
 
-/// Inspect source registration directly from canonical Vapor User Data.
+/// Inspect source registration directly from canonical Vapor root.
 ///
 /// Standalone setup and removal tools may run after the installed App Instance
 /// has already been removed, so they cannot rely on installation discovery.
-pub fn source_state_at_user_data_root(user_data_root: &Path) -> Result<SourceState, SourceError> {
-    let state_path = vapor_product_layout::state_root_for(user_data_root)
+pub fn source_state_at_vapor_root(vapor_root: &Path) -> Result<SourceState, SourceError> {
+    let state_path = vapor_product_layout::state_root_for(vapor_root)
         .map_err(|error| SourceError::InvalidState {
-            path: user_data_root.to_path_buf(),
+            path: vapor_root.to_path_buf(),
             message: error.to_string(),
         })?
         .join(SOURCE_STATE_FILE_NAME);
-    let persisted = load(&state_path, user_data_root)?;
+    let persisted = load(&state_path, vapor_root)?;
     Ok(source_state_from_persisted(state_path, persisted))
 }
 
@@ -260,7 +260,7 @@ pub fn repair_source_state_paths(
     } else {
         PersistedSourceState::default()
     };
-    let root = installation.user_data_root();
+    let root = installation.vapor_root();
     let canonical_root = fs::canonicalize(&root).unwrap_or(root);
     let mut changes = Vec::new();
 
@@ -313,14 +313,14 @@ pub fn repair_canonical_superworkspace(
     installation: &VaporInstallation,
     write_changes: bool,
 ) -> Result<CanonicalSuperworkspaceRepairReport, SourceError> {
-    let selected_root = installation.user_data_root();
+    let selected_root = installation.vapor_root();
     let selected_root = fs::canonicalize(&selected_root).map_err(|source| SourceError::Io {
         path: selected_root,
         source,
     })?;
     validate_superworkspace_location(installation, &selected_root)?;
 
-    let current_state = source_state_at_user_data_root(&installation.user_data_root())?;
+    let current_state = source_state_at_vapor_root(&installation.vapor_root())?;
     let current = current_state.superworkspace;
     let needs_repair = current.as_deref() != Some(selected_root.as_path());
     let written = write_changes && needs_repair;
@@ -380,7 +380,7 @@ pub fn migrate_source_home(
         });
     }
 
-    let root = installation.user_data_root();
+    let root = installation.vapor_root();
     let root = fs::canonicalize(&root).unwrap_or(root);
     let destination = root.join("sources");
     let target_superworkspace = if root
@@ -1004,7 +1004,7 @@ pub fn configure_superworkspace(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path, &installation.user_data_root())?;
+    let mut persisted = load(&state_path, &installation.vapor_root())?;
     persisted.superworkspace = Some(superworkspace.root.clone());
     // A Superworkspace owns and organizes authored source roots; it is not
     // itself one of those roots. Keeping it in `known` makes the source picker
@@ -1117,7 +1117,7 @@ fn register_restored_sources_with_save(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path, &installation.user_data_root())?;
+    let mut persisted = load(&state_path, &installation.vapor_root())?;
 
     let (superworkspace, marker_created) =
         match VaporSuperworkspace::setup_with_marker_status(&root) {
@@ -1238,7 +1238,7 @@ pub fn open_source(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path, &installation.user_data_root())?;
+    let mut persisted = load(&state_path, &installation.vapor_root())?;
 
     if !persisted.known.contains(&source) {
         persisted.known.push(source.clone());
@@ -1261,9 +1261,9 @@ pub fn validate_source_location(
 ) -> Result<(), SourceError> {
     let installation_root =
         fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-    let data_root = installation.user_data_root();
-    let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
-    if source_location_is_allowed(source, &installation_root, &user_data_root) {
+    let data_root = installation.vapor_root();
+    let vapor_root = fs::canonicalize(&data_root).unwrap_or(data_root);
+    if source_location_is_allowed(source, &installation_root, &vapor_root) {
         return Ok(());
     }
 
@@ -1273,67 +1273,62 @@ pub fn validate_source_location(
     })
 }
 
-fn source_location_is_allowed(
-    source: &Path,
-    installation_root: &Path,
-    user_data_root: &Path,
-) -> bool {
-    let sources_root = user_data_root.join("sources");
+fn source_location_is_allowed(source: &Path, installation_root: &Path, vapor_root: &Path) -> bool {
+    let sources_root = vapor_root.join("sources");
     !roots_overlap(source, installation_root)
-        && (source.starts_with(&sources_root) || !roots_overlap(source, user_data_root))
+        && (source.starts_with(&sources_root) || !roots_overlap(source, vapor_root))
 }
 
 fn superworkspace_location_is_allowed(
     candidate: &Path,
     installation_root: &Path,
-    user_data_root: &Path,
+    vapor_root: &Path,
     canonical_vapor_home: &Path,
 ) -> bool {
     // The current portable layout places the registered Superworkspace at the
     // selected root, beside apps/tools/data. The marker establishes ownership
     // and the app releases must remain below that same root.
     let is_selected_root = candidate == canonical_vapor_home
-        && candidate == user_data_root
+        && candidate == vapor_root
         && installation_root.starts_with(candidate.join("apps"));
 
     // Keep compatibility with explicitly selected legacy data roots nested
     // under the source home.
     let legacy_managed_child = canonical_vapor_home.join("user-data");
     let is_legacy_shared_home = candidate == canonical_vapor_home
-        && user_data_root == legacy_managed_child
-        && installation_root.starts_with(user_data_root);
+        && vapor_root == legacy_managed_child
+        && installation_root.starts_with(vapor_root);
     is_selected_root
         || is_legacy_shared_home
-        || (!roots_overlap(candidate, installation_root)
-            && !roots_overlap(candidate, user_data_root))
+        || (!roots_overlap(candidate, installation_root) && !roots_overlap(candidate, vapor_root))
 }
 
 /// Ensure a registered or requested Superworkspace cannot be erased as part
-/// of the replaceable App Instance or Vapor User Data.
+/// of the replaceable App Instance or Vapor root.
 pub fn validate_superworkspace_location(
     installation: &VaporInstallation,
     root: &Path,
 ) -> Result<(), SourceError> {
     let installation_root =
         fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
-    let data_root = installation.user_data_root();
-    let user_data_root = fs::canonicalize(&data_root).unwrap_or(data_root);
+    let data_root = installation.vapor_root();
+    let vapor_root = fs::canonicalize(&data_root).unwrap_or(data_root);
     let candidate = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let canonical_home = vapor_product_layout::vapor_root_from_directory(&candidate)
         .filter(|root| root == &candidate)
-        .or_else(vapor_product_layout::canonical_vapor_home_root)
+        .or_else(vapor_product_layout::vapor_root)
         .map(|root| fs::canonicalize(&root).unwrap_or(root))
         .unwrap_or_default();
     if !superworkspace_location_is_allowed(
         &candidate,
         &installation_root,
-        &user_data_root,
+        &vapor_root,
         &canonical_home,
     ) {
         return Err(SourceError::UnsafeSuperworkspace {
             path: candidate,
             installation: installation_root,
-            user_data: user_data_root,
+            vapor_root: vapor_root,
         });
     }
     Ok(())
@@ -1345,7 +1340,7 @@ pub fn close_source(installation: &VaporInstallation) -> Result<SourceState, Sou
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path, &installation.user_data_root())?;
+    let mut persisted = load(&state_path, &installation.vapor_root())?;
     if persisted.active.take().is_some() {
         save(installation, &persisted)?;
     }
@@ -1362,7 +1357,7 @@ pub fn forget_source(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path, &installation.user_data_root())?;
+    let mut persisted = load(&state_path, &installation.vapor_root())?;
 
     persisted.known.retain(|known| known != &source);
 
@@ -1412,7 +1407,7 @@ fn load_installation_state(
         .map_err(SourceError::Installation)?;
     load(
         &state_root.join(SOURCE_STATE_FILE_NAME),
-        &installation.user_data_root(),
+        &installation.vapor_root(),
     )
 }
 
@@ -1447,7 +1442,7 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
 
     let path = state_root.join(SOURCE_STATE_FILE_NAME);
 
-    let vapor_root = installation.user_data_root();
+    let vapor_root = installation.vapor_root();
     let canonical_root = fs::canonicalize(&vapor_root).unwrap_or_else(|_| vapor_root.clone());
     let mut portable = state.clone();
     map_persisted_paths(&mut portable, |value| {
@@ -1530,7 +1525,7 @@ pub enum SourceError {
     UnsafeSuperworkspace {
         path: PathBuf,
         installation: PathBuf,
-        user_data: PathBuf,
+        vapor_root: PathBuf,
     },
 
     InvalidSourceHome {
@@ -1648,13 +1643,13 @@ impl fmt::Display for SourceError {
             Self::UnsafeSuperworkspace {
                 path,
                 installation,
-                user_data,
+                vapor_root,
             } => write!(
                 formatter,
                 "Superworkspace `{}` must be separate from the active App Instance `{}` and User Data `{}`",
                 path.display(),
                 installation.display(),
-                user_data.display()
+                vapor_root.display()
             ),
 
             Self::InvalidSourceHome { path, reason } => {
@@ -1819,24 +1814,24 @@ mod tests {
     fn source_under_canonical_superworkspace_is_allowed_outside_release_instance() {
         let home = Path::new("/users/tester");
         let installation = home.join("Vapor/user-data/apps/vapor/releases/current");
-        let user_data = home.join("Vapor/user-data");
+        let vapor_root = home.join("Vapor/user-data");
         let sources = home.join("Vapor/sources");
         let checkout = sources.join("Vapor-Client");
 
         assert!(source_location_is_allowed(
             &checkout,
             &installation,
-            &user_data,
+            &vapor_root,
         ));
         assert!(!source_location_is_allowed(
             &installation.join("sources/embedded-checkout"),
             &installation,
-            &user_data,
+            &vapor_root,
         ));
         assert!(!source_location_is_allowed(
-            &user_data.join("apps/vapor/releases/old/sources/Vapor-Client"),
+            &vapor_root.join("apps/vapor/releases/old/sources/Vapor-Client"),
             &installation,
-            &user_data,
+            &vapor_root,
         ));
     }
 
@@ -1847,7 +1842,7 @@ mod tests {
         let installation = VaporInstallation {
             root: installation_root.to_path_buf(),
             root_source: crate::InstallationRootSource::Explicit,
-            user_data_root_override: None,
+            vapor_root_override: None,
         };
         let old_registered_root = installation_root.join("sources");
 
@@ -1955,7 +1950,7 @@ mod tests {
         let moved_root = temporary.path().join("Vapor B");
         fs::rename(&original_root, &moved_root).expect("move selected root");
 
-        let restored = source_state_at_user_data_root(&moved_root).expect("load moved state");
+        let restored = source_state_at_vapor_root(&moved_root).expect("load moved state");
         assert_eq!(
             restored.superworkspace.as_deref(),
             Some(moved_root.as_path())
@@ -2141,7 +2136,7 @@ mod tests {
         let installation = VaporInstallation::from_explicit_root(release)
             .expect("discover installation in selected root");
         assert_eq!(
-            installation.user_data_root(),
+            installation.vapor_root(),
             root,
             "migration resolves the selected Vapor root"
         );
@@ -2298,10 +2293,10 @@ mod tests {
     {
         let temporary = tempfile::tempdir().expect("temporary state root");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data = temporary.path().join("vapor-data");
+        let vapor_root = temporary.path().join("vapor-data");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(user_data);
+            .with_test_vapor_root(vapor_root);
         let previous_superworkspace = temporary.path().join("previous-workspace");
         let previous_source = temporary.path().join("other-project");
         fs::create_dir_all(&previous_source).expect("create existing source");
@@ -2353,10 +2348,10 @@ mod tests {
     fn restored_source_registration_clears_a_previous_active_source_when_profile_has_none() {
         let temporary = tempfile::tempdir().expect("temporary state root");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data = temporary.path().join("vapor-data");
+        let vapor_root = temporary.path().join("vapor-data");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(user_data);
+            .with_test_vapor_root(vapor_root);
         let previous_source = temporary.path().join("other-project");
         fs::create_dir_all(&previous_source).expect("create existing source");
         save(
@@ -2388,10 +2383,10 @@ mod tests {
     fn restored_source_registration_reports_marker_when_source_state_save_fails() {
         let temporary = tempfile::tempdir().expect("temporary state root");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data = temporary.path().join("vapor-data");
+        let vapor_root = temporary.path().join("vapor-data");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(user_data.clone());
+            .with_test_vapor_root(vapor_root.clone());
         let prior_source = temporary.path().join("prior-project");
         fs::create_dir_all(&prior_source).expect("create prior source");
         let prior_state = PersistedSourceState {
@@ -2400,7 +2395,7 @@ mod tests {
             known: vec![prior_source],
         };
         save(&installation, &prior_state).expect("save prior state");
-        let state_path = vapor_product_layout::state_root_for(&user_data)
+        let state_path = vapor_product_layout::state_root_for(&vapor_root)
             .unwrap()
             .join(SOURCE_STATE_FILE_NAME);
         let original_state = fs::read(&state_path).expect("read prior state bytes");
@@ -2438,10 +2433,10 @@ mod tests {
     fn restored_source_registration_reports_marker_when_workspace_scan_fails() {
         let temporary = tempfile::tempdir().expect("temporary state root");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data = temporary.path().join("vapor-data");
+        let vapor_root = temporary.path().join("vapor-data");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(user_data.clone());
+            .with_test_vapor_root(vapor_root.clone());
         let previous_source = temporary.path().join("prior-project");
         fs::create_dir_all(&previous_source).expect("create prior source");
         save(
@@ -2453,7 +2448,7 @@ mod tests {
             },
         )
         .expect("save prior state");
-        let state_path = vapor_product_layout::state_root_for(&user_data)
+        let state_path = vapor_product_layout::state_root_for(&vapor_root)
             .unwrap()
             .join(SOURCE_STATE_FILE_NAME);
         let original_state = fs::read(&state_path).expect("read prior state bytes");
@@ -2482,15 +2477,15 @@ mod tests {
     fn invalid_existing_source_state_is_rejected_before_superworkspace_mutation() {
         let temporary = tempfile::tempdir().expect("temporary state root");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data = temporary.path().join("vapor-data");
+        let vapor_root = temporary.path().join("vapor-data");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(user_data.clone());
+            .with_test_vapor_root(vapor_root.clone());
 
         let superworkspace_root = temporary.path().join("restored-workspace");
         let source_root = superworkspace_root.join("sources/client");
         write_restorable_source(&source_root);
-        let state_root = user_data.join("state");
+        let state_root = vapor_root.join("state");
         fs::create_dir_all(&state_root).expect("create source state directory");
         fs::write(state_root.join(SOURCE_STATE_FILE_NAME), "not = [valid").unwrap();
 
@@ -2531,7 +2526,7 @@ mod tests {
         let installation_root = temporary.path().join("vapor-home");
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize Vapor home")
-            .with_test_user_data_root(temporary.path().join("vapor-data"));
+            .with_test_vapor_root(temporary.path().join("vapor-data"));
         let superworkspace_root = temporary.path().join("restored-workspace");
         let source_root = superworkspace_root.join("sources/client");
         fs::create_dir_all(&source_root).expect("create restored source");

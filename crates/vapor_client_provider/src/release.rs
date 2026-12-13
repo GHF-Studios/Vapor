@@ -225,7 +225,7 @@ fn run_step(
     } else {
         cross_toolchain::configure_linker_env(
             &mut command,
-            paths.installation().user_data_root(),
+            paths.installation().vapor_root(),
             target,
         )?;
         command.args(cargo_target_args(target));
@@ -313,7 +313,7 @@ fn promote_release_outputs(
                     format!("promoted binary has no parent: {}", destination.display())
                 })?;
                 promoted += cross_toolchain::copy_windows_runtime_dlls(
-                    paths.installation().user_data_root(),
+                    paths.installation().vapor_root(),
                     target,
                     parent,
                 )?;

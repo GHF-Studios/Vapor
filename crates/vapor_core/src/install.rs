@@ -29,7 +29,7 @@ pub fn install_installation() -> Result<InstallReport, InstallError> {
 pub fn install_installation_for(
     installation: &VaporInstallation,
 ) -> Result<InstallReport, InstallError> {
-    let data_root = installation.user_data_root();
+    let data_root = installation.vapor_root();
 
     let target = crate::HostTarget::current()
         .map_err(|_| InstallError::UnsupportedHost)?
@@ -59,7 +59,7 @@ pub fn ensure_canonical_superworkspace(
     installation: &VaporInstallation,
 ) -> Result<VaporSuperworkspace, InstallError> {
     repair_canonical_superworkspace(installation, true).map_err(InstallError::Source)?;
-    VaporSuperworkspace::setup(&installation.user_data_root()).map_err(InstallError::Superworkspace)
+    VaporSuperworkspace::setup(&installation.vapor_root()).map_err(InstallError::Superworkspace)
 }
 
 pub(crate) fn windows_environment_path(path: &Path) -> String {
@@ -77,7 +77,7 @@ pub enum InstallError {
     UnsafeSuperworkspaceRoot {
         path: PathBuf,
         installation: PathBuf,
-        user_data: PathBuf,
+        vapor_root: PathBuf,
     },
     MissingBinaryDirectory {
         path: PathBuf,
@@ -98,13 +98,13 @@ impl fmt::Display for InstallError {
             Self::UnsafeSuperworkspaceRoot {
                 path,
                 installation,
-                user_data,
+                vapor_root,
             } => write!(
                 formatter,
-                "canonical Superworkspace `{}` must not overlap Vapor Installation `{}` or Vapor User Data `{}`; only the managed `sources` directory may live inside Vapor home",
+                "canonical Superworkspace `{}` must not overlap Vapor Installation `{}` or Vapor root `{}`; only the managed `sources` directory may live inside Vapor home",
                 path.display(),
                 installation.display(),
-                user_data.display(),
+                vapor_root.display(),
             ),
             Self::MissingBinaryDirectory { path } => write!(
                 formatter,

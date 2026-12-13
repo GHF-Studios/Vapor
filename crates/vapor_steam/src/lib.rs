@@ -155,7 +155,7 @@ fn with_workshop_items<T>(
     let stage_id = new_stage_id();
     let stage_root = VaporInstallation::discover()
         .map_err(|error| error.to_string())?
-        .user_data_root()
+        .vapor_root()
         .join("cache/steam-workshop")
         .join(&stage_id);
     let _cleanup = StagingCleanup(stage_root.clone());
@@ -198,7 +198,7 @@ fn invoke(operation: ProviderOperation) -> Result<ProviderResult, String> {
         operation,
     };
     let encoded = encode_request(&request)?;
-    let vapor_root = installation.user_data_root();
+    let vapor_root = installation.vapor_root();
     let mut command = vapor_core::managed_process::background_command(&executable);
     command
         .env("VAPOR_HOME", &installation.root)

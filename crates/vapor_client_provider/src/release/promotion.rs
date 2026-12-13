@@ -30,7 +30,7 @@ pub fn promote_for_targets(
     promote_for_targets_in_profile(
         &paths.installation().output_root(),
         manifest,
-        paths.installation().user_data_root(),
+        paths.installation().vapor_root(),
         target_triples,
         "dev",
         paths.installation().root(),
@@ -48,7 +48,7 @@ pub fn promote_release_for_targets(
     promote_for_targets_in_profile(
         &paths.installation().output_root(),
         manifest,
-        paths.installation().user_data_root(),
+        paths.installation().vapor_root(),
         target_triples,
         "release",
         paths.installation().root(),
@@ -66,13 +66,13 @@ pub fn stage_release_for_targets(
     target_triples: &[String],
     staged_root: &Path,
 ) -> Result<usize, String> {
-    let user_data_root = vapor_core::product_layout::user_data_root()
-        .ok_or_else(|| "could not resolve the canonical Vapor User Data location".to_owned())?;
-    let output_root = user_data_root.join("output");
+    let vapor_root = vapor_core::product_layout::vapor_root()
+        .ok_or_else(|| "could not resolve the canonical Vapor root location".to_owned())?;
+    let output_root = vapor_root.join("output");
     promote_for_targets_in_profile(
         &output_root,
         manifest,
-        &user_data_root,
+        &vapor_root,
         target_triples,
         "release",
         staged_root,
@@ -84,7 +84,7 @@ pub fn stage_release_for_targets(
 fn promote_for_targets_in_profile(
     output_root: &Path,
     manifest: &WorkspaceManifest,
-    user_data_root: &Path,
+    vapor_root: &Path,
     target_triples: &[String],
     profile: &str,
     destination_root: &Path,
@@ -127,7 +127,7 @@ fn promote_for_targets_in_profile(
                     )
                 })?;
                 cross_toolchain::copy_windows_runtime_dlls(
-                    user_data_root,
+                    vapor_root,
                     target.triple(),
                     destination_root,
                 )?;

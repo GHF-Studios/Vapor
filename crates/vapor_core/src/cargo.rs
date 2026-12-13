@@ -47,7 +47,7 @@ pub fn stable_workspace_project_id(
 /// runtime target. Exact triples remain part of the compatibility identity;
 /// Cargo creates its own target-triple subdirectories beneath this root.
 pub fn cargo_snapshot_parent(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     runtime_target: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
@@ -56,7 +56,7 @@ pub fn cargo_snapshot_parent(
     crate::target::cargo_cache_component(runtime_target)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(runtime_target.to_owned()))?;
     Ok(
-        vapor_product_layout::VaporRootLayout::from_root(user_data_root.to_path_buf())
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf())
             .cargo_targets()
             .join(build_host_component),
     )
@@ -65,13 +65,13 @@ pub fn cargo_snapshot_parent(
 /// Return the operating-system directory containing this host's Cargo target
 /// trees. Only explicitly supported Vapor toolchain hosts are accepted.
 pub fn cargo_host_targets_root(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
     let component = crate::target::cargo_host_component(build_host)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
     Ok(
-        vapor_product_layout::VaporRootLayout::from_root(user_data_root.to_path_buf())
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf())
             .cargo_targets()
             .join(component),
     )
@@ -85,7 +85,7 @@ pub fn cargo_host_targets_root(
 /// workspace's target trees at once. Whole-snapshot restore/activation must
 /// acquire the exclusive host lock from [`lock_cargo_snapshot_host`].
 pub fn lock_cargo_workspace(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     project_id: &str,
 ) -> io::Result<CargoWorkspaceLock> {
@@ -99,9 +99,9 @@ pub fn lock_cargo_workspace(
         ));
     }
 
-    let lock_root = user_data_root.join("cache/build-locks").join(build_host);
-    ensure_lock_directory_chain(user_data_root, &lock_root)?;
-    ensure_lock_directory_chain(user_data_root, &lock_root.join("projects"))?;
+    let lock_root = vapor_root.join("cache/build-locks").join(build_host);
+    ensure_lock_directory_chain(vapor_root, &lock_root)?;
+    ensure_lock_directory_chain(vapor_root, &lock_root.join("projects"))?;
 
     loop {
         let host_lock = open_lock_file(&lock_root.join("host.lock"))?;
@@ -113,7 +113,7 @@ pub fn lock_cargo_workspace(
         )?;
         workspace_lock.lock()?;
 
-        match crate::build_snapshot::has_pending_snapshot_activation(user_data_root, build_host) {
+        match crate::build_snapshot::has_pending_snapshot_activation(vapor_root, build_host) {
             Ok(false) => {
                 return Ok(CargoWorkspaceLock {
                     _host: host_lock,
@@ -123,10 +123,9 @@ pub fn lock_cargo_workspace(
             Ok(true) => {
                 drop(workspace_lock);
                 drop(host_lock);
-                let _exclusive = lock_cargo_snapshot_host(user_data_root, build_host)?;
+                let _exclusive = lock_cargo_snapshot_host(vapor_root, build_host)?;
                 crate::build_snapshot::recover_snapshot_activations_under_lock(
-                    user_data_root,
-                    build_host,
+                    vapor_root, build_host,
                 )
                 .map_err(|error| io::Error::new(io::ErrorKind::Other, error))?;
             }
@@ -141,17 +140,17 @@ pub fn lock_cargo_workspace(
 /// replacement snapshot. This blocks all Cargo work on that host until the
 /// transition is complete, including operations for a newly introduced target.
 pub fn lock_cargo_snapshot_host(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
 ) -> io::Result<CargoSnapshotHostLock> {
     validate_target_segment(build_host).map_err(invalid_lock_path)?;
-    let lock_root = user_data_root.join("cache/build-locks").join(build_host);
-    ensure_lock_directory_chain(user_data_root, &lock_root)?;
+    let lock_root = vapor_root.join("cache/build-locks").join(build_host);
+    ensure_lock_directory_chain(vapor_root, &lock_root)?;
     let lock = open_lock_file(&lock_root.join("host.lock"))?;
     lock.lock()?;
     Ok(CargoSnapshotHostLock {
         _host: lock,
-        user_data_root: user_data_root.to_path_buf(),
+        vapor_root: vapor_root.to_path_buf(),
         build_host: build_host.to_owned(),
     })
 }
@@ -169,13 +168,13 @@ pub struct CargoWorkspaceLock {
 #[derive(Debug)]
 pub struct CargoSnapshotHostLock {
     _host: File,
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     build_host: String,
 }
 
 impl CargoSnapshotHostLock {
-    pub(crate) fn covers(&self, user_data_root: &Path, build_host: &str) -> bool {
-        self.user_data_root == user_data_root && self.build_host == build_host
+    pub(crate) fn covers(&self, vapor_root: &Path, build_host: &str) -> bool {
+        self.vapor_root == vapor_root && self.build_host == build_host
     }
 }
 
@@ -187,17 +186,14 @@ fn ensure_lock_directory_chain(root: &Path, leaf: &Path) -> io::Result<()> {
     let relative = leaf.strip_prefix(root).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
-            "Cargo lock directory escaped Vapor User Data",
+            "Cargo lock directory escaped Vapor root",
         )
     })?;
     let root_metadata = fs::symlink_metadata(root)?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!(
-                "Vapor User Data is not a real directory: {}",
-                root.display()
-            ),
+            format!("Vapor root is not a real directory: {}", root.display()),
         ));
     }
 
@@ -256,16 +252,16 @@ fn open_lock_file(path: &Path) -> io::Result<File> {
 
 /// Resolve a Cargo target root reserved for Vapor Core's own native work.
 pub fn core_cargo_target_dir(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     runtime_target: &str,
 ) -> Result<PathBuf, WorkspaceCargoPathError> {
-    Ok(cargo_snapshot_parent(user_data_root, build_host, runtime_target)?.join("core"))
+    Ok(cargo_snapshot_parent(vapor_root, build_host, runtime_target)?.join("core"))
 }
 
 /// Resolve one isolated Cargo target root within the shared snapshot parent.
 pub fn workspace_cargo_target_dir(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     runtime_target: &str,
     project_id: &str,
@@ -275,7 +271,7 @@ pub fn workspace_cargo_target_dir(
             project_id.to_owned(),
         ));
     }
-    Ok(cargo_snapshot_parent(user_data_root, build_host, runtime_target)?.join(project_id))
+    Ok(cargo_snapshot_parent(vapor_root, build_host, runtime_target)?.join(project_id))
 }
 
 fn normalized_relative_manifest(path: &Path) -> Result<String, WorkspaceCargoPathError> {
@@ -782,11 +778,11 @@ fn run_cargo(
 }
 
 fn cargo_realization_target_dir(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     runtime_target: &str,
 ) -> PathBuf {
-    core_cargo_target_dir(user_data_root, build_host, runtime_target)
+    core_cargo_target_dir(vapor_root, build_host, runtime_target)
         .expect("managed Rust target is a safe path segment")
 }
 
@@ -1064,11 +1060,11 @@ mod tests {
 
     #[test]
     fn cargo_realization_target_uses_vapor_managed_cache() {
-        let user_data = Path::new("/vapor-user-data");
+        let vapor_root = Path::new("/vapor-user-data");
 
         assert_eq!(
             cargo_realization_target_dir(
-                user_data,
+                vapor_root,
                 "x86_64-unknown-linux-gnu",
                 "x86_64-unknown-linux-gnu"
             ),
@@ -1078,30 +1074,30 @@ mod tests {
 
     #[test]
     fn cargo_roots_use_os_and_workspace_identity_while_preserving_triples() {
-        let user_data = Path::new("/vapor-user-data");
+        let vapor_root = Path::new("/vapor-user-data");
         let windows_host = "x86_64-pc-windows-msvc";
         let windows_runtime = crate::target::WINDOWS_GNU_TARGET;
         let project_id = "a".repeat(64);
 
         assert_eq!(
-            cargo_snapshot_parent(user_data, windows_host, windows_runtime).unwrap(),
+            cargo_snapshot_parent(vapor_root, windows_host, windows_runtime).unwrap(),
             Path::new("/vapor-user-data/targets/windows")
         );
         assert_eq!(
-            workspace_cargo_target_dir(user_data, windows_host, windows_runtime, &project_id)
+            workspace_cargo_target_dir(vapor_root, windows_host, windows_runtime, &project_id)
                 .unwrap(),
             Path::new(&format!("/vapor-user-data/targets/windows/{project_id}"))
         );
         assert_eq!(
-            cargo_host_targets_root(user_data, windows_host).unwrap(),
+            cargo_host_targets_root(vapor_root, windows_host).unwrap(),
             Path::new("/vapor-user-data/targets/windows")
         );
     }
 
     #[test]
-    fn snapshot_host_lock_is_bound_to_its_user_data_root_and_host() {
-        let first_root = tempfile::tempdir().expect("first Vapor User Data root");
-        let other_root = tempfile::tempdir().expect("other Vapor User Data root");
+    fn snapshot_host_lock_is_bound_to_its_vapor_root_and_host() {
+        let first_root = tempfile::tempdir().expect("first Vapor root root");
+        let other_root = tempfile::tempdir().expect("other Vapor root root");
         let host = "x86_64-unknown-linux-gnu";
         let lock = lock_cargo_snapshot_host(first_root.path(), host).expect("host lock");
 
@@ -1112,16 +1108,16 @@ mod tests {
 
     #[test]
     fn windows_gnullvm_cargo_outputs_use_the_managed_compiler_host() {
-        let user_data = Path::new("/vapor-user-data");
+        let vapor_root = Path::new("/vapor-user-data");
         let host = crate::HostTarget::WINDOWS_X86_64_GNULLVM;
         let project_id = "a".repeat(64);
         let core_root = cargo_realization_target_dir(
-            user_data,
+            vapor_root,
             host.rustup_host_triple().unwrap(),
             host.triple(),
         );
         let project_root = workspace_cargo_target_dir(
-            user_data,
+            vapor_root,
             host.rustup_host_triple().unwrap(),
             host.triple(),
             &project_id,
@@ -1136,7 +1132,7 @@ mod tests {
 
     #[test]
     fn workspace_target_roots_are_stable_and_isolated_by_manifest_location() {
-        let user_data = Path::new("/vapor-user-data");
+        let vapor_root = Path::new("/vapor-user-data");
         let first_id = stable_workspace_project_id(
             "ghf-studios/vapor-client",
             Path::new("crates/vapor_cli/Cargo.toml"),
@@ -1153,21 +1149,21 @@ mod tests {
         )
         .unwrap();
         let first = workspace_cargo_target_dir(
-            user_data,
+            vapor_root,
             "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
             &first_id,
         )
         .unwrap();
         let same_workspace = workspace_cargo_target_dir(
-            user_data,
+            vapor_root,
             "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
             &same_id,
         )
         .unwrap();
         let sibling_workspace = workspace_cargo_target_dir(
-            user_data,
+            vapor_root,
             "x86_64-unknown-linux-gnu",
             "x86_64-unknown-linux-gnu",
             &sibling_id,
@@ -1184,9 +1180,9 @@ mod tests {
 
     #[test]
     fn canonical_shared_home_keeps_the_windows_linker_output_below_legacy_path_limit() {
-        let user_data = Path::new(r"C:\Users\runneradmin\Vapor\user-data");
+        let vapor_root = Path::new(r"C:\Users\runneradmin\Vapor\user-data");
         let target_root = workspace_cargo_target_dir(
-            user_data,
+            vapor_root,
             "x86_64-pc-windows-msvc",
             "x86_64-pc-windows-gnullvm",
             "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5",
@@ -1219,23 +1215,24 @@ mod tests {
 
     #[test]
     fn workspace_locks_allow_independent_work_and_block_host_replacement() {
-        let user_data = temporary_lock_test_root();
+        let vapor_root = temporary_lock_test_root();
         let first_id = "a".repeat(64);
         let second_id = "b".repeat(64);
-        let first = lock_cargo_workspace(&user_data, "x86_64-unknown-linux-gnu", &first_id)
+        let first = lock_cargo_workspace(&vapor_root, "x86_64-unknown-linux-gnu", &first_id)
             .expect("first workspace lock");
-        let second = lock_cargo_workspace(&user_data, "x86_64-unknown-linux-gnu", &second_id)
+        let second = lock_cargo_workspace(&vapor_root, "x86_64-unknown-linux-gnu", &second_id)
             .expect("independent workspace may build concurrently");
 
-        let host_file =
-            open_lock_file(&user_data.join("cache/build-locks/x86_64-unknown-linux-gnu/host.lock"))
-                .expect("host lock file");
+        let host_file = open_lock_file(
+            &vapor_root.join("cache/build-locks/x86_64-unknown-linux-gnu/host.lock"),
+        )
+        .expect("host lock file");
         assert!(matches!(
             host_file.try_lock(),
             Err(std::fs::TryLockError::WouldBlock)
         ));
 
-        let workspace_file = open_lock_file(&user_data.join(format!(
+        let workspace_file = open_lock_file(&vapor_root.join(format!(
             "cache/build-locks/x86_64-unknown-linux-gnu/projects/{first_id}.lock"
         )))
         .expect("workspace lock file");
@@ -1251,11 +1248,11 @@ mod tests {
         drop(workspace_file);
         drop(host_file);
         assert!(
-            user_data
+            vapor_root
                 .join("cache/build-locks/x86_64-unknown-linux-gnu")
                 .exists()
         );
-        fs::remove_dir_all(user_data).expect("remove lock test data");
+        fs::remove_dir_all(vapor_root).expect("remove lock test data");
     }
 
     fn temporary_lock_test_root() -> PathBuf {

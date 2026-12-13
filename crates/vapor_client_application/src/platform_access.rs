@@ -111,11 +111,11 @@ pub struct SshCommandResult {
     pub stderr: Vec<u8>,
 }
 
-/// Shared Platform SSH access operations backed by Vapor User Data.
+/// Shared Platform SSH access operations backed by Vapor root.
 #[derive(Debug, Clone)]
 pub struct PlatformAccess {
     root: PathBuf,
-    tool_user_data_root: PathBuf,
+    tool_vapor_root: PathBuf,
     origin: String,
 }
 
@@ -175,19 +175,19 @@ impl PlatformAccess {
     pub fn discover() -> Result<Self, PlatformAccessError> {
         let installation =
             VaporInstallation::discover().map_err(PlatformAccessError::Installation)?;
-        let user_data_root = installation.user_data_root();
-        let access_root = vapor_core::product_layout::platform_ssh_access_root(&user_data_root);
-        Self::new_with_roots(user_data_root, access_root)
+        let vapor_root = installation.vapor_root();
+        let access_root = vapor_core::product_layout::platform_ssh_access_root(&vapor_root);
+        Self::new_with_roots(vapor_root, access_root)
     }
 
-    /// Construct access operations for an already resolved Vapor User Data root.
-    pub fn new(user_data_root: PathBuf) -> Result<Self, PlatformAccessError> {
-        let access_root = user_data_root.join("platform/ssh-access");
-        Self::new_with_roots(user_data_root, access_root)
+    /// Construct access operations for an already resolved Vapor root root.
+    pub fn new(vapor_root: PathBuf) -> Result<Self, PlatformAccessError> {
+        let access_root = vapor_root.join("platform/ssh-access");
+        Self::new_with_roots(vapor_root, access_root)
     }
 
     fn new_with_roots(
-        tool_user_data_root: PathBuf,
+        tool_vapor_root: PathBuf,
         access_root: PathBuf,
     ) -> Result<Self, PlatformAccessError> {
         let configured =
@@ -195,7 +195,7 @@ impl PlatformAccess {
         let origin = validate_origin(&configured)?;
         Ok(Self {
             root: access_root,
-            tool_user_data_root,
+            tool_vapor_root,
             origin,
         })
     }
@@ -207,7 +207,7 @@ impl PlatformAccess {
     ) -> Result<AuthorizationFlow, PlatformAccessError> {
         validate_request(&request)?;
         self.ensure_private_directory()?;
-        let tools = OpenSshProvider::discover_for_user_data(&self.tool_user_data_root)
+        let tools = OpenSshProvider::discover_for_vapor_root(&self.tool_vapor_root)
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
@@ -360,12 +360,11 @@ impl PlatformAccess {
     /// Explicitly pin the SSH host key currently published over the trusted HTTPS origin.
     pub fn trust_host(&self, expected_fingerprint: &str) -> Result<String, PlatformAccessError> {
         let metadata = self.connection_metadata()?;
-        let tools = OpenSshProvider::discover_for_user_data(&self.vapor_user_data_root())
+        let tools = OpenSshProvider::discover_for_vapor_root(&self.tool_vapor_root)
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
-        let fingerprint =
-            host_key_fingerprint(&tools, &self.tool_user_data_root, &metadata.host_key)?;
+        let fingerprint = host_key_fingerprint(&tools, &self.tool_vapor_root, &metadata.host_key)?;
         if fingerprint != expected_fingerprint {
             return Err(PlatformAccessError::FingerprintMismatch {
                 expected: expected_fingerprint.to_owned(),
@@ -383,11 +382,11 @@ impl PlatformAccess {
     /// Read and fingerprint the HTTPS-authenticated SSH host key without pinning it.
     pub fn host_fingerprint(&self) -> Result<String, PlatformAccessError> {
         let metadata = self.connection_metadata()?;
-        let tools = OpenSshProvider::discover_for_user_data(&self.vapor_user_data_root())
+        let tools = OpenSshProvider::discover_for_vapor_root(&self.tool_vapor_root)
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
-        host_key_fingerprint(&tools, &self.tool_user_data_root, &metadata.host_key)
+        host_key_fingerprint(&tools, &self.tool_vapor_root, &metadata.host_key)
     }
 
     fn connection_metadata(&self) -> Result<ConnectionMetadata, PlatformAccessError> {
@@ -489,7 +488,7 @@ impl PlatformAccess {
         if !known_hosts.is_file() {
             return Err(PlatformAccessError::HostKeyNotTrusted);
         }
-        let tools = OpenSshProvider::discover_for_user_data(&self.vapor_user_data_root())
+        let tools = OpenSshProvider::discover_for_vapor_root(&self.tool_vapor_root)
             .ensure_installed()
             .map_err(PlatformAccessError::OpenSsh)?
             .tools;
@@ -497,9 +496,6 @@ impl PlatformAccess {
         Ok((status, tools))
     }
 
-    fn vapor_user_data_root(&self) -> PathBuf {
-        self.tool_user_data_root.clone()
-    }
     fn identity_path(&self) -> PathBuf {
         self.root.join("id_ed25519")
     }
@@ -1085,7 +1081,7 @@ mod tests {
     }
 
     #[test]
-    fn status_proof_is_persisted_under_user_data_with_private_mode() {
+    fn status_proof_is_persisted_under_vapor_root_with_private_mode() {
         let root =
             std::env::temp_dir().join(format!("vapor-platform-access-test-{}", std::process::id()));
         let access = PlatformAccess::new(root.join("userdata")).unwrap();

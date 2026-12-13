@@ -287,7 +287,7 @@ impl ManagedToolchain {
     ///
     /// This is shared by operations that execute installation-bundled tools
     /// directly and therefore must honor the same metadata as the managed
-    /// developer toolchain without inheriting its separate user-data roots.
+    /// developer toolchain without inheriting its separate Vapor roots.
     pub fn installation_pin(
         installation: &VaporInstallation,
     ) -> Result<Option<ToolchainPin>, ToolchainError> {
@@ -355,7 +355,7 @@ impl ManagedToolchain {
         pin: ToolchainPin,
     ) -> Result<Self, ToolchainError> {
         let vapor_home = installation.root.clone();
-        let data_root = installation.user_data_root();
+        let data_root = installation.vapor_root();
 
         let root_layout = crate::product_layout::VaporRootLayout::from_root(data_root.clone());
         let rustup_home = root_layout.rustup_home();

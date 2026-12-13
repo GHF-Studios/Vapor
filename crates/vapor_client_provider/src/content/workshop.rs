@@ -754,7 +754,7 @@ fn run_steamcmd_workshop_builds(
     }
     vapor_core::managed_process::configure_vapor_temp_directory(
         &mut command,
-        paths.installation().user_data_root(),
+        paths.installation().vapor_root(),
     )
     .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command
@@ -813,7 +813,7 @@ pub(super) fn run_steamcmd_workshop_downloads(
     }
     vapor_core::managed_process::configure_vapor_temp_directory(
         &mut command,
-        installation.user_data_root(),
+        installation.vapor_root(),
     )
     .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command

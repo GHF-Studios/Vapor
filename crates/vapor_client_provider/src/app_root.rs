@@ -54,8 +54,8 @@ fn sync_source_tree(
     clear_when_missing: bool,
 ) -> Result<usize, String> {
     let source = paths.source().root().join(source_relative);
-    let target = paths.installation().user_data_root().join(target_relative);
-    ensure_contained(paths.installation().user_data_root(), &target)?;
+    let target = paths.installation().vapor_root().join(target_relative);
+    ensure_contained(paths.installation().vapor_root(), &target)?;
     if source.is_dir() {
         let canonical =
             fs::canonicalize(&source).map_err(|error| path_error("resolve", &source, error))?;

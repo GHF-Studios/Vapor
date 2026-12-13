@@ -27,9 +27,9 @@ pub fn stage_standalone_release(
         return Err("standalone release staging needs at least one runtime target".to_owned());
     }
 
-    let user_data_root = vapor_core::product_layout::user_data_root()
-        .ok_or_else(|| "could not resolve the canonical Vapor User Data location".to_owned())?;
-    let output_root = user_data_root.join("output");
+    let vapor_root = vapor_core::product_layout::vapor_root()
+        .ok_or_else(|| "could not resolve the canonical Vapor root location".to_owned())?;
+    let output_root = vapor_root.join("output");
     let final_root = output_root.join("standalone/release");
     let parent = final_root
         .parent()

@@ -32,7 +32,7 @@ impl fmt::Display for SteamCommandError {
             ),
             Self::SteamCmdUnavailable(None) => write!(
                 formatter,
-                "Vapor-managed SteamCMD is not installed in Vapor User Data"
+                "Vapor-managed SteamCMD is not installed in Vapor root"
             ),
             Self::DistributionJobRequired(operation) => write!(formatter, "{operation}"),
             Self::MissingAccount => write!(formatter, "Steam account must not be empty"),

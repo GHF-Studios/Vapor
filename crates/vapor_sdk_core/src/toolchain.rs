@@ -16,22 +16,22 @@ pub use plan::{ToolchainInstallPlan, ToolchainPlanError, toolchain_install_plan}
 /// Environment variable that overrides where Vapor stores executable-local state.
 pub const VAPOR_HOME_ENV: &str = "VAPOR_HOME";
 
-/// Directory under Vapor User Data that owns the Rustup bootstrap binary.
+/// Directory under Vapor root that owns the Rustup bootstrap binary.
 pub const RUSTUP_DIR: &str = "tools/rustup";
 
-/// Directory under Vapor User Data/tools/rustup that contains Rustup.
+/// Directory under Vapor root/tools/rustup that contains Rustup.
 pub const RUSTUP_BIN_DIR: &str = "bin";
 
-/// Directory under Vapor User Data used as Rustup's managed home.
+/// Directory under Vapor root used as Rustup's managed home.
 pub const RUSTUP_HOME_DIR: &str = "tools/rustup/home";
 
-/// Directory under Vapor User Data used as Cargo's managed home.
+/// Directory under Vapor root used as Cargo's managed home.
 pub const CARGO_HOME_DIR: &str = "tools/cargo/home";
 
-/// Directory under Vapor User Data reserved for Rustup acquisition/bootstrap state.
+/// Directory under Vapor root reserved for Rustup acquisition/bootstrap state.
 pub const TOOLCHAIN_BOOTSTRAP_DIR: &str = "toolchain-bootstrap";
 
-/// Directory under Vapor User Data for SDK-managed build outputs.
+/// Directory under Vapor root for SDK-managed build outputs.
 pub const OUTPUT_DIR: &str = "output";
 
 /// Toolchain commands for the pinned SDK-managed Rust/Cargo toolchain.

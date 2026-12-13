@@ -1328,7 +1328,7 @@ mod tests {
         let temporary = tempfile::tempdir().expect("temporary Vapor home");
         let installation = VaporInstallation::initialize_home(&temporary.path().join("vapor-home"))
             .expect("initialize test Vapor home")
-            .with_test_user_data_root(temporary.path().join("vapor-user-data"));
+            .with_test_vapor_root(temporary.path().join("vapor-user-data"));
         let destination = temporary.path().join("restored-workspace");
 
         let error =
@@ -1351,7 +1351,7 @@ mod tests {
         let temporary = tempfile::tempdir().expect("temporary Vapor home");
         let installation = VaporInstallation::initialize_home(&temporary.path().join("vapor-home"))
             .expect("initialize test Vapor home")
-            .with_test_user_data_root(temporary.path().join("vapor-user-data"));
+            .with_test_vapor_root(temporary.path().join("vapor-user-data"));
         fs::create_dir_all(installation.root.join("metadata")).expect("create metadata directory");
         fs::write(
             installation.root.join("metadata/toolchain.toml"),
@@ -1407,8 +1407,8 @@ mod tests {
         let temporary = tempfile::tempdir().expect("temporary Vapor home");
         let installation = VaporInstallation::initialize_home(&temporary.path().join("vapor-home"))
             .expect("initialize test Vapor home")
-            .with_test_user_data_root(temporary.path().join("vapor-user-data"));
-        let destination = installation.user_data_root().join("tools/restore-test");
+            .with_test_vapor_root(temporary.path().join("vapor-user-data"));
+        let destination = installation.vapor_root().join("tools/restore-test");
         let clone_called = Cell::new(false);
         let tool_setup_called = Cell::new(false);
         let ide_reconcile_called = Cell::new(false);
@@ -1464,7 +1464,7 @@ mod tests {
         let bare_remote = temporary.path().join("remote.git");
         let destination_root = temporary.path().join("restored-workspace");
         let installation_root = temporary.path().join("vapor-home");
-        let user_data_root = temporary.path().join("vapor-user-data");
+        let vapor_root = temporary.path().join("vapor-user-data");
 
         fs::create_dir(&repository).expect("create source repository");
         super::run_git(
@@ -1555,7 +1555,7 @@ mod tests {
         let expected_remote = pin.remote_url.clone().unwrap();
         let installation = VaporInstallation::initialize_home(&installation_root)
             .expect("initialize isolated Vapor home")
-            .with_test_user_data_root(user_data_root);
+            .with_test_vapor_root(vapor_root);
 
         RestoreFixture {
             git,

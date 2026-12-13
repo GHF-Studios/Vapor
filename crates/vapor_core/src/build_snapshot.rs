@@ -794,7 +794,7 @@ pub fn restore_registered_snapshot_from_signed_archive<R: Read>(
     let initial_inputs = registered_snapshot_restore_inputs(installation, target_triple)?;
 
     let prepared = prepare_snapshot_from_signed_archive(
-        &initial_inputs.user_data_root,
+        &initial_inputs.vapor_root,
         manifest_bytes,
         signature_hex,
         trusted_keys,
@@ -811,7 +811,7 @@ pub fn restore_registered_snapshot_from_signed_archive<R: Read>(
     // cannot promote a candidate prepared for stale compatibility data.
     let manifest = prepared.manifest().clone();
     let host_lock = crate::cargo::lock_cargo_snapshot_host(
-        &initial_inputs.user_data_root,
+        &initial_inputs.vapor_root,
         &initial_inputs.compatibility.build_host_triple,
     )
     .map_err(BuildSnapshotError::Io)?;
@@ -819,7 +819,7 @@ pub fn restore_registered_snapshot_from_signed_archive<R: Read>(
     ensure_registered_snapshot_restore_inputs_unchanged(&initial_inputs, &current_inputs)?;
 
     activate_prepared_snapshot(
-        &initial_inputs.user_data_root,
+        &initial_inputs.vapor_root,
         &initial_inputs.compatibility.build_host_triple,
         target_triple,
         prepared,
@@ -832,7 +832,7 @@ pub fn restore_registered_snapshot_from_signed_archive<R: Read>(
 struct RegisteredSnapshotRestoreInputs {
     compatibility: SnapshotCompatibility,
     roots: Vec<String>,
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
 }
 
 fn registered_snapshot_restore_inputs(
@@ -868,7 +868,7 @@ fn registered_snapshot_restore_inputs(
     Ok(RegisteredSnapshotRestoreInputs {
         compatibility: expected,
         roots: registered_snapshot_roots(&context)?,
-        user_data_root: installation.user_data_root(),
+        vapor_root: installation.vapor_root(),
     })
 }
 
@@ -1727,7 +1727,7 @@ pub enum SnapshotIndexEntryKindView {
 #[derive(Debug)]
 pub struct LocalSnapshotInventory {
     _host_lock: crate::cargo::CargoSnapshotHostLock,
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     source_roots: Vec<(String, PathBuf)>,
     roots: Vec<String>,
     entries: Vec<SnapshotIndexEntry>,
@@ -1774,8 +1774,8 @@ pub fn inspect_registered_snapshot_inventory(
         )));
     }
     let build_host_triple = toolchain.host_triple;
-    let user_data_root = installation.user_data_root();
-    let host_lock = crate::cargo::lock_cargo_snapshot_host(&user_data_root, build_host_triple)
+    let vapor_root = installation.vapor_root();
+    let host_lock = crate::cargo::lock_cargo_snapshot_host(&vapor_root, build_host_triple)
         .map_err(BuildSnapshotError::Io)?;
     let mut workspaces = context.workspaces.iter();
     let first = workspaces.next().ok_or_else(|| {
@@ -1789,7 +1789,7 @@ pub fn inspect_registered_snapshot_inventory(
         &projects,
         &context.profiles,
         false,
-        &user_data_root,
+        &vapor_root,
         host_lock,
         build_host_triple,
         target_triple,
@@ -1877,7 +1877,7 @@ pub struct SnapshotArchiveReport {
 }
 
 /// Output of a Vapor-managed local candidate capture. The archive is unsigned
-/// and remains in Vapor User Data; it is for measurement and local proof only.
+/// and remains in Vapor root; it is for measurement and local proof only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LocalSnapshotCaptureReport {
     pub build: SnapshotBuildReport,
@@ -1908,13 +1908,13 @@ pub fn capture_registered_snapshot_archive(
         &build.runtime_target_triple,
         index_limits,
     )?;
-    let user_data_root = installation.user_data_root();
+    let vapor_root = installation.vapor_root();
     let output_directory = local_snapshot_candidate_directory(
-        &user_data_root,
+        &vapor_root,
         &build.build_host_triple,
         &build.runtime_target_triple,
     )?;
-    ensure_snapshot_directory(&user_data_root, &output_directory)?;
+    ensure_snapshot_directory(&vapor_root, &output_directory)?;
 
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2011,7 +2011,7 @@ fn retain_only_local_snapshot_candidate(
 }
 
 fn local_snapshot_candidate_directory(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     target: &str,
 ) -> Result<PathBuf, BuildSnapshotError> {
@@ -2028,7 +2028,7 @@ fn local_snapshot_candidate_directory(
             )));
         }
     }
-    Ok(user_data_root
+    Ok(vapor_root
         .join("cache/build-snapshots/candidates/local")
         .join(build_host)
         .join(target))
@@ -2225,9 +2225,9 @@ fn validate_snapshot_source_directory(
         )));
     }
     let canonical = fs::canonicalize(source).map_err(BuildSnapshotError::Io)?;
-    let canonical_user_data =
-        fs::canonicalize(&inventory.user_data_root).map_err(BuildSnapshotError::Io)?;
-    if !canonical.starts_with(&canonical_user_data) || canonical != source {
+    let canonical_vapor_root =
+        fs::canonicalize(&inventory.vapor_root).map_err(BuildSnapshotError::Io)?;
+    if !canonical.starts_with(&canonical_vapor_root) || canonical != source {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
             "Cargo target directory resolved through a link or escaped User Data: {}",
             entry.path
@@ -2258,9 +2258,9 @@ fn snapshot_source_path(
     } else {
         source_root.join(relative)
     };
-    if !source.starts_with(&inventory.user_data_root) {
+    if !source.starts_with(&inventory.vapor_root) {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(
-            "captured source path escaped Vapor User Data".to_owned(),
+            "captured source path escaped Vapor root".to_owned(),
         ));
     }
     Ok(source)
@@ -2284,9 +2284,9 @@ fn copy_snapshot_source_file<W: Write>(
         )));
     }
     let canonical = fs::canonicalize(source).map_err(BuildSnapshotError::Io)?;
-    let canonical_user_data =
-        fs::canonicalize(&inventory.user_data_root).map_err(BuildSnapshotError::Io)?;
-    if !canonical.starts_with(&canonical_user_data) || canonical != source {
+    let canonical_vapor_root =
+        fs::canonicalize(&inventory.vapor_root).map_err(BuildSnapshotError::Io)?;
+    if !canonical.starts_with(&canonical_vapor_root) || canonical != source {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
             "Cargo target file resolved through a link or escaped User Data: {}",
             entry.path
@@ -2467,13 +2467,13 @@ fn write_tar_padding<W: Write>(output: &mut W, size: u64) -> Result<(), BuildSna
 /// Inventory the complete current Vapor Core and registered-workspace target
 /// roots. It infers every path from Vapor's workspace and User Data layout,
 /// rejects links and special files, and performs no writes. The lock must cover
-/// the same User Data root and compiler host as this inventory. Ownership of
+/// the same Vapor root and compiler host as this inventory. Ownership of
 /// the lock transfers to the returned inventory, keeping the target trees
 /// stable while the caller reads and archives them.
 #[cfg(test)]
 fn inspect_local_snapshot_inventory(
     workspace: &crate::VaporWorkspace,
-    user_data_root: &Path,
+    vapor_root: &Path,
     host_lock: crate::cargo::CargoSnapshotHostLock,
     build_host_triple: &str,
     target_triple: &str,
@@ -2483,7 +2483,7 @@ fn inspect_local_snapshot_inventory(
         &workspace.projects,
         &[],
         true,
-        user_data_root,
+        vapor_root,
         host_lock,
         build_host_triple,
         target_triple,
@@ -2498,17 +2498,16 @@ fn inspect_local_snapshot_inventory_for_projects(
     projects: &[crate::VaporProject],
     profiles: &[SnapshotBuildProfile],
     include_core: bool,
-    user_data_root: &Path,
+    vapor_root: &Path,
     host_lock: crate::cargo::CargoSnapshotHostLock,
     build_host_triple: &str,
     target_triple: &str,
     builder_environment_digest: String,
     limits: &SnapshotIndexLimits,
 ) -> Result<LocalSnapshotInventory, BuildSnapshotError> {
-    if !host_lock.covers(user_data_root, build_host_triple) {
+    if !host_lock.covers(vapor_root, build_host_triple) {
         return Err(BuildSnapshotError::InvalidSnapshotIndex(
-            "exclusive Cargo host lock does not cover this User Data root and compiler host"
-                .to_owned(),
+            "exclusive Cargo host lock does not cover this Vapor root and compiler host".to_owned(),
         ));
     }
     validate_snapshot_index_limits(limits)?;
@@ -2517,14 +2516,14 @@ fn inspect_local_snapshot_inventory_for_projects(
     if include_core {
         root_sources.push((
             "core".to_owned(),
-            crate::cargo::core_cargo_target_dir(user_data_root, build_host_triple, target_triple)
+            crate::cargo::core_cargo_target_dir(vapor_root, build_host_triple, target_triple)
                 .map_err(|error| BuildSnapshotError::InvalidSnapshotIndex(error.to_string()))?,
         ));
     }
     for project in projects {
         let logical_root = project.cargo_target_id.clone();
         let source_root = crate::cargo::workspace_cargo_target_dir(
-            user_data_root,
+            vapor_root,
             build_host_triple,
             target_triple,
             &project.cargo_target_id,
@@ -2578,7 +2577,7 @@ fn inspect_local_snapshot_inventory_for_projects(
     let mut total_file_bytes = 0_u64;
     let mut windows_paths = BTreeSet::new();
     for (logical_root, source_root) in &root_sources {
-        if !snapshot_directory_chain_exists(user_data_root, source_root)? {
+        if !snapshot_directory_chain_exists(vapor_root, source_root)? {
             return Err(BuildSnapshotError::InvalidSnapshotIndex(format!(
                 "declared Cargo target root is missing: {logical_root}"
             )));
@@ -2614,7 +2613,7 @@ fn inspect_local_snapshot_inventory_for_projects(
 
     Ok(LocalSnapshotInventory {
         _host_lock: host_lock,
-        user_data_root: user_data_root.to_path_buf(),
+        vapor_root: vapor_root.to_path_buf(),
         source_roots: root_sources,
         roots,
         entries,
@@ -2951,7 +2950,7 @@ pub fn validate_snapshot_tar<R: Read>(
 /// The destination must not exist and its parent must already exist. Archive
 /// bytes are checked against the signed index while they are written, and any
 /// error removes the staging tree. The caller owns the destination and must
-/// select it beneath canonical Vapor User Data; this parser does not choose a
+/// select it beneath canonical Vapor root; this parser does not choose a
 /// storage root. This function never activates the result.
 pub fn extract_snapshot_tar<R: Read>(
     reader: VerifiedSnapshotFrame<R>,
@@ -3171,14 +3170,14 @@ impl PreparedBuildSnapshot {
 }
 
 /// Verify a signed archive and extract it to an inactive sibling of the
-/// canonical Cargo target parent under Vapor User Data.
+/// canonical Cargo target parent under Vapor root.
 ///
 /// The host/target parent is derived from the signed compatibility identity;
 /// callers cannot choose a staging root. Resource ceilings remain explicit
 /// because no production candidate has yet established target limits.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_snapshot_from_signed_archive<R: Read>(
-    user_data_root: &Path,
+    vapor_root: &Path,
     manifest_bytes: &[u8],
     signature_hex: &str,
     trusted_keys: &[BuildCachePublicKey],
@@ -3189,14 +3188,14 @@ pub fn prepare_snapshot_from_signed_archive<R: Read>(
     archive_limits: SnapshotArchiveLimits,
 ) -> Result<PreparedBuildSnapshot, BuildSnapshotError> {
     let manifest = verify_manifest(manifest_bytes, signature_hex, trusted_keys, expected)?;
-    ensure_snapshot_directory(user_data_root, user_data_root)?;
+    ensure_snapshot_directory(vapor_root, vapor_root)?;
     let parent = crate::cargo::cargo_snapshot_parent(
-        user_data_root,
+        vapor_root,
         &expected.build_host_triple,
         &expected.target_triple,
     )
     .map_err(|error| BuildSnapshotError::Activation(error.to_string()))?;
-    ensure_snapshot_directory(user_data_root, &parent)?;
+    ensure_snapshot_directory(vapor_root, &parent)?;
 
     let transaction_id = snapshot_transaction_id();
     let staging_root = parent.with_file_name(format!(
@@ -3243,28 +3242,26 @@ impl Drop for PreparedBuildSnapshot {
 /// deterministically finish or roll back a process interrupted between the
 /// two same-volume directory renames.
 pub fn activate_prepared_snapshot(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     target_triple: &str,
     mut prepared: PreparedBuildSnapshot,
     host_lock: &crate::cargo::CargoSnapshotHostLock,
 ) -> Result<(), BuildSnapshotError> {
-    if !host_lock.covers(user_data_root, build_host) {
+    if !host_lock.covers(vapor_root, build_host) {
         return Err(BuildSnapshotError::Activation(
-            "exclusive Cargo host lock does not cover this User Data root and build host"
-                .to_owned(),
+            "exclusive Cargo host lock does not cover this Vapor root and build host".to_owned(),
         ));
     }
-    recover_snapshot_activations_under_lock(user_data_root, build_host)?;
+    recover_snapshot_activations_under_lock(vapor_root, build_host)?;
     let manifest = prepared.manifest.manifest();
     if manifest.build_host_triple != build_host || manifest.target_triple != target_triple {
         return Err(BuildSnapshotError::Activation(
             "prepared snapshot identity does not match the canonical host/target".to_owned(),
         ));
     }
-    let destination =
-        crate::cargo::cargo_snapshot_parent(user_data_root, build_host, target_triple)
-            .map_err(|error| BuildSnapshotError::Activation(error.to_string()))?;
+    let destination = crate::cargo::cargo_snapshot_parent(vapor_root, build_host, target_triple)
+        .map_err(|error| BuildSnapshotError::Activation(error.to_string()))?;
     let target_component = destination
         .file_name()
         .and_then(|name| name.to_str())
@@ -3288,7 +3285,7 @@ pub fn activate_prepared_snapshot(
         ));
     }
     require_real_directory(&staging_root)?;
-    ensure_snapshot_directory(user_data_root, build_parent)?;
+    ensure_snapshot_directory(vapor_root, build_parent)?;
 
     let transaction_id = staging_root
         .file_name()
@@ -3331,10 +3328,9 @@ pub fn activate_prepared_snapshot(
         backup_name,
         had_previous,
     };
-    let journal_path = snapshot_activation_directory(user_data_root, build_host)
-        .join(format!("{target_triple}.json"));
-    if let Err(error) =
-        persist_activation_journal(user_data_root, build_host, &journal_path, &journal)
+    let journal_path =
+        snapshot_activation_directory(vapor_root, build_host).join(format!("{target_triple}.json"));
+    if let Err(error) = persist_activation_journal(vapor_root, build_host, &journal_path, &journal)
     {
         // The journal can be linked successfully even when the final directory
         // sync reports an error. If it exists, preserve the stage so recovery
@@ -3360,27 +3356,27 @@ pub fn activate_prepared_snapshot(
         sync_directory(build_parent)?;
     }
     fs::remove_file(&journal_path).map_err(BuildSnapshotError::Io)?;
-    sync_directory(&snapshot_activation_directory(user_data_root, build_host))?;
+    sync_directory(&snapshot_activation_directory(vapor_root, build_host))?;
     Ok(())
 }
 
 /// Recover every interrupted target activation for this build host. This is
 /// intended for preflight before Cargo use and takes the exclusive host lock.
 pub fn recover_snapshot_activations(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
 ) -> Result<(), BuildSnapshotError> {
-    let _host_lock = crate::cargo::lock_cargo_snapshot_host(user_data_root, build_host)
+    let _host_lock = crate::cargo::lock_cargo_snapshot_host(vapor_root, build_host)
         .map_err(BuildSnapshotError::Io)?;
-    recover_snapshot_activations_under_lock(user_data_root, build_host)
+    recover_snapshot_activations_under_lock(vapor_root, build_host)
 }
 
 pub(crate) fn has_pending_snapshot_activation(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
 ) -> Result<bool, BuildSnapshotError> {
-    let directory = snapshot_activation_directory(user_data_root, build_host);
-    if !snapshot_directory_chain_exists(user_data_root, &directory)? {
+    let directory = snapshot_activation_directory(vapor_root, build_host);
+    if !snapshot_directory_chain_exists(vapor_root, &directory)? {
         return Ok(false);
     }
     let entries = match fs::read_dir(&directory) {
@@ -3398,11 +3394,11 @@ pub(crate) fn has_pending_snapshot_activation(
 }
 
 pub(crate) fn recover_snapshot_activations_under_lock(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
 ) -> Result<(), BuildSnapshotError> {
-    let directory = snapshot_activation_directory(user_data_root, build_host);
-    if !snapshot_directory_chain_exists(user_data_root, &directory)? {
+    let directory = snapshot_activation_directory(vapor_root, build_host);
+    if !snapshot_directory_chain_exists(vapor_root, &directory)? {
         return Ok(());
     }
     let entries = match fs::read_dir(&directory) {
@@ -3445,8 +3441,8 @@ pub(crate) fn recover_snapshot_activations_under_lock(
         let journal_bytes = fs::read(&path).map_err(BuildSnapshotError::Io)?;
         let journal: SnapshotActivationJournal = serde_json::from_slice(&journal_bytes)
             .map_err(|error| BuildSnapshotError::ActivationRecovery(error.to_string()))?;
-        validate_activation_journal(user_data_root, &path, build_host, &journal)?;
-        recover_activation_journal(user_data_root, build_host, &path, &journal)?;
+        validate_activation_journal(vapor_root, &path, build_host, &journal)?;
+        recover_activation_journal(vapor_root, build_host, &path, &journal)?;
     }
     sync_directory(&directory)?;
     Ok(())
@@ -3471,8 +3467,8 @@ impl Drop for SnapshotSpoolGuard {
     }
 }
 
-fn snapshot_activation_directory(user_data_root: &Path, build_host: &str) -> PathBuf {
-    user_data_root
+fn snapshot_activation_directory(vapor_root: &Path, build_host: &str) -> PathBuf {
+    vapor_root
         .join("cache/build-locks")
         .join(build_host)
         .join("activations")
@@ -3505,7 +3501,7 @@ fn validate_transaction_id(transaction_id: &str) -> Result<(), BuildSnapshotErro
 }
 
 fn validate_activation_journal(
-    user_data_root: &Path,
+    vapor_root: &Path,
     journal_path: &Path,
     build_host: &str,
     journal: &SnapshotActivationJournal,
@@ -3551,7 +3547,7 @@ fn validate_activation_journal(
             "staging and backup transaction ids differ".to_owned(),
         ));
     }
-    let expected_directory = snapshot_activation_directory(user_data_root, build_host);
+    let expected_directory = snapshot_activation_directory(vapor_root, build_host);
     if journal_path.parent() != Some(expected_directory.as_path()) {
         return Err(BuildSnapshotError::ActivationRecovery(
             "activation journal is outside the canonical User Data lock directory".to_owned(),
@@ -3561,18 +3557,18 @@ fn validate_activation_journal(
 }
 
 fn recover_activation_journal(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     journal_path: &Path,
     journal: &SnapshotActivationJournal,
 ) -> Result<(), BuildSnapshotError> {
     let destination =
-        crate::cargo::cargo_snapshot_parent(user_data_root, build_host, &journal.target_triple)
+        crate::cargo::cargo_snapshot_parent(vapor_root, build_host, &journal.target_triple)
             .map_err(|error| BuildSnapshotError::ActivationRecovery(error.to_string()))?;
     let parent = destination.parent().ok_or_else(|| {
         BuildSnapshotError::ActivationRecovery("target parent has no parent".to_owned())
     })?;
-    ensure_snapshot_directory(user_data_root, parent)?;
+    ensure_snapshot_directory(vapor_root, parent)?;
     let staging = parent.join(&journal.staging_name);
     let backup = parent.join(&journal.backup_name);
     let destination_exists = real_directory_exists(&destination)?;
@@ -3613,7 +3609,7 @@ fn recover_activation_journal(
     }
     sync_directory(parent)?;
     fs::remove_file(journal_path).map_err(BuildSnapshotError::Io)?;
-    sync_directory(&snapshot_activation_directory(user_data_root, build_host))?;
+    sync_directory(&snapshot_activation_directory(vapor_root, build_host))?;
     Ok(())
 }
 
@@ -3643,17 +3639,17 @@ fn require_real_directory(path: &Path) -> Result<(), BuildSnapshotError> {
 fn ensure_snapshot_directory(root: &Path, directory: &Path) -> Result<(), BuildSnapshotError> {
     if !root.is_absolute() || !directory.starts_with(root) {
         return Err(BuildSnapshotError::Activation(
-            "snapshot path is outside absolute Vapor User Data".to_owned(),
+            "snapshot path is outside absolute Vapor root".to_owned(),
         ));
     }
     let root_metadata = fs::symlink_metadata(root).map_err(BuildSnapshotError::Io)?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(BuildSnapshotError::Activation(
-            "Vapor User Data root is not a real directory".to_owned(),
+            "Vapor root root is not a real directory".to_owned(),
         ));
     }
     let relative = directory.strip_prefix(root).map_err(|_| {
-        BuildSnapshotError::Activation("snapshot path escaped Vapor User Data".to_owned())
+        BuildSnapshotError::Activation("snapshot path escaped Vapor root".to_owned())
     })?;
     let mut current = root.to_path_buf();
     for component in relative.components() {
@@ -3679,17 +3675,17 @@ fn snapshot_directory_chain_exists(
 ) -> Result<bool, BuildSnapshotError> {
     if !root.is_absolute() || !directory.starts_with(root) {
         return Err(BuildSnapshotError::ActivationRecovery(
-            "activation journal path is outside Vapor User Data".to_owned(),
+            "activation journal path is outside Vapor root".to_owned(),
         ));
     }
     let root_metadata = fs::symlink_metadata(root).map_err(BuildSnapshotError::Io)?;
     if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
         return Err(BuildSnapshotError::ActivationRecovery(
-            "Vapor User Data root is not a real directory".to_owned(),
+            "Vapor root root is not a real directory".to_owned(),
         ));
     }
     let relative = directory.strip_prefix(root).map_err(|_| {
-        BuildSnapshotError::ActivationRecovery("journal path escaped Vapor User Data".to_owned())
+        BuildSnapshotError::ActivationRecovery("journal path escaped Vapor root".to_owned())
     })?;
     let mut current = root.to_path_buf();
     for component in relative.components() {
@@ -3726,13 +3722,13 @@ fn create_private_spool(path: &Path) -> Result<fs::File, BuildSnapshotError> {
 }
 
 fn persist_activation_journal(
-    user_data_root: &Path,
+    vapor_root: &Path,
     build_host: &str,
     journal_path: &Path,
     journal: &SnapshotActivationJournal,
 ) -> Result<(), BuildSnapshotError> {
-    let directory = snapshot_activation_directory(user_data_root, build_host);
-    ensure_snapshot_directory(user_data_root, &directory)?;
+    let directory = snapshot_activation_directory(vapor_root, build_host);
+    ensure_snapshot_directory(vapor_root, &directory)?;
     match fs::symlink_metadata(journal_path) {
         Ok(_) => {
             return Err(BuildSnapshotError::ActivationRecovery(
@@ -4503,7 +4499,7 @@ pub struct VerifiedSnapshotArchive<R> {
 /// Verify while copying the exact source bytes into a fresh private spool,
 /// then return that verified copy for streaming decode. The caller's reader
 /// is consumed once; later source mutation cannot change decoded bytes. The
-/// caller creates the spool under Vapor User Data so temporary archive bytes
+/// caller creates the spool under Vapor root so temporary archive bytes
 /// stay inside the canonical managed data root.
 pub fn verify_snapshot_archive<R: Read, S: Read + Write + Seek>(
     reader: R,
@@ -5103,22 +5099,22 @@ mod tests {
     }
 
     #[test]
-    fn local_candidate_directory_is_derived_from_user_data_and_validated_identity() {
-        let user_data = Path::new("/vapor-data");
+    fn local_candidate_directory_is_derived_from_vapor_root_and_validated_identity() {
+        let vapor_root = Path::new("/vapor-data");
         assert_eq!(
             local_snapshot_candidate_directory(
-                user_data,
+                vapor_root,
                 "x86_64-unknown-linux-gnu",
                 "x86_64-unknown-linux-gnu",
             )
             .expect("canonical local candidate directory"),
-            user_data
+            vapor_root
                 .join("cache/build-snapshots/candidates/local")
                 .join("x86_64-unknown-linux-gnu")
                 .join("x86_64-unknown-linux-gnu")
         );
-        assert!(local_snapshot_candidate_directory(user_data, "../escape", "target").is_err());
-        assert!(local_snapshot_candidate_directory(user_data, "host", "../escape").is_err());
+        assert!(local_snapshot_candidate_directory(vapor_root, "../escape", "target").is_err());
+        assert!(local_snapshot_candidate_directory(vapor_root, "host", "../escape").is_err());
     }
 
     #[test]
@@ -5695,10 +5691,10 @@ version = "0.5.0"
     #[test]
     fn local_snapshot_archive_is_deterministic_bounded_and_matches_the_signed_index_contract() {
         let temp = tempfile::tempdir().expect("temporary snapshot User Data");
-        let user_data = temp.path().join("user-data");
+        let vapor_root = temp.path().join("user-data");
         let host = "x86_64-unknown-linux-gnu";
         let target = host;
-        let root = crate::cargo::core_cargo_target_dir(&user_data, host, target)
+        let root = crate::cargo::core_cargo_target_dir(&vapor_root, host, target)
             .expect("canonical core snapshot root");
         let long_component = "cargo-artifact-path-component-that-exercises-the-pax-path-record-0123456789-0123456789-0123456789";
         let nested = root.join("debug").join(long_component);
@@ -5719,12 +5715,12 @@ version = "0.5.0"
             max_path_bytes: 512,
         };
         let lock =
-            crate::cargo::lock_cargo_snapshot_host(&user_data, host).expect("exclusive host lock");
+            crate::cargo::lock_cargo_snapshot_host(&vapor_root, host).expect("exclusive host lock");
         let inventory = inspect_local_snapshot_inventory_for_projects(
             &[],
             &[],
             true,
-            &user_data,
+            &vapor_root,
             lock,
             host,
             target,
@@ -5779,7 +5775,7 @@ version = "0.5.0"
     }
 
     #[test]
-    fn local_snapshot_inventory_is_derived_from_workspace_and_user_data_roots() {
+    fn local_snapshot_inventory_is_derived_from_workspace_and_vapor_roots() {
         let temp = tempfile::tempdir().expect("temporary snapshot workspace");
         let source_root = temp.path().join("sources/vapor");
         fs::create_dir_all(&source_root).expect("workspace root");
@@ -5794,13 +5790,13 @@ version = "0.5.0"
         )
         .expect("project manifest");
         let workspace = VaporWorkspace::load(&source_root).expect("declared Vapor workspace");
-        let user_data = temp.path().join("user-data");
+        let vapor_root = temp.path().join("user-data");
         let host = "x86_64-unknown-linux-gnu";
         let target = host;
-        let core = crate::cargo::core_cargo_target_dir(&user_data, host, target)
+        let core = crate::cargo::core_cargo_target_dir(&vapor_root, host, target)
             .expect("canonical core cache path");
         let project = crate::cargo::workspace_cargo_target_dir(
-            &user_data,
+            &vapor_root,
             host,
             target,
             &workspace.projects[0].cargo_target_id,
@@ -5817,10 +5813,15 @@ version = "0.5.0"
             max_total_file_bytes: 1024,
             max_path_bytes: 512,
         };
-        let host_lock = crate::cargo::lock_cargo_snapshot_host(&user_data, host)
+        let host_lock = crate::cargo::lock_cargo_snapshot_host(&vapor_root, host)
             .expect("exclusive snapshot host lock");
         let inventory = inspect_local_snapshot_inventory(
-            &workspace, &user_data, host_lock, host, target, &limits,
+            &workspace,
+            &vapor_root,
+            host_lock,
+            host,
+            target,
+            &limits,
         )
         .expect("complete canonical target roots");
         assert_eq!(
@@ -5864,13 +5865,13 @@ version = "0.5.0"
         )
         .expect("project manifest");
         let workspace = VaporWorkspace::load(&source_root).expect("declared Vapor workspace");
-        let user_data = temp.path().join("user-data");
+        let vapor_root = temp.path().join("user-data");
         let host = "x86_64-unknown-linux-gnu";
         let target = host;
-        let core = crate::cargo::core_cargo_target_dir(&user_data, host, target)
+        let core = crate::cargo::core_cargo_target_dir(&vapor_root, host, target)
             .expect("canonical core cache path");
         let project = crate::cargo::workspace_cargo_target_dir(
-            &user_data,
+            &vapor_root,
             host,
             target,
             &workspace.projects[0].cargo_target_id,
@@ -5888,10 +5889,15 @@ version = "0.5.0"
             max_total_file_bytes: 1024,
             max_path_bytes: 512,
         };
-        let host_lock = crate::cargo::lock_cargo_snapshot_host(&user_data, host)
+        let host_lock = crate::cargo::lock_cargo_snapshot_host(&vapor_root, host)
             .expect("exclusive snapshot host lock");
         let error = inspect_local_snapshot_inventory(
-            &workspace, &user_data, host_lock, host, target, &limits,
+            &workspace,
+            &vapor_root,
+            host_lock,
+            host,
+            target,
+            &limits,
         )
         .expect_err("snapshot inventory must reject symlinks");
 
@@ -5915,13 +5921,13 @@ version = "0.5.0"
         )
         .expect("project manifest");
         let workspace = VaporWorkspace::load(&source_root).expect("declared workspace");
-        let user_data = temp.path().join("user-data");
+        let vapor_root = temp.path().join("user-data");
         let host = "x86_64-unknown-linux-gnu";
         let target = host;
-        let core = crate::cargo::core_cargo_target_dir(&user_data, host, target)
+        let core = crate::cargo::core_cargo_target_dir(&vapor_root, host, target)
             .expect("canonical core cache path");
         let project = crate::cargo::workspace_cargo_target_dir(
-            &user_data,
+            &vapor_root,
             host,
             target,
             &workspace.projects[0].cargo_target_id,
@@ -5936,10 +5942,15 @@ version = "0.5.0"
             max_total_file_bytes: 1024,
             max_path_bytes: 512,
         };
-        let host_lock = crate::cargo::lock_cargo_snapshot_host(&user_data, host)
+        let host_lock = crate::cargo::lock_cargo_snapshot_host(&vapor_root, host)
             .expect("exclusive snapshot host lock");
         let inventory = inspect_local_snapshot_inventory(
-            &workspace, &user_data, host_lock, host, target, &limits,
+            &workspace,
+            &vapor_root,
+            host_lock,
+            host,
+            target,
+            &limits,
         )
         .expect("complete canonical target roots");
 
@@ -5972,13 +5983,13 @@ version = "0.5.0"
         )
         .expect("project manifest");
         let workspace = VaporWorkspace::load(&source_root).expect("declared Vapor workspace");
-        let user_data = temp.path().join("user-data");
+        let vapor_root = temp.path().join("user-data");
         let host = "x86_64-unknown-linux-gnu";
         let target = host;
-        let core = crate::cargo::core_cargo_target_dir(&user_data, host, target)
+        let core = crate::cargo::core_cargo_target_dir(&vapor_root, host, target)
             .expect("canonical core cache path");
         let project = crate::cargo::workspace_cargo_target_dir(
-            &user_data,
+            &vapor_root,
             host,
             target,
             &workspace.projects[0].cargo_target_id,
@@ -5993,11 +6004,11 @@ version = "0.5.0"
             max_path_bytes: 512,
         };
         let wrong_host_lock =
-            crate::cargo::lock_cargo_snapshot_host(&user_data, "aarch64-unknown-linux-gnu")
+            crate::cargo::lock_cargo_snapshot_host(&vapor_root, "aarch64-unknown-linux-gnu")
                 .expect("lock for another compiler host");
         let error = inspect_local_snapshot_inventory(
             &workspace,
-            &user_data,
+            &vapor_root,
             wrong_host_lock,
             host,
             target,
@@ -7131,11 +7142,11 @@ version = "0.5.0"
     #[test]
     fn registered_restore_rejects_inputs_changed_during_archive_preparation() {
         let (_, _, _, _, compatibility) = signed_fixture();
-        let root = tempfile::tempdir().expect("Vapor User Data root");
+        let root = tempfile::tempdir().expect("Vapor root root");
         let initial = RegisteredSnapshotRestoreInputs {
             compatibility,
             roots: vec!["engine".to_owned()],
-            user_data_root: root.path().to_owned(),
+            vapor_root: root.path().to_owned(),
         };
         let mut current = initial.clone();
         current.compatibility.toolchain_lock_sha256 = "changed-toolchain-lock".to_owned();
@@ -7237,7 +7248,7 @@ version = "0.5.0"
     #[cfg(unix)]
     #[test]
     fn failed_prejournal_activation_removes_unowned_staging_tree() {
-        let data_root = tempfile::tempdir().expect("Vapor User Data root");
+        let data_root = tempfile::tempdir().expect("Vapor root root");
         let tar = valid_snapshot_tar();
         let compressed = raw_zstd_frame(&tar);
         let (manifest_bytes, signature, keys, compatibility) =
@@ -7256,7 +7267,7 @@ version = "0.5.0"
                 max_zstd_window_bytes: 65_536,
             },
         )
-        .expect("verified snapshot is prepared beneath Vapor User Data");
+        .expect("verified snapshot is prepared beneath Vapor root");
         let staging_root = prepared.staging_root().to_owned();
         let wrong_host_lock =
             crate::cargo::lock_cargo_snapshot_host(data_root.path(), "aarch64-unknown-linux-gnu")
@@ -7280,7 +7291,7 @@ version = "0.5.0"
     #[cfg(unix)]
     #[test]
     fn signed_snapshot_restore_stages_then_activates_at_the_canonical_parent() {
-        let data_root = tempfile::tempdir().expect("Vapor User Data root");
+        let data_root = tempfile::tempdir().expect("Vapor root root");
         let tar = valid_snapshot_tar();
         let compressed = raw_zstd_frame(&tar);
         let (manifest_bytes, signature, keys, compatibility) =
@@ -7299,7 +7310,7 @@ version = "0.5.0"
                 max_zstd_window_bytes: 65_536,
             },
         )
-        .expect("verified snapshot is prepared beneath Vapor User Data");
+        .expect("verified snapshot is prepared beneath Vapor root");
 
         assert_eq!(
             fs::read(prepared.staging_root().join("core/bin/vapor"))
@@ -7343,7 +7354,7 @@ version = "0.5.0"
     #[cfg(unix)]
     #[test]
     fn activation_recovery_restores_previous_tree_before_candidate_rename() {
-        let data_root = tempfile::tempdir().expect("Vapor User Data root");
+        let data_root = tempfile::tempdir().expect("Vapor root root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
         let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
@@ -7386,7 +7397,7 @@ version = "0.5.0"
     #[cfg(unix)]
     #[test]
     fn activation_recovery_finishes_candidate_after_candidate_rename() {
-        let data_root = tempfile::tempdir().expect("Vapor User Data root");
+        let data_root = tempfile::tempdir().expect("Vapor root root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
         let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
@@ -7426,7 +7437,7 @@ version = "0.5.0"
     #[cfg(unix)]
     #[test]
     fn ambiguous_activation_state_blocks_cargo_without_deleting_any_tree() {
-        let data_root = tempfile::tempdir().expect("Vapor User Data root");
+        let data_root = tempfile::tempdir().expect("Vapor root root");
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
         let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
@@ -7475,7 +7486,7 @@ version = "0.5.0"
         let host = "x86_64-unknown-linux-gnu";
         let target = "x86_64-unknown-linux-gnu";
         for candidate_is_active in [false, true] {
-            let data_root = tempfile::tempdir().expect("Vapor User Data root");
+            let data_root = tempfile::tempdir().expect("Vapor root root");
             let destination = crate::cargo::cargo_snapshot_parent(data_root.path(), host, target)
                 .expect("canonical snapshot parent");
             let build_parent = destination.parent().expect("target parent").to_path_buf();

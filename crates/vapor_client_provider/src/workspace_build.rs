@@ -393,16 +393,16 @@ pub fn clean_development_cache(
     }
 
     let output_root = paths.installation().output_root();
-    let user_data_root = paths.installation().user_data_root();
+    let vapor_root = paths.installation().vapor_root();
     let build_host = host_rust_target();
-    let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&user_data_root, &build_host)
+    let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&vapor_root, &build_host)
         .map_err(|error| error.to_string())?;
-    let legacy_abbreviated_host_cache_root = user_data_root.join("targets").join(
+    let legacy_abbreviated_host_cache_root = vapor_root.join("targets").join(
         vapor_core::target::cargo_cache_component(&build_host)
             .ok_or_else(|| format!("unsupported Cargo build host `{build_host}`"))?,
     );
-    let legacy_host_cache_root = user_data_root.join("cache/build").join(&build_host);
-    ensure_real_directory_chain(&user_data_root, &host_cache_root)?;
+    let legacy_host_cache_root = vapor_root.join("cache/build").join(&build_host);
+    ensure_real_directory_chain(&vapor_root, &host_cache_root)?;
     let total = projects.len();
     for (index, project) in projects.iter().enumerate() {
         if is_cancelled() {
@@ -415,7 +415,7 @@ pub fn clean_development_cache(
         let _cache_locks = cache_ids
             .iter()
             .map(|project_id| {
-                vapor_core::cargo::lock_cargo_workspace(&user_data_root, &build_host, project_id)
+                vapor_core::cargo::lock_cargo_workspace(&vapor_root, &build_host, project_id)
                     .map_err(|error| format!("could not lock Cargo workspace cache: {error}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -427,7 +427,7 @@ pub fn clean_development_cache(
             let profile_root = output_root.join(profile);
             let project_output = profile_root.join(project.name());
             if let Some(parent) = project_output.parent() {
-                ensure_real_directory_chain(&user_data_root, parent)?;
+                ensure_real_directory_chain(&vapor_root, parent)?;
             }
             remove_named_build_cache(&profile_root, project.name())?;
         }
@@ -436,7 +436,7 @@ pub fn clean_development_cache(
             (legacy_abbreviated_host_cache_root.as_path(), false),
             (legacy_host_cache_root.as_path(), true),
         ] {
-            for target in read_cache_target_directories(host_root, &user_data_root)? {
+            for target in read_cache_target_directories(host_root, &vapor_root)? {
                 let parent = if is_legacy {
                     host_root.join(&target)
                 } else {
@@ -446,7 +446,7 @@ pub fn clean_development_cache(
                                 format!("unsupported Cargo cache target directory `{target}`")
                             })?;
                     vapor_core::cargo::cargo_snapshot_parent(
-                        &user_data_root,
+                        &vapor_root,
                         &build_host,
                         runtime_target,
                     )
@@ -546,9 +546,9 @@ fn remove_named_build_cache(cache_root: &Path, entry_name: &str) -> Result<(), S
 
 fn read_cache_target_directories(
     cache_root: &Path,
-    user_data_root: &Path,
+    vapor_root: &Path,
 ) -> Result<Vec<String>, String> {
-    ensure_real_directory_chain(user_data_root, cache_root)?;
+    ensure_real_directory_chain(vapor_root, cache_root)?;
     match fs::symlink_metadata(cache_root) {
         Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
         Ok(_) => {
@@ -605,7 +605,7 @@ fn read_cache_target_directories(
 fn ensure_real_directory_chain(root: &Path, directory: &Path) -> Result<(), String> {
     let relative = directory.strip_prefix(root).map_err(|_| {
         format!(
-            "Vapor build-cache path '{}' is outside User Data root '{}'",
+            "Vapor build-cache path '{}' is outside Vapor root '{}'",
             directory.display(),
             root.display()
         )
@@ -615,7 +615,7 @@ fn ensure_real_directory_chain(root: &Path, directory: &Path) -> Result<(), Stri
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
             return Err(format!(
-                "could not resolve Vapor User Data '{}': {error}",
+                "could not resolve Vapor root '{}': {error}",
                 root.display()
             ));
         }
@@ -673,7 +673,7 @@ pub(crate) fn cargo_target_directory(
     runtime_target: &str,
 ) -> Result<std::path::PathBuf, String> {
     vapor_core::cargo::workspace_cargo_target_dir(
-        &paths.installation().user_data_root(),
+        &paths.installation().vapor_root(),
         &host_rust_target(),
         runtime_target,
         project.cargo_target_id(),
@@ -686,7 +686,7 @@ pub(crate) fn lock_project_cargo_targets(
     project: &CargoProject,
 ) -> Result<vapor_core::cargo::CargoWorkspaceLock, String> {
     vapor_core::cargo::lock_cargo_workspace(
-        &paths.installation().user_data_root(),
+        &paths.installation().vapor_root(),
         &host_rust_target(),
         project.cargo_target_id(),
     )
@@ -967,7 +967,7 @@ fn run_step(
     ) {
         cross_toolchain::configure_linker_env(
             &mut command,
-            paths.installation().user_data_root(),
+            paths.installation().vapor_root(),
             &runtime_target,
         )?;
     }
@@ -1304,14 +1304,14 @@ mod tests {
             "vapor-cache-symlink-parent-{}-{stamp}",
             std::process::id()
         ));
-        let user_data = root.join("user-data");
+        let vapor_root = root.join("user-data");
         let outside = root.join("outside");
-        std::fs::create_dir_all(&user_data).unwrap();
+        std::fs::create_dir_all(&vapor_root).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
-        symlink(&outside, user_data.join("targets")).unwrap();
+        symlink(&outside, vapor_root.join("targets")).unwrap();
 
-        let error =
-            ensure_real_directory_chain(&user_data, &user_data.join("targets/build")).unwrap_err();
+        let error = ensure_real_directory_chain(&vapor_root, &vapor_root.join("targets/build"))
+            .unwrap_err();
         assert!(error.contains("real directory"));
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -1322,22 +1322,22 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after epoch")
             .as_nanos();
-        let user_data = std::env::temp_dir().join(format!(
+        let vapor_root = std::env::temp_dir().join(format!(
             "vapor-cache-target-discovery-{}-{stamp}",
             std::process::id()
         ));
-        let host_root = user_data.join("targets/linux-gnu");
+        let host_root = vapor_root.join("targets/linux-gnu");
         std::fs::create_dir_all(host_root.join("win-gnu")).unwrap();
         std::fs::create_dir_all(host_root.join("linux-gnu")).unwrap();
         std::fs::create_dir_all(host_root.join("debug")).unwrap();
         std::fs::create_dir_all(host_root.join("release")).unwrap();
 
-        let targets = read_cache_target_directories(&host_root, &user_data).unwrap();
+        let targets = read_cache_target_directories(&host_root, &vapor_root).unwrap();
 
         assert_eq!(targets, ["linux-gnu", "win-gnu"]);
         assert!(host_root.join("debug").is_dir());
         assert!(host_root.join("release").is_dir());
-        std::fs::remove_dir_all(user_data).unwrap();
+        std::fs::remove_dir_all(vapor_root).unwrap();
     }
 
     #[test]
@@ -1346,19 +1346,19 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("system clock after epoch")
             .as_nanos();
-        let user_data = std::env::temp_dir().join(format!(
+        let vapor_root = std::env::temp_dir().join(format!(
             "vapor-cache-flat-target-cleanup-{}-{stamp}",
             std::process::id()
         ));
         let workspace_id = "a".repeat(64);
-        let host_root = user_data.join("targets/windows");
+        let host_root = vapor_root.join("targets/windows");
         std::fs::create_dir_all(host_root.join(&workspace_id)).unwrap();
         std::fs::write(host_root.join(&workspace_id).join("marker"), b"cache").unwrap();
 
         remove_build_target_cache(&host_root, &workspace_id).unwrap();
 
         assert!(!host_root.join(&workspace_id).exists());
-        std::fs::remove_dir_all(user_data).unwrap();
+        std::fs::remove_dir_all(vapor_root).unwrap();
     }
 
     #[test]

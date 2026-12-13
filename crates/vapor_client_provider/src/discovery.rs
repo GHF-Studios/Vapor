@@ -157,7 +157,7 @@ fn configured_source(installation: &InstallationPaths) -> Result<Option<PathBuf>
 pub struct InstallationPaths {
     executable: PathBuf,
     root: PathBuf,
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     state_directory: PathBuf,
     binaries: PathBuf,
     libraries: Option<PathBuf>,
@@ -168,9 +168,9 @@ pub struct InstallationPaths {
 
 impl InstallationPaths {
     #[cfg(test)]
-    pub(crate) fn with_test_user_data_root(mut self, root: PathBuf) -> Self {
-        self.user_data_root = root;
-        self.state_directory = vapor_product_layout::state_root_for(&self.user_data_root)
+    pub(crate) fn with_test_vapor_root(mut self, root: PathBuf) -> Self {
+        self.vapor_root = root;
+        self.state_directory = vapor_product_layout::state_root_for(&self.vapor_root)
             .expect("test Vapor state root is safe");
         self
     }
@@ -276,13 +276,13 @@ impl InstallationPaths {
             ));
         }
         let identity_id = require_vapor_home_marker(&marker, &root)?;
-        let user_data_root = VaporInstallation::from_explicit_root(root.clone())
+        let vapor_root = VaporInstallation::from_explicit_root(root.clone())
             .map_err(|error| error.to_string())?
-            .user_data_root();
-        let state_directory = vapor_product_layout::state_root_for(&user_data_root)
-            .map_err(|error| error.to_string())?;
+            .vapor_root();
+        let state_directory =
+            vapor_product_layout::state_root_for(&vapor_root).map_err(|error| error.to_string())?;
         let libraries = optional_directory(&root, LIBRARY_DIR)?;
-        let cargo = bundled_cargo_candidates(&root, &user_data_root)?
+        let cargo = bundled_cargo_candidates(&root, &vapor_root)?
             .into_iter()
             .find(|candidate| candidate.is_file());
         let product_root = explicit_product_root()?;
@@ -290,7 +290,7 @@ impl InstallationPaths {
         Ok(Self {
             executable,
             root,
-            user_data_root,
+            vapor_root,
             state_directory,
             binaries,
             libraries,
@@ -313,12 +313,12 @@ impl InstallationPaths {
     /// Disposable build, package, documentation, and Steam staging output.
     /// The App Instance remains the source of shipped files, not a cache root.
     pub fn output_root(&self) -> PathBuf {
-        self.user_data_root.join("output")
+        self.vapor_root.join("output")
     }
 
     /// Persistent Vapor data, independent of the replaceable Steam App Instance.
-    pub fn user_data_root(&self) -> &Path {
-        &self.user_data_root
+    pub fn vapor_root(&self) -> &Path {
+        &self.vapor_root
     }
 
     /// Directory containing the running Vapor executable.
@@ -353,7 +353,7 @@ impl InstallationPaths {
 
     /// Rescan the app instance for Cargo and report an invalid installed pin.
     pub fn try_bundled_cargo(&self) -> Result<Option<PathBuf>, String> {
-        bundled_cargo_candidates(&self.root, &self.user_data_root)
+        bundled_cargo_candidates(&self.root, &self.vapor_root)
             .map(|candidates| candidates.into_iter().find(|candidate| candidate.is_file()))
     }
 

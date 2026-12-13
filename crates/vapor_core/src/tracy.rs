@@ -50,7 +50,7 @@ struct ResolvedTracyProfiler {
 
 #[derive(Debug, Clone)]
 pub struct ManagedTracyToolset {
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     environment: HostEnvironment,
     request: ManagedToolRequest,
     pub profiler: PathBuf,
@@ -66,21 +66,21 @@ pub struct ManagedTracyRepair {
 impl ManagedTracyToolset {
     /// Discover the Tracy tools for the User Data tree owned by an installation.
     pub fn discover_for_installation(installation: &VaporInstallation) -> Result<Self, TracyError> {
-        Self::discover(&installation.user_data_root())
+        Self::discover(&installation.vapor_root())
     }
 
-    pub fn discover(user_data_root: &Path) -> Result<Self, TracyError> {
+    pub fn discover(vapor_root: &Path) -> Result<Self, TracyError> {
         let environment =
             HostEnvironment::current().map_err(|error| TracyError::message(error.to_string()))?;
         let request = tracy_request(&environment)?;
-        let root = request.install_root(user_data_root, &environment);
+        let root = request.install_root(vapor_root, &environment);
         let profiler = request
             .installed_executable(&root)
             .unwrap_or_else(|| root.join(profiler_executable_name(&environment)));
         let csvexport =
-            tracy_analysis_root(user_data_root, &environment).join(csvexport_executable_name());
+            tracy_analysis_root(vapor_root, &environment).join(csvexport_executable_name());
         Ok(Self {
-            user_data_root: user_data_root.to_path_buf(),
+            vapor_root: vapor_root.to_path_buf(),
             environment,
             request,
             profiler,
@@ -93,7 +93,7 @@ impl ManagedTracyToolset {
             &self.request,
             &self
                 .request
-                .install_root(&self.user_data_root, &self.environment),
+                .install_root(&self.vapor_root, &self.environment),
         )
         .is_some()
     }
@@ -112,14 +112,13 @@ impl ManagedTracyToolset {
 
         if !self.profiler_installed() {
             let resolved =
-                acquire_managed_tracy(&self.user_data_root, &self.environment, &self.request)?;
+                acquire_managed_tracy(&self.vapor_root, &self.environment, &self.request)?;
             self.profiler = resolved.executable;
             profiler_installed = true;
         }
 
         if !self.analysis_installed() {
-            self.csvexport =
-                install_managed_tracy_csvexport(&self.user_data_root, &self.environment)?;
+            self.csvexport = install_managed_tracy_csvexport(&self.vapor_root, &self.environment)?;
             analysis_installed = true;
         }
 
@@ -156,12 +155,12 @@ impl ManagedTracyToolset {
 }
 
 fn install_managed_tracy_csvexport(
-    user_data_root: &Path,
+    vapor_root: &Path,
     environment: &HostEnvironment,
 ) -> Result<PathBuf, TracyError> {
-    let destination_root = tracy_analysis_root(user_data_root, environment);
+    let destination_root = tracy_analysis_root(vapor_root, environment);
     let destination = destination_root.join(csvexport_executable_name());
-    let tools_root = user_data_root.join("tools");
+    let tools_root = vapor_root.join("tools");
     let relative_root = destination_root.strip_prefix(&tools_root).map_err(|_| {
         TracyError::message(format!(
             "Tracy analysis path `{}` is outside Vapor tools root `{}`",
@@ -170,7 +169,7 @@ fn install_managed_tracy_csvexport(
         ))
     })?;
     let mut stage =
-        ManagedToolStage::create(user_data_root, "tracy-csvexport").map_err(TracyError::managed)?;
+        ManagedToolStage::create(vapor_root, "tracy-csvexport").map_err(TracyError::managed)?;
     if validate_csvexport_payload(&destination_root).is_ok() {
         return Ok(destination);
     }
@@ -295,8 +294,8 @@ fn install_managed_tracy_csvexport(
     Ok(destination)
 }
 
-fn tracy_analysis_root(user_data_root: &Path, environment: &HostEnvironment) -> PathBuf {
-    user_data_root
+fn tracy_analysis_root(vapor_root: &Path, environment: &HostEnvironment) -> PathBuf {
+    vapor_root
         .join(TRACY_ANALYSIS_DIR)
         .join(TRACY_PROFILER_VERSION)
         .join(environment.target.triple())
@@ -395,12 +394,12 @@ fn tracy_request(environment: &HostEnvironment) -> Result<ManagedToolRequest, Tr
 }
 
 fn acquire_managed_tracy(
-    user_data_root: &Path,
+    vapor_root: &Path,
     environment: &HostEnvironment,
     request: &ManagedToolRequest,
 ) -> Result<ResolvedTracyProfiler, TracyError> {
-    let root = request.install_root(user_data_root, environment);
-    let tools_root = user_data_root.join("tools");
+    let root = request.install_root(vapor_root, environment);
+    let tools_root = vapor_root.join("tools");
     let relative_root = root.strip_prefix(&tools_root).map_err(|_| {
         TracyError::message(format!(
             "Tracy managed path `{}` is outside Vapor tools root `{}`",
@@ -408,8 +407,7 @@ fn acquire_managed_tracy(
             tools_root.display()
         ))
     })?;
-    let mut stage =
-        ManagedToolStage::create(user_data_root, "tracy").map_err(TracyError::managed)?;
+    let mut stage = ManagedToolStage::create(vapor_root, "tracy").map_err(TracyError::managed)?;
     if let Some(executable) = installed_tracy_executable(request, &root) {
         return Ok(resolved(executable));
     }
@@ -855,21 +853,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn installation_discovery_places_tracy_under_user_data_not_app_home() {
+    fn installation_discovery_places_tracy_under_vapor_root_not_app_home() {
         let temporary = tempfile::tempdir().unwrap();
         let app_home = temporary.path().join("app-home");
-        let user_data = temporary.path().join("user-data");
+        let vapor_root = temporary.path().join("user-data");
         let installation = VaporInstallation::initialize_home(&app_home)
             .unwrap()
-            .with_test_user_data_root(user_data.clone());
+            .with_test_vapor_root(vapor_root.clone());
 
         let tracy = ManagedTracyToolset::discover_for_installation(&installation).unwrap();
 
-        assert!(tracy.profiler.starts_with(user_data.join("tools/tracy")));
+        assert!(tracy.profiler.starts_with(vapor_root.join("tools/tracy")));
         assert!(
             tracy
                 .csvexport
-                .starts_with(user_data.join("tools/tracy-analysis"))
+                .starts_with(vapor_root.join("tools/tracy-analysis"))
         );
         assert!(!tracy.profiler.starts_with(app_home.join("tools/tracy")));
         assert!(

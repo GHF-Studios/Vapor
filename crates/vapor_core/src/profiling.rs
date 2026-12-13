@@ -123,7 +123,7 @@ struct Aggregate {
 pub fn profile_library_path() -> Result<PathBuf, ProfileError> {
     let installation = VaporInstallation::discover()?;
     Ok(installation
-        .user_data_root()
+        .vapor_root()
         .join(PROFILE_DIR)
         .join(LIBRARY_FILE))
 }

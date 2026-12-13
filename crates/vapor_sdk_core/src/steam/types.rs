@@ -16,7 +16,7 @@ pub enum SteamCommand {
 /// Parameters for Steam status.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamStatusRequest {
-    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    /// Explicit SteamCMD path override. When absent, use Vapor root.
     pub steamcmd: Option<PathBuf>,
 }
 
@@ -25,7 +25,7 @@ pub struct SteamStatusRequest {
 pub struct SteamLoginRequest {
     /// Steam account used by SteamCMD.
     pub account: String,
-    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    /// Explicit SteamCMD path override. When absent, use Vapor root.
     pub steamcmd: Option<PathBuf>,
 }
 
@@ -33,7 +33,7 @@ pub struct SteamLoginRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamRunAppBuildRequest {
     pub account: String,
-    /// Explicit SteamCMD path override. When absent, use Vapor User Data.
+    /// Explicit SteamCMD path override. When absent, use Vapor root.
     pub steamcmd: Option<PathBuf>,
     pub app_build_script: PathBuf,
 }

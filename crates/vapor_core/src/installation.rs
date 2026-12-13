@@ -97,7 +97,7 @@ impl fmt::Display for InstallationRootSource {
 pub struct VaporInstallation {
     pub root: PathBuf,
     pub root_source: InstallationRootSource,
-    pub(crate) user_data_root_override: Option<PathBuf>,
+    pub(crate) vapor_root_override: Option<PathBuf>,
 }
 
 impl VaporInstallation {
@@ -124,7 +124,7 @@ impl VaporInstallation {
         Ok(Self {
             root: canonical_root,
             root_source: InstallationRootSource::Explicit,
-            user_data_root_override: None,
+            vapor_root_override: None,
         })
     }
 
@@ -185,7 +185,7 @@ impl VaporInstallation {
         Ok(Self {
             root: canonical_root,
             root_source: InstallationRootSource::Explicit,
-            user_data_root_override: None,
+            vapor_root_override: None,
         })
     }
 
@@ -891,25 +891,25 @@ impl VaporInstallation {
     }
 
     /// Vapor owns its complete mutable state tree inside this independent home.
-    pub fn user_data_root(&self) -> PathBuf {
-        self.user_data_root_override.clone().unwrap_or_else(|| {
+    pub fn vapor_root(&self) -> PathBuf {
+        self.vapor_root_override.clone().unwrap_or_else(|| {
             vapor_product_layout::vapor_root_from_directory(&self.root)
                 .unwrap_or_else(|| self.root.clone())
         })
     }
 
     #[cfg(test)]
-    pub(crate) fn with_test_user_data_root(mut self, root: PathBuf) -> Self {
-        self.user_data_root_override = Some(root);
+    pub(crate) fn with_test_vapor_root(mut self, root: PathBuf) -> Self {
+        self.vapor_root_override = Some(root);
         self
     }
 
-    /// Canonical persisted state path under Vapor User Data. State survives
+    /// Canonical persisted state path under Vapor root. State survives
     /// switching or removing versioned Vapor App Instances.
     pub fn state_root(&self) -> Result<PathBuf, InstallationError> {
-        vapor_product_layout::state_root_for(&self.user_data_root()).map_err(|_| {
+        vapor_product_layout::state_root_for(&self.vapor_root()).map_err(|_| {
             InstallationError::InvalidExplicitRoot {
-                root: self.user_data_root(),
+                root: self.vapor_root(),
                 reason: "Vapor state path is unsafe or cannot be inspected",
             }
         })
@@ -924,8 +924,8 @@ impl VaporInstallation {
     /// setup. The User Data registration remains authoritative across App
     /// Instance upgrades.
     pub fn superworkspace_root(&self) -> Result<PathBuf, crate::SourceError> {
-        let state = crate::source::source_state_at_user_data_root(&self.user_data_root())?;
-        let selected_root = self.user_data_root();
+        let state = crate::source::source_state_at_vapor_root(&self.vapor_root())?;
+        let selected_root = self.vapor_root();
         let root = resolve_superworkspace_root(state.superworkspace, || Ok(selected_root))?;
         crate::source::validate_superworkspace_location(self, &root)?;
         Ok(root)
@@ -2244,7 +2244,7 @@ fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), Installati
 }
 
 fn platform_home_root() -> Option<PathBuf> {
-    vapor_product_layout::canonical_vapor_home_root()
+    vapor_product_layout::vapor_root()
 }
 
 fn home_root_from_executable(executable: &Path) -> Option<PathBuf> {

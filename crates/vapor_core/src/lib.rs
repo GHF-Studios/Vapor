@@ -176,7 +176,7 @@ pub use profiling::{
 
 pub use product_layout::{
     ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError, RELEASES_DIRECTORY,
-    StandaloneProductLayout, VaporRootLayout, VaporUserDataLayout, user_data_root,
+    StandaloneProductLayout, VaporRootLayout, vapor_root,
 };
 
 pub use role::{
@@ -190,7 +190,7 @@ pub use source::{
     SourcePathRepair, SourcePathRepairReport, SourceState, active_source, close_source,
     configure_superworkspace, forget_source, open_source, register_restored_sources,
     remember_source, repair_canonical_superworkspace, repair_source_state_paths,
-    resolve_source_context, source_state, source_state_at_user_data_root,
+    resolve_source_context, source_state, source_state_at_vapor_root,
 };
 
 pub use setup_profile::{

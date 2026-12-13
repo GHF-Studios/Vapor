@@ -27,10 +27,7 @@ pub fn publish(paths: &EnvironmentPaths) -> Result<String, String> {
         })?;
     let base_url = env::var("VAPOR_DOCS_BASE_URL").unwrap_or_else(|_| DEFAULT_DOCS_BASE_URL.into());
     let upload_url = upload_url(&base_url)?;
-    let bundle = build_bundle(
-        paths.source().root(),
-        &paths.installation().user_data_root(),
-    )?;
+    let bundle = build_bundle(paths.source().root(), &paths.installation().vapor_root())?;
     if bundle.len() > MAX_UPLOAD_BYTES {
         return Err(format!(
             "documentation archive is {} bytes; server upload limit is {MAX_UPLOAD_BYTES} bytes",

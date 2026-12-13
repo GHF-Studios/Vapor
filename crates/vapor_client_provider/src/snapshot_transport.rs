@@ -168,9 +168,7 @@ fn restore_registered_current_snapshot(
     let product = match vapor_product_layout::StandaloneProductLayout::discover() {
         Some(product) => product,
         None => {
-            return rejected(
-                "could not resolve canonical Vapor User Data release layout".to_owned(),
-            );
+            return rejected("could not resolve canonical Vapor root release layout".to_owned());
         }
     };
     let client_version = match product.active_version() {

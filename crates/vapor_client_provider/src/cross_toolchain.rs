@@ -15,11 +15,11 @@ pub struct CrossToolchainStatus {
     pub installed: bool,
     /// The Zig executable used by the Linux cross-linker wrapper.
     pub path: PathBuf,
-    /// Missing tools, reported with their expected Vapor User Data paths.
+    /// Missing tools, reported with their expected Vapor root paths.
     pub missing: Vec<String>,
 }
 
-/// Inspect cross-compilation toolchains in Vapor User Data.
+/// Inspect cross-compilation toolchains in Vapor root.
 pub fn inspect(root: &Path) -> CrossToolchainStatus {
     let zig = zig_executable(root);
     let mut missing = Vec::new();
@@ -181,7 +181,7 @@ fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "cannot build target {target}: Vapor User Data cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run `vapor-installer dev-env install`",
+            "cannot build target {target}: Vapor root cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run `vapor-installer dev-env install`",
             missing.join("\n  - ")
         ))
     }

@@ -7,7 +7,7 @@ use crate::git_provider::{self, GitProvider};
 use crate::installation::{
     InstallationError, VAPOR_HOME_ENV, VAPOR_HOME_MANIFEST_FILE_NAME, VaporInstallation,
 };
-use crate::source::{SourceError, SourceState, source_state, source_state_at_user_data_root};
+use crate::source::{SourceError, SourceState, source_state, source_state_at_vapor_root};
 use crate::superworkspace::{
     SUPERWORKSPACE_MANIFEST_FILE_NAME, SuperworkspaceError, VaporSuperworkspace,
 };
@@ -44,7 +44,7 @@ const LEGACY_STEAM_VAPOR_ENTRIES: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct UninstallOptions {
-    pub purge_user_data: bool,
+    pub purge_vapor_root: bool,
     pub purge_superworkspace: bool,
     /// Permanently erase the selected Vapor root and registered source checkouts.
     /// Unknown neighboring files in a shared Superworkspace are preserved.
@@ -54,10 +54,10 @@ pub struct UninstallOptions {
 #[derive(Debug, Clone)]
 pub struct UninstallReport {
     pub installation_root: PathBuf,
-    pub user_data_root: PathBuf,
+    pub vapor_root: PathBuf,
     pub superworkspace_root: Option<PathBuf>,
     pub integration: Vec<String>,
-    pub user_data_purged: bool,
+    pub vapor_root_purged: bool,
     pub superworkspace_purged: bool,
     pub preserved_superworkspace_entries: Vec<PathBuf>,
 }
@@ -65,9 +65,8 @@ pub struct UninstallReport {
 /// Read-only preview of every Vapor-owned path the full wipe will remove.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaporDataErasurePlan {
-    /// Effective managed-data root from the shared product-layout resolver,
-    /// including an absolute `VAPOR_USER_DATA_ROOT` override.
-    pub user_data_root: PathBuf,
+    /// Effective selected root from the shared product-layout resolver.
+    pub vapor_root: PathBuf,
     /// External path-only launcher locator, when it points to this root and
     /// will be removed as part of the confirmed erase.
     pub root_locator_to_remove: Option<PathBuf>,
@@ -85,7 +84,7 @@ pub struct VaporDataErasurePlan {
 
 #[derive(Debug, Clone)]
 pub struct VaporDataErasureReport {
-    pub user_data_root: PathBuf,
+    pub vapor_root: PathBuf,
     pub legacy_vapor_roots_removed: Vec<PathBuf>,
     pub preserved_legacy_vapor_roots: Vec<PathBuf>,
     pub superworkspace_root: Option<PathBuf>,
@@ -96,56 +95,50 @@ pub struct VaporDataErasureReport {
 /// Preview a full Vapor wipe from the selected root without requiring an installed App Instance.
 ///
 /// This is the path used by the website bootstrap after a normal app removal,
-/// when only Vapor User Data and the registered Superworkspace remain.
+/// when only Vapor root and the registered Superworkspace remain.
 pub fn plan_vapor_data_erasure() -> Result<VaporDataErasurePlan, UninstallError> {
-    let user_data_root =
-        vapor_product_layout::user_data_root().ok_or_else(|| UninstallError::Io {
-            path: PathBuf::from("Vapor root"),
-            source: io::Error::new(
-                io::ErrorKind::NotFound,
-                "canonical user-data root is unavailable",
-            ),
-        })?;
-    plan_vapor_data_erasure_at(user_data_root)
+    let vapor_root = vapor_product_layout::vapor_root().ok_or_else(|| UninstallError::Io {
+        path: PathBuf::from("Vapor root"),
+        source: io::Error::new(
+            io::ErrorKind::NotFound,
+            "canonical Vapor root is unavailable",
+        ),
+    })?;
+    plan_vapor_data_erasure_at(vapor_root)
 }
 
-fn plan_vapor_data_erasure_at(
-    user_data_root: PathBuf,
-) -> Result<VaporDataErasurePlan, UninstallError> {
-    if !vapor_product_layout::has_valid_vapor_root_marker(&user_data_root) {
-        return Err(UninstallError::UnsafePurgeRoot {
-            path: user_data_root,
-        });
+fn plan_vapor_data_erasure_at(vapor_root: PathBuf) -> Result<VaporDataErasurePlan, UninstallError> {
+    if !vapor_product_layout::has_valid_vapor_root_marker(&vapor_root) {
+        return Err(UninstallError::UnsafePurgeRoot { path: vapor_root });
     }
-    let user_data_to_remove = preflight_owned_tree(&user_data_root, &[])?;
-    let user_data_root = user_data_to_remove
+    let vapor_root_to_remove = preflight_owned_tree(&vapor_root, &[])?;
+    let vapor_root = vapor_root_to_remove
         .clone()
-        .unwrap_or_else(|| user_data_root.clone());
+        .unwrap_or_else(|| vapor_root.clone());
     let root_locator_to_remove = vapor_product_layout::user_home_directory().and_then(|home| {
-        vapor_product_layout::registered_vapor_root_pointer_for_at(&home, &user_data_root)
+        vapor_product_layout::registered_vapor_root_pointer_for_at(&home, &vapor_root)
     });
     let (legacy_vapor_roots, preserved_legacy_vapor_roots) =
-        existing_legacy_vapor_roots(&user_data_root)?;
-    let state = source_state_at_user_data_root(&user_data_root).map_err(UninstallError::Source)?;
+        existing_legacy_vapor_roots(&vapor_root)?;
+    let state = source_state_at_vapor_root(&vapor_root).map_err(UninstallError::Source)?;
     let registered = registered_superworkspace_for_erasure(&state)?;
     let superworkspace_root = match registered {
-        Some(root) => preflight_superworkspace_root(&root, &user_data_root, None)?,
+        Some(root) => preflight_superworkspace_root(&root, &vapor_root, None)?,
         None => None,
     };
     let shared_home = superworkspace_root
         .as_deref()
-        .is_some_and(|root| is_shared_vapor_home(root, &user_data_root));
+        .is_some_and(|root| is_shared_vapor_home(root, &vapor_root));
     let (source_repositories, superworkspace_data, preserved_superworkspace_entries) =
         match &superworkspace_root {
-            Some(root) => preview_superworkspace_erasure(
-                root,
-                shared_home.then_some(user_data_root.as_path()),
-            )?,
+            Some(root) => {
+                preview_superworkspace_erasure(root, shared_home.then_some(vapor_root.as_path()))?
+            }
             None => (Vec::new(), Vec::new(), Vec::new()),
         };
 
     Ok(VaporDataErasurePlan {
-        user_data_root,
+        vapor_root,
         root_locator_to_remove,
         legacy_vapor_roots,
         preserved_legacy_vapor_roots,
@@ -170,7 +163,7 @@ pub fn plan_vapor_data_erasure_for_root(
 }
 
 fn existing_legacy_vapor_roots(
-    canonical_user_data_root: &Path,
+    canonical_vapor_root: &Path,
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), UninstallError> {
     let candidates = legacy_vapor_root_candidates(
         cfg!(windows),
@@ -181,21 +174,19 @@ fn existing_legacy_vapor_roots(
         env::var_os("APPDATA").map(PathBuf::from).as_deref(),
         env::var_os("USERPROFILE").map(PathBuf::from).as_deref(),
     );
-    classify_legacy_vapor_roots_from(canonical_user_data_root, &candidates)
+    classify_legacy_vapor_roots_from(canonical_vapor_root, &candidates)
 }
 
 fn classify_legacy_vapor_roots_from(
-    canonical_user_data_root: &Path,
+    canonical_vapor_root: &Path,
     candidates: &[PathBuf],
 ) -> Result<(Vec<PathBuf>, Vec<PathBuf>), UninstallError> {
-    let canonical_user_data_root = fs::canonicalize(canonical_user_data_root)
-        .unwrap_or_else(|_| canonical_user_data_root.to_path_buf());
+    let canonical_vapor_root = fs::canonicalize(canonical_vapor_root)
+        .unwrap_or_else(|_| canonical_vapor_root.to_path_buf());
     let mut roots = Vec::new();
     let mut preserved = Vec::new();
     for candidate in candidates {
-        if candidate == &canonical_user_data_root
-            || candidate.starts_with(&canonical_user_data_root)
-        {
+        if candidate == &canonical_vapor_root || candidate.starts_with(&canonical_vapor_root) {
             continue;
         }
         match fs::symlink_metadata(&candidate) {
@@ -306,7 +297,7 @@ pub fn erase_all_vapor_data_from_plan(
 ) -> Result<VaporDataErasureReport, UninstallError> {
     let plan = revalidate_vapor_data_erasure_plan(reviewed_plan)?;
     preflight_machine_integration_removal()?;
-    let user_data_root = preflight_owned_tree(&plan.user_data_root, &[])?;
+    let vapor_root = preflight_owned_tree(&plan.vapor_root, &[])?;
     let legacy_vapor_roots = plan
         .legacy_vapor_roots
         .iter()
@@ -319,9 +310,8 @@ pub fn erase_all_vapor_data_from_plan(
         Some(root) => {
             preflight_registered_superworkspace_paths(
                 root,
-                &[plan.user_data_root.as_path()],
-                is_shared_vapor_home(root, &plan.user_data_root)
-                    .then_some(plan.user_data_root.as_path()),
+                &[plan.vapor_root.as_path()],
+                is_shared_vapor_home(root, &plan.vapor_root).then_some(plan.vapor_root.as_path()),
             )?;
             Some(root.clone())
         }
@@ -329,7 +319,7 @@ pub fn erase_all_vapor_data_from_plan(
     };
 
     let mut integration = Vec::new();
-    if remove_stable_launcher_integration_for_root(&plan.user_data_root)? {
+    if remove_stable_launcher_integration_for_root(&plan.vapor_root)? {
         integration.push("removed Vapor stable launcher and its PATH registration".to_owned());
     }
 
@@ -343,7 +333,7 @@ pub fn erase_all_vapor_data_from_plan(
         })?;
         let removed = vapor_product_layout::remove_registered_vapor_root_pointer_for_at(
             home,
-            &plan.user_data_root,
+            &plan.vapor_root,
         )
         .map_err(|source| UninstallError::Io {
             path: locator.clone(),
@@ -359,18 +349,18 @@ pub fn erase_all_vapor_data_from_plan(
     let mut preserved_superworkspace_entries = Vec::new();
     let shared_home = superworkspace_root
         .as_deref()
-        .is_some_and(|root| is_shared_vapor_home(root, &plan.user_data_root));
+        .is_some_and(|root| is_shared_vapor_home(root, &plan.vapor_root));
     if let Some(root) = &superworkspace_root {
         let (_, preserved) = erase_registered_superworkspace(
             root,
-            shared_home.then_some(plan.user_data_root.as_path()),
+            shared_home.then_some(plan.vapor_root.as_path()),
         )?;
         preserved_superworkspace_entries = preserved
             .into_iter()
-            .filter(|path| !shared_home || path != &plan.user_data_root)
+            .filter(|path| !shared_home || path != &plan.vapor_root)
             .collect();
     }
-    if let Some(root) = user_data_root {
+    if let Some(root) = vapor_root {
         remove_preflighted_tree(&root)?;
     }
     for root in &legacy_vapor_roots {
@@ -387,14 +377,14 @@ pub fn erase_all_vapor_data_from_plan(
             locator.display()
         ));
     }
-    for root in std::iter::once(plan.user_data_root.as_path())
+    for root in std::iter::once(plan.vapor_root.as_path())
         .chain(plan.legacy_vapor_roots.iter().map(PathBuf::as_path))
     {
         integration.extend(remove_standalone_machine_integration_at(root)?);
     }
 
     Ok(VaporDataErasureReport {
-        user_data_root: plan.user_data_root,
+        vapor_root: plan.vapor_root,
         legacy_vapor_roots_removed: legacy_vapor_roots,
         preserved_legacy_vapor_roots: plan.preserved_legacy_vapor_roots,
         superworkspace_root,
@@ -406,7 +396,7 @@ pub fn erase_all_vapor_data_from_plan(
 fn revalidate_vapor_data_erasure_plan(
     reviewed_plan: &VaporDataErasurePlan,
 ) -> Result<VaporDataErasurePlan, UninstallError> {
-    let plan = plan_vapor_data_erasure_at(reviewed_plan.user_data_root.clone())?;
+    let plan = plan_vapor_data_erasure_at(reviewed_plan.vapor_root.clone())?;
     if &plan != reviewed_plan {
         return Err(UninstallError::UnsafeSource {
             message: "registered Vapor paths changed after the erase preview; review the updated paths and confirm again".to_owned(),
@@ -418,35 +408,34 @@ fn revalidate_vapor_data_erasure_plan(
 /// Remove shell/environment integration owned by the standalone product while
 /// preserving the Vapor root and registered source checkouts.
 pub fn remove_standalone_machine_integration() -> Result<Vec<String>, UninstallError> {
-    let user_data_root =
-        vapor_product_layout::user_data_root().ok_or_else(|| UninstallError::Io {
-            path: PathBuf::from("Vapor root"),
-            source: io::Error::new(
-                io::ErrorKind::NotFound,
-                "canonical user-data root is unavailable",
-            ),
-        })?;
-    remove_standalone_machine_integration_at(&user_data_root)
+    let vapor_root = vapor_product_layout::vapor_root().ok_or_else(|| UninstallError::Io {
+        path: PathBuf::from("Vapor root"),
+        source: io::Error::new(
+            io::ErrorKind::NotFound,
+            "canonical Vapor root is unavailable",
+        ),
+    })?;
+    remove_standalone_machine_integration_at(&vapor_root)
 }
 
 /// Remove shell/environment integration belonging to the explicitly selected
 /// Vapor root. Bootstrap installers use this because their own executable is
 /// outside the selected root and cannot discover it from its location.
 pub fn remove_standalone_machine_integration_at(
-    user_data_root: &Path,
+    vapor_root: &Path,
 ) -> Result<Vec<String>, UninstallError> {
     preflight_machine_integration_removal()?;
     let mut removed = Vec::new();
-    if remove_stable_launcher_integration_for_root(user_data_root)? {
+    if remove_stable_launcher_integration_for_root(vapor_root)? {
         removed.push("removed Vapor stable launcher and its PATH registration".to_owned());
     }
     if cfg!(windows) {
-        if remove_windows_user_vapor_integration(&user_data_root)? {
+        if remove_windows_user_vapor_integration(&vapor_root)? {
             removed.push("removed Vapor user PATH entries and environment roots".to_owned());
         }
     } else {
         for profile in shell_profiles() {
-            if remove_managed_profile_blocks_under_root(&profile, user_data_root)? {
+            if remove_managed_profile_blocks_under_root(&profile, vapor_root)? {
                 removed.push(format!(
                     "removed managed Vapor PATH block from {}",
                     profile.display()
@@ -469,11 +458,11 @@ pub fn uninstall_installation_for(
     installation: &VaporInstallation,
     options: UninstallOptions,
 ) -> Result<UninstallReport, UninstallError> {
-    let user_data_root = installation.user_data_root();
+    let vapor_root = installation.vapor_root();
 
     let erase_all = options.erase_all;
     let purge_superworkspace = options.purge_superworkspace || erase_all;
-    let purge_user_data = options.purge_user_data || erase_all;
+    let purge_vapor_root = options.purge_vapor_root || erase_all;
     let superworkspace_root = if erase_all {
         match registered_superworkspace(installation) {
             Ok(root) => root,
@@ -490,13 +479,13 @@ pub fn uninstall_installation_for(
     // mutating integration, user data, or authored source.
     let preflight = preflight_uninstall(
         installation,
-        &user_data_root,
+        &vapor_root,
         superworkspace_root.as_deref(),
-        purge_user_data,
+        purge_vapor_root,
         erase_all,
     )?;
 
-    if !purge_user_data && installation.legacy_state_root().exists() {
+    if !purge_vapor_root && installation.legacy_state_root().exists() {
         installation
             .ensure_state_root()
             .map_err(UninstallError::Installation)?;
@@ -506,8 +495,8 @@ pub fn uninstall_installation_for(
     let mut preserved_superworkspace_entries = Vec::new();
 
     if let Some(superworkspace) = &preflight.superworkspace_purge_root {
-        let separately_owned_child = is_shared_vapor_home(superworkspace, &user_data_root)
-            .then_some(user_data_root.as_path());
+        let separately_owned_child =
+            is_shared_vapor_home(superworkspace, &vapor_root).then_some(vapor_root.as_path());
         if erase_all || separately_owned_child.is_some() {
             let (removed, preserved) =
                 erase_registered_superworkspace(superworkspace, separately_owned_child)?;
@@ -522,8 +511,8 @@ pub fn uninstall_installation_for(
     // preflight. Then remove the runtime payload while retaining user-owned
     // content by default.
     let integration = remove_machine_integration(installation)?;
-    let user_data_purged = if let Some(user_data) = &preflight.user_data_purge_root {
-        remove_preflighted_tree(user_data)?
+    let vapor_root_purged = if let Some(vapor_root) = &preflight.vapor_root_purge_root {
+        remove_preflighted_tree(vapor_root)?
     } else {
         false
     };
@@ -531,10 +520,10 @@ pub fn uninstall_installation_for(
 
     Ok(UninstallReport {
         installation_root: installation.root.clone(),
-        user_data_root,
+        vapor_root,
         superworkspace_root,
         integration,
-        user_data_purged,
+        vapor_root_purged,
         superworkspace_purged,
         preserved_superworkspace_entries,
     })
@@ -563,35 +552,31 @@ pub fn validate_superworkspace_for_erasure(
 #[derive(Debug)]
 struct UninstallPreflight {
     superworkspace_purge_root: Option<PathBuf>,
-    user_data_purge_root: Option<PathBuf>,
+    vapor_root_purge_root: Option<PathBuf>,
 }
 
 fn preflight_uninstall(
     installation: &VaporInstallation,
-    user_data_root: &Path,
+    vapor_root: &Path,
     superworkspace_root: Option<&Path>,
-    purge_user_data: bool,
+    purge_vapor_root: bool,
     erase_all: bool,
 ) -> Result<UninstallPreflight, UninstallError> {
     preflight_machine_integration_removal()?;
 
     let superworkspace_purge_root = if let Some(superworkspace) = superworkspace_root {
-        let root = preflight_superworkspace_root(
-            superworkspace,
-            user_data_root,
-            Some(&installation.root),
-        )?
-        .ok_or_else(|| UninstallError::UnsafePurgeRoot {
-            path: superworkspace.to_path_buf(),
-        })?;
+        let root =
+            preflight_superworkspace_root(superworkspace, vapor_root, Some(&installation.root))?
+                .ok_or_else(|| UninstallError::UnsafePurgeRoot {
+                    path: superworkspace.to_path_buf(),
+                })?;
 
-        let separately_owned_child =
-            is_shared_vapor_home(&root, user_data_root).then_some(user_data_root);
+        let separately_owned_child = is_shared_vapor_home(&root, vapor_root).then_some(vapor_root);
         if erase_all {
             preflight_registered_superworkspace(
                 &root,
                 installation,
-                user_data_root,
+                vapor_root,
                 separately_owned_child,
             )?;
         } else {
@@ -602,29 +587,26 @@ fn preflight_uninstall(
         None
     };
 
-    let user_data_purge_root = if purge_user_data {
-        preflight_owned_tree(user_data_root, &[installation.root.as_path()])?
+    let vapor_root_purge_root = if purge_vapor_root {
+        preflight_owned_tree(vapor_root, &[installation.root.as_path()])?
     } else {
         None
     };
 
     Ok(UninstallPreflight {
         superworkspace_purge_root,
-        user_data_purge_root,
+        vapor_root_purge_root,
     })
 }
 
 fn preflight_registered_superworkspace(
     root: &Path,
     installation: &VaporInstallation,
-    user_data_root: &Path,
+    vapor_root: &Path,
     separately_owned_child: Option<&Path>,
 ) -> Result<(), UninstallError> {
     for name in [".idea", ".run"] {
-        preflight_owned_tree(
-            &root.join(name),
-            &[installation.root.as_path(), user_data_root],
-        )?;
+        preflight_owned_tree(&root.join(name), &[installation.root.as_path(), vapor_root])?;
     }
     let workspace =
         VaporSuperworkspace::discover_from(root).map_err(UninstallError::Superworkspace)?;
@@ -642,10 +624,7 @@ fn preflight_registered_superworkspace(
                 path: repository_root,
             });
         }
-        preflight_owned_tree(
-            &repository_root,
-            &[installation.root.as_path(), user_data_root],
-        )?;
+        preflight_owned_tree(&repository_root, &[installation.root.as_path(), vapor_root])?;
     }
     Ok(())
 }
@@ -655,7 +634,7 @@ fn preflight_registered_superworkspace(
 /// retained for compatibility. Any other overlapping ownership root is unsafe.
 fn preflight_superworkspace_root(
     path: &Path,
-    user_data_root: &Path,
+    vapor_root: &Path,
     installation_root: Option<&Path>,
 ) -> Result<Option<PathBuf>, UninstallError> {
     let metadata = match fs::symlink_metadata(path) {
@@ -677,12 +656,11 @@ fn preflight_superworkspace_root(
         path: path.to_path_buf(),
         source,
     })?;
-    if is_shared_vapor_home(&root, user_data_root) {
+    if is_shared_vapor_home(&root, vapor_root) {
         if let Some(installation) = installation_root {
             let installation =
                 fs::canonicalize(installation).unwrap_or_else(|_| installation.to_path_buf());
-            let data =
-                fs::canonicalize(user_data_root).unwrap_or_else(|_| user_data_root.to_path_buf());
+            let data = fs::canonicalize(vapor_root).unwrap_or_else(|_| vapor_root.to_path_buf());
             if !installation.starts_with(&data) {
                 return Err(UninstallError::UnsafePurgeRoot { path: root });
             }
@@ -690,26 +668,21 @@ fn preflight_superworkspace_root(
         return Ok(Some(root));
     }
 
-    let mut protected = vec![user_data_root];
+    let mut protected = vec![vapor_root];
     if let Some(installation) = installation_root {
         protected.push(installation);
     }
     preflight_owned_tree(&root, &protected)
 }
 
-fn is_shared_vapor_home(root: &Path, user_data_root: &Path) -> bool {
-    let canonical_home = vapor_product_layout::canonical_vapor_home_root()
-        .map(|home| fs::canonicalize(&home).unwrap_or(home));
-    is_shared_vapor_home_for(root, user_data_root, canonical_home.as_deref())
+fn is_shared_vapor_home(root: &Path, vapor_root: &Path) -> bool {
+    let canonical_home =
+        vapor_product_layout::vapor_root().map(|home| fs::canonicalize(&home).unwrap_or(home));
+    is_shared_vapor_home_for(root, vapor_root, canonical_home.as_deref())
 }
 
-fn is_shared_vapor_home_for(
-    root: &Path,
-    user_data_root: &Path,
-    canonical_home: Option<&Path>,
-) -> bool {
-    let data_root =
-        fs::canonicalize(user_data_root).unwrap_or_else(|_| user_data_root.to_path_buf());
+fn is_shared_vapor_home_for(root: &Path, vapor_root: &Path, canonical_home: Option<&Path>) -> bool {
+    let data_root = fs::canonicalize(vapor_root).unwrap_or_else(|_| vapor_root.to_path_buf());
     let legacy_data_child = root.join(vapor_product_layout::USER_DATA_DIRECTORY);
     let data_is_separate = !data_root.starts_with(root) && !root.starts_with(&data_root);
     canonical_home == Some(root)
@@ -1353,7 +1326,7 @@ fn remove_vapor_managed_launcher(path: &Path) -> Result<bool, UninstallError> {
 #[cfg(not(windows))]
 fn remove_managed_profile_blocks_under_root(
     path: &Path,
-    user_data_root: &Path,
+    vapor_root: &Path,
 ) -> Result<bool, UninstallError> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
@@ -1365,8 +1338,7 @@ fn remove_managed_profile_blocks_under_root(
             });
         }
     };
-    let canonical_root =
-        fs::canonicalize(user_data_root).unwrap_or_else(|_| user_data_root.to_path_buf());
+    let canonical_root = fs::canonicalize(vapor_root).unwrap_or_else(|_| vapor_root.to_path_buf());
     let mut output = String::new();
     let mut block = Vec::new();
     let mut inside = false;
@@ -1422,7 +1394,7 @@ fn remove_managed_profile_blocks_under_root(
 }
 
 #[cfg(not(windows))]
-fn vapor_home_is_within(value: &str, user_data_root: &Path) -> bool {
+fn vapor_home_is_within(value: &str, vapor_root: &Path) -> bool {
     let value = value
         .strip_prefix('\'')
         .and_then(|value| value.strip_suffix('\''))
@@ -1430,19 +1402,19 @@ fn vapor_home_is_within(value: &str, user_data_root: &Path) -> bool {
         .replace("'\\''", "'");
     let path = PathBuf::from(value);
     let path = fs::canonicalize(&path).unwrap_or(path);
-    path.starts_with(user_data_root)
+    path.starts_with(vapor_root)
 }
 
 #[cfg(windows)]
 fn remove_managed_profile_blocks_under_root(
     _path: &Path,
-    _user_data_root: &Path,
+    _vapor_root: &Path,
 ) -> Result<bool, UninstallError> {
     Ok(false)
 }
 
 #[cfg(windows)]
-fn remove_windows_user_vapor_integration(user_data_root: &Path) -> Result<bool, UninstallError> {
+fn remove_windows_user_vapor_integration(vapor_root: &Path) -> Result<bool, UninstallError> {
     let script = r#"
 $root = [IO.Path]::GetFullPath($env:VAPOR_UNINSTALL_USER_DATA_ROOT).TrimEnd([IO.Path]::DirectorySeparatorChar)
 function Test-InVaporRoot($value) {
@@ -1472,7 +1444,7 @@ if ($changed) { Write-Output 'removed' }
 "#;
     let output = crate::managed_process::background_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("VAPOR_UNINSTALL_USER_DATA_ROOT", user_data_root)
+        .env("VAPOR_UNINSTALL_USER_DATA_ROOT", vapor_root)
         .output()
         .map_err(|source| UninstallError::CommandStart {
             command: "PowerShell Vapor user integration cleanup".to_owned(),
@@ -1488,7 +1460,7 @@ if ($changed) { Write-Output 'removed' }
 }
 
 #[cfg(not(windows))]
-fn remove_windows_user_vapor_integration(_user_data_root: &Path) -> Result<bool, UninstallError> {
+fn remove_windows_user_vapor_integration(_vapor_root: &Path) -> Result<bool, UninstallError> {
     Ok(false)
 }
 
@@ -1800,7 +1772,7 @@ fn ensure_superworkspace_purge_safe(
         })?;
 
         if name == vapor_product_layout::USER_DATA_DIRECTORY
-            && is_shared_vapor_home(&root, &installation.user_data_root())
+            && is_shared_vapor_home(&root, &installation.vapor_root())
         {
             if !file_type.is_dir() || file_type.is_symlink() {
                 return Err(UninstallError::UnsafeSuperworkspaceEntry { path });
@@ -2823,7 +2795,7 @@ mod tests {
         let plan = super::plan_vapor_data_erasure_at(effective_root.clone())
             .expect("preview effective override root");
         assert_eq!(
-            plan.user_data_root,
+            plan.vapor_root,
             std::fs::canonicalize(&effective_root).expect("canonical effective root")
         );
 

@@ -1,4 +1,4 @@
-//! Vapor User Data-owned native tools required to build foreign targets.
+//! Vapor root-owned native tools required to build foreign targets.
 
 use crate::{
     ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, ManagedToolValidationError,
@@ -54,12 +54,12 @@ const LINUX_ZIG_AR_WRAPPER: &str = "#!/usr/bin/env sh\nscript_dir=\"$(CDPATH= cd
 /// share the same Cargo provider contract.
 pub fn configure_runtime_target_linker_env(
     command: &mut Command,
-    user_data_root: &Path,
+    vapor_root: &Path,
     target: &str,
 ) -> Result<(), CrossTargetToolchainError> {
-    let tools = user_data_root.join("tools");
+    let tools = vapor_root.join("tools");
     if target == "x86_64-unknown-linux-gnu" && cfg!(target_os = "linux") {
-        if !cfg!(target_arch = "x86_64") || !linux_gnu_linker_installed_in(user_data_root) {
+        if !cfg!(target_arch = "x86_64") || !linux_gnu_linker_installed_in(vapor_root) {
             return Err(CrossTargetToolchainError::IncompleteArchive {
                 tool: "Vapor-managed Zig Linux compiler",
                 path: tools.join("zig"),
@@ -94,7 +94,7 @@ pub fn configure_runtime_target_linker_env(
             if cfg!(target_arch = "x86_64")
                 && cfg!(any(target_os = "linux", target_os = "windows")) =>
         {
-            if !linux_gnu_linker_installed_in(user_data_root) {
+            if !linux_gnu_linker_installed_in(vapor_root) {
                 return Err(CrossTargetToolchainError::IncompleteArchive {
                     tool: "Vapor-managed Zig Linux compiler",
                     path: tools.join("zig"),
@@ -180,11 +180,11 @@ fn linux_wrapper_executable_path(directory: &Path, stem: &str) -> PathBuf {
 /// Whether the selected installation has the pinned Zig compiler and Linux
 /// cross-target wrapper required for `x86_64-unknown-linux-gnu` builds.
 pub fn linux_gnu_linker_installed(installation: &VaporInstallation) -> bool {
-    linux_gnu_linker_installed_in(&installation.user_data_root())
+    linux_gnu_linker_installed_in(&installation.vapor_root())
 }
 
-/// Check the pinned Linux Zig provider and its wrappers under Vapor User Data.
-pub fn linux_gnu_linker_installed_in(user_data_root: &Path) -> bool {
+/// Check the pinned Linux Zig provider and its wrappers under Vapor root.
+pub fn linux_gnu_linker_installed_in(vapor_root: &Path) -> bool {
     let expected_checksum = if cfg!(target_os = "linux") {
         ZIG_LINUX_ARCHIVE_SHA256
     } else if cfg!(target_os = "windows") {
@@ -192,7 +192,7 @@ pub fn linux_gnu_linker_installed_in(user_data_root: &Path) -> bool {
     } else {
         return false;
     };
-    let root = user_data_root.join("tools/zig");
+    let root = vapor_root.join("tools/zig");
     let marker = match fs::read_to_string(root.join(TOOLCHAIN_MARKER)) {
         Ok(marker) => marker,
         Err(_) => return false,
@@ -211,7 +211,7 @@ pub fn linux_gnu_linker_installed_in(user_data_root: &Path) -> bool {
             .lines()
             .any(|line| line.trim() == format!("wrapper_contract = \"{LINUX_WRAPPER_CONTRACT}\""))
         && is_executable_tool(&zig_executable(&root))
-        && linux_wrapper_installed_at(user_data_root)
+        && linux_wrapper_installed_at(vapor_root)
 }
 
 fn is_executable_tool(path: &Path) -> bool {
@@ -254,7 +254,7 @@ pub fn install_linux_gnu_linker(
             "zig-x86_64-windows-0.16.0.zip",
         )
     };
-    let vapor_home = installation.user_data_root();
+    let vapor_home = installation.vapor_root();
     let tools_root = vapor_home.join("tools");
     let downloads = vapor_home.join("cache/downloads/toolchains");
     fs::create_dir_all(&tools_root).map_err(|error| CrossTargetToolchainError::Io {
@@ -342,8 +342,8 @@ fn zig_executable(root: &Path) -> PathBuf {
     root.join(format!("zig{}", env::consts::EXE_SUFFIX))
 }
 
-fn linux_wrapper_installed_at(user_data_root: &Path) -> bool {
-    let bin = user_data_root.join("tools/cross/bin");
+fn linux_wrapper_installed_at(vapor_root: &Path) -> bool {
+    let bin = vapor_root.join("tools/cross/bin");
     #[cfg(windows)]
     {
         return wrapper_matches(
@@ -376,7 +376,7 @@ fn wrapper_matches(path: &Path, expected: &str) -> bool {
 }
 
 fn write_linux_wrapper(installation: &VaporInstallation) -> Result<(), CrossTargetToolchainError> {
-    let bin = installation.user_data_root().join("tools/cross/bin");
+    let bin = installation.vapor_root().join("tools/cross/bin");
     fs::create_dir_all(&bin).map_err(|error| CrossTargetToolchainError::Io {
         path: bin.clone(),
         message: error.to_string(),
@@ -530,10 +530,10 @@ fn write_zig_toolchain_marker(
 /// Whether the selected installation has the linker and archiver Vapor uses
 /// for `x86_64-pc-windows-gnullvm` builds.
 pub fn windows_gnu_linker_installed(installation: &VaporInstallation) -> bool {
-    is_supported_ucrt_bundle(&installation.user_data_root().join("tools/llvm-mingw"))
+    is_supported_ucrt_bundle(&installation.vapor_root().join("tools/llvm-mingw"))
 }
 
-/// Install the pinned LLVM MinGW release into Vapor User Data.
+/// Install the pinned LLVM MinGW release into Vapor root.
 ///
 /// A previous unmarked bundle is moved aside after the replacement has been
 /// downloaded, verified, extracted, and checked. Failed installs leave the
@@ -564,7 +564,7 @@ pub fn install_windows_gnu_linker(
         return Err(CrossTargetToolchainError::UnsupportedHost);
     };
 
-    let data_root = installation.user_data_root();
+    let data_root = installation.vapor_root();
     let mut stage = ManagedToolStage::create(&data_root, "llvm-mingw")
         .map_err(CrossTargetToolchainError::ManagedTool)?;
     if windows_gnu_linker_installed(installation) {
@@ -944,9 +944,9 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    fn install_fake_linux_gnu_toolchain(user_data: &std::path::Path, checksum: &str) {
-        let zig = user_data.join("tools/zig");
-        let cross = user_data.join("tools/cross/bin");
+    fn install_fake_linux_gnu_toolchain(vapor_root: &std::path::Path, checksum: &str) {
+        let zig = vapor_root.join("tools/zig");
+        let cross = vapor_root.join("tools/cross/bin");
         fs::create_dir_all(&zig).expect("create managed Zig root");
         fs::create_dir_all(&cross).expect("create managed wrapper root");
         let zig_executable = zig.join("zig");
@@ -983,9 +983,9 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn native_linux_build_uses_the_pinned_vapor_managed_compiler_linker_and_archiver() {
-        let user_data = tempfile::tempdir().expect("Vapor User Data root");
+        let vapor_root = tempfile::tempdir().expect("Vapor root root");
         install_fake_linux_gnu_toolchain(
-            user_data.path(),
+            vapor_root.path(),
             "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
         );
         let mut command = Command::new("true");
@@ -996,7 +996,7 @@ mod tests {
 
         configure_runtime_target_linker_env(
             &mut command,
-            user_data.path(),
+            vapor_root.path(),
             "x86_64-unknown-linux-gnu",
         )
         .expect("managed native Linux toolchain is configured");
@@ -1018,7 +1018,7 @@ mod tests {
                 .find_map(|(key, value)| (key == OsStr::new(name)).then_some(value).flatten());
             assert_eq!(value, Some(OsStr::new(expected)), "{name} is path-stable");
         }
-        let managed_bin = user_data.path().join("tools/cross/bin");
+        let managed_bin = vapor_root.path().join("tools/cross/bin");
         let path = command
             .get_envs()
             .find_map(|(key, value)| (key == OsStr::new("PATH")).then_some(value).flatten())
@@ -1033,14 +1033,14 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn native_linux_build_rejects_a_zig_bundle_with_a_different_archive_identity() {
-        let user_data = tempfile::tempdir().expect("Vapor User Data root");
-        install_fake_linux_gnu_toolchain(user_data.path(), &"0".repeat(64));
+        let vapor_root = tempfile::tempdir().expect("Vapor root root");
+        install_fake_linux_gnu_toolchain(vapor_root.path(), &"0".repeat(64));
         let mut command = Command::new("true");
 
         assert!(
             configure_runtime_target_linker_env(
                 &mut command,
-                user_data.path(),
+                vapor_root.path(),
                 "x86_64-unknown-linux-gnu",
             )
             .is_err()
@@ -1050,31 +1050,31 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn linux_provider_readiness_requires_the_declared_wrapper_contract() {
-        let user_data = tempfile::tempdir().expect("Vapor User Data root");
+        let vapor_root = tempfile::tempdir().expect("Vapor root root");
         install_fake_linux_gnu_toolchain(
-            user_data.path(),
+            vapor_root.path(),
             "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00",
         );
-        assert!(linux_gnu_linker_installed_in(user_data.path()));
+        assert!(linux_gnu_linker_installed_in(vapor_root.path()));
 
-        let marker = user_data.path().join("tools/zig/vapor-toolchain.toml");
+        let marker = vapor_root.path().join("tools/zig/vapor-toolchain.toml");
         let marker_text = fs::read_to_string(&marker).expect("read toolchain marker");
         fs::write(
             &marker,
             marker_text.replace(LINUX_WRAPPER_CONTRACT, "obsolete-wrapper-v0"),
         )
         .expect("write stale wrapper contract");
-        assert!(!linux_gnu_linker_installed_in(user_data.path()));
+        assert!(!linux_gnu_linker_installed_in(vapor_root.path()));
 
         fs::write(&marker, marker_text).expect("restore toolchain marker");
         fs::write(
-            user_data
+            vapor_root
                 .path()
                 .join("tools/cross/bin/x86_64-unknown-linux-gnu-zig-cc"),
             "modified wrapper",
         )
         .expect("modify installed wrapper");
-        assert!(!linux_gnu_linker_installed_in(user_data.path()));
+        assert!(!linux_gnu_linker_installed_in(vapor_root.path()));
     }
 
     #[test]
@@ -1225,14 +1225,14 @@ mod tests {
 
     #[test]
     fn llvm_mingw_activation_uses_the_shared_verified_tool_lifecycle() {
-        let temporary = tempfile::tempdir().expect("create temporary Vapor User Data");
-        let user_data = temporary.path();
-        let active = user_data.join("tools/llvm-mingw");
+        let temporary = tempfile::tempdir().expect("create temporary Vapor root");
+        let vapor_root = temporary.path();
+        let active = vapor_root.join("tools/llvm-mingw");
         fs::create_dir_all(&active).expect("create previous toolchain");
         fs::write(active.join("previous.txt"), "previous")
             .expect("write previous toolchain marker");
 
-        let mut stage = crate::ManagedToolStage::create(user_data, "llvm-mingw")
+        let mut stage = crate::ManagedToolStage::create(vapor_root, "llvm-mingw")
             .expect("create shared provider stage");
         let payload = stage.payload_path();
         fs::create_dir(payload).expect("create staged payload");

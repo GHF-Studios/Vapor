@@ -2,7 +2,7 @@
 //!
 //! The Steam entrypoint intentionally depends on this crate instead of the full
 //! Vapor Core, keeping the depot bootstrap small while resolving the same
-//! OS-owned user-data root and active standalone application.
+//! Selected Vapor root and active standalone application.
 
 use semver::Version;
 use std::{
@@ -26,7 +26,6 @@ pub const VAPOR_ROOT_MARKER_CONTENT: &str =
 /// root (notably a Steam depot on a different drive). It contains a path only;
 /// all Vapor data stays below the selected root.
 pub const VAPOR_ROOT_POINTER_FILE_NAME: &str = ".vapor-root";
-pub const VAPOR_USER_DATA_ROOT_ENV: &str = "VAPOR_USER_DATA_ROOT";
 static NEXT_POINTER_TEMP: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug)]
@@ -107,18 +106,12 @@ impl fmt::Display for ProductLayoutError {
 
 impl std::error::Error for ProductLayoutError {}
 
-/// Return the selected Vapor root, when process context or a root marker can
-/// identify one.
-pub fn canonical_vapor_home_root() -> Option<PathBuf> {
-    vapor_root()
-}
-
 /// Resolve the one explicitly selected Vapor root from process context, the
 /// running executable, or the per-user locator used by external launchers. The
 /// locator only points to a root previously selected by the owner; it is not a
 /// default location for Vapor data.
 pub fn vapor_root() -> Option<PathBuf> {
-    let root = env::var_os(VAPOR_ROOT_ENV).or_else(|| env::var_os(VAPOR_USER_DATA_ROOT_ENV));
+    let root = env::var_os(VAPOR_ROOT_ENV);
     if let Some(root) = root {
         return validated_explicit_vapor_root(Path::new(&root));
     }
@@ -341,12 +334,6 @@ pub fn has_valid_vapor_root_marker(root: &Path) -> bool {
         .is_some_and(|canonical| valid_root_marker(&canonical))
 }
 
-/// Return Vapor's selected managed root. The historic function name remains
-/// as a source-compatible adapter while callers move to [`VaporRootLayout`].
-pub fn user_data_root() -> Option<PathBuf> {
-    vapor_root()
-}
-
 /// Resolve the shared state location for a selected Vapor root. New roots use
 /// `data/state`; an existing top-level `state` directory is retained as a
 /// compatibility location until an explicit migration is performed.
@@ -393,8 +380,8 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
 }
 
 /// Resolve Platform SSH state only beneath the selected Vapor root.
-pub fn platform_ssh_access_root(user_data_root: &Path) -> PathBuf {
-    VaporRootLayout::from_root(user_data_root.to_path_buf())
+pub fn platform_ssh_access_root(vapor_root: &Path) -> PathBuf {
+    VaporRootLayout::from_root(vapor_root.to_path_buf())
         .platform()
         .join("ssh-access")
 }
@@ -430,24 +417,6 @@ pub fn vapor_root_from_directory(directory: &Path) -> Option<PathBuf> {
         }
         directory = directory.parent()?.to_path_buf();
     }
-}
-
-fn user_data_root_for(
-    windows: bool,
-    user_profile: Option<&std::ffi::OsStr>,
-    home: Option<&std::ffi::OsStr>,
-    local_app_data: Option<&std::ffi::OsStr>,
-    xdg_data_home: Option<&std::ffi::OsStr>,
-    override_root: Option<&Path>,
-) -> Option<PathBuf> {
-    vapor_root_for(
-        windows,
-        user_profile,
-        home,
-        local_app_data,
-        xdg_data_home,
-        override_root,
-    )
 }
 
 fn is_absolute_for(windows: bool, path: &Path) -> bool {
@@ -521,11 +490,6 @@ impl VaporRootLayout {
         self.root.join("tools")
     }
 
-    /// Compatibility spelling used by tool providers.
-    pub fn tools_root(&self) -> PathBuf {
-        self.tools()
-    }
-
     pub fn cargo_home(&self) -> PathBuf {
         self.root.join("tools/cargo/home")
     }
@@ -556,11 +520,6 @@ impl VaporRootLayout {
 
     pub fn output(&self) -> PathBuf {
         self.root.join("output")
-    }
-
-    /// Compatibility spelling used by setup and release flows.
-    pub fn output_root(&self) -> PathBuf {
-        self.output()
     }
 
     pub fn logs(&self) -> PathBuf {
@@ -803,68 +762,6 @@ fn ensure_managed_directory(root: &Path, relative: &Path) -> Result<(), ProductL
     Ok(())
 }
 
-/// Source-compatible adapter for callers that historically used the name
-/// `VaporUserDataLayout`. All path construction is delegated to the one
-/// [`VaporRootLayout`] authority; this type does not identify a second root.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaporUserDataLayout {
-    layout: VaporRootLayout,
-}
-
-impl VaporUserDataLayout {
-    pub fn discover() -> Option<Self> {
-        user_data_root().map(Self::from_root)
-    }
-
-    pub fn from_root(root: PathBuf) -> Self {
-        Self {
-            layout: VaporRootLayout::from_root(root),
-        }
-    }
-
-    pub fn root(&self) -> &Path {
-        self.layout.root()
-    }
-
-    pub fn tools_root(&self) -> PathBuf {
-        self.layout.tools_root()
-    }
-
-    pub fn cargo_home(&self) -> PathBuf {
-        self.layout.cargo_home()
-    }
-
-    pub fn cargo_bin(&self) -> PathBuf {
-        self.layout.cargo_bin()
-    }
-
-    pub fn rustup_home(&self) -> PathBuf {
-        self.layout.rustup_home()
-    }
-
-    pub fn rustup_bin(&self) -> PathBuf {
-        self.layout.rustup_bin()
-    }
-
-    pub fn rust_toolchains(&self) -> PathBuf {
-        self.layout.rust_toolchains()
-    }
-
-    pub fn build_cache(&self) -> PathBuf {
-        self.layout.build_cache()
-    }
-
-    /// Dedicated Cargo target roots, kept close to the User Data root so
-    /// Windows build tools do not inherit redundant cache/project path layers.
-    pub fn cargo_targets(&self) -> PathBuf {
-        self.layout.cargo_targets()
-    }
-
-    pub fn output_root(&self) -> PathBuf {
-        self.layout.output_root()
-    }
-}
-
 /// Locations for immutable standalone Vapor releases below the selected root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandaloneProductLayout {
@@ -873,7 +770,7 @@ pub struct StandaloneProductLayout {
 
 impl StandaloneProductLayout {
     pub fn discover() -> Option<Self> {
-        user_data_root().map(Self::from_vapor_root)
+        vapor_root().map(Self::from_vapor_root)
     }
 
     /// Construct the standalone product layout beneath an explicitly selected
@@ -882,12 +779,6 @@ impl StandaloneProductLayout {
         Self {
             root: vapor_root.join(APPLICATION_DIRECTORY),
         }
-    }
-
-    /// Compatibility constructor; the argument now denotes the whole Vapor
-    /// root, not a separate User Data directory.
-    pub fn from_user_data_root(user_data_root: PathBuf) -> Self {
-        Self::from_vapor_root(user_data_root)
     }
 
     pub fn root(&self) -> &Path {
@@ -1301,10 +1192,8 @@ mod version_order_tests {
 }
 
 #[cfg(test)]
-mod user_data_path_tests {
-    use super::{
-        VaporRootLayout, VaporUserDataLayout, platform_ssh_access_root, user_data_root_for,
-    };
+mod vapor_root_path_tests {
+    use super::{VaporRootLayout, platform_ssh_access_root, vapor_root_for};
     use std::{
         ffi::OsStr,
         path::{Path, PathBuf},
@@ -1313,7 +1202,7 @@ mod user_data_path_tests {
     #[test]
     fn linux_home_and_xdg_values_do_not_select_a_root() {
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1328,7 +1217,7 @@ mod user_data_path_tests {
     #[test]
     fn linux_home_is_not_a_implicit_root() {
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1339,7 +1228,7 @@ mod user_data_path_tests {
             None
         );
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1354,7 +1243,7 @@ mod user_data_path_tests {
     #[test]
     fn windows_local_app_data_and_profile_do_not_select_a_root() {
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 true,
                 Some(OsStr::new("C:\\Users\\leslie")),
                 None,
@@ -1365,7 +1254,7 @@ mod user_data_path_tests {
             None
         );
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 true,
                 Some(OsStr::new("C:\\Users\\leslie")),
                 None,
@@ -1378,10 +1267,10 @@ mod user_data_path_tests {
     }
 
     #[test]
-    fn absolute_user_data_override_is_preserved_for_isolated_runs() {
+    fn absolute_vapor_root_override_is_preserved_for_isolated_runs() {
         let override_root = PathBuf::from("/tmp/vapor-test-data");
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1394,10 +1283,10 @@ mod user_data_path_tests {
     }
 
     #[test]
-    fn absolute_user_data_override_wins_over_relative_xdg_data_home() {
+    fn absolute_vapor_root_override_wins_over_relative_xdg_data_home() {
         let override_root = PathBuf::from("/mnt/vapor-override");
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1410,9 +1299,9 @@ mod user_data_path_tests {
     }
 
     #[test]
-    fn relative_user_data_override_is_rejected_without_a_default() {
+    fn relative_vapor_root_override_is_rejected_without_a_default() {
         assert_eq!(
-            user_data_root_for(
+            vapor_root_for(
                 false,
                 None,
                 Some(OsStr::new("/home/example")),
@@ -1425,11 +1314,8 @@ mod user_data_path_tests {
     }
 
     #[test]
-    fn no_user_home_means_no_derived_user_data_root() {
-        assert_eq!(
-            user_data_root_for(false, None, None, None, None, None),
-            None
-        );
+    fn no_user_home_means_no_derived_vapor_root() {
+        assert_eq!(vapor_root_for(false, None, None, None, None, None), None);
     }
 
     #[test]
@@ -1457,9 +1343,8 @@ mod user_data_path_tests {
     }
 
     #[test]
-    fn cargo_targets_use_a_short_dedicated_user_data_root() {
-        let layout =
-            VaporUserDataLayout::from_root(PathBuf::from("/home/example/.local/share/vapor"));
+    fn cargo_targets_use_a_short_dedicated_vapor_root() {
+        let layout = VaporRootLayout::from_root(PathBuf::from("/home/example/.local/share/vapor"));
 
         assert_eq!(
             layout.cargo_targets(),
@@ -1470,17 +1355,17 @@ mod user_data_path_tests {
     #[test]
     fn shared_layout_uses_explicit_root_for_all_managed_data() {
         let layout = VaporRootLayout::from_root(PathBuf::from("/mnt/Vapor"));
-        let legacy_layout = VaporUserDataLayout::from_root(layout.root().to_path_buf());
+        let root_layout = VaporRootLayout::from_root(layout.root().to_path_buf());
         assert_eq!(
-            legacy_layout.cargo_home(),
+            root_layout.cargo_home(),
             PathBuf::from("/mnt/Vapor/tools/cargo/home")
         );
         assert_eq!(
-            legacy_layout.rustup_home(),
+            root_layout.rustup_home(),
             PathBuf::from("/mnt/Vapor/tools/rustup/home")
         );
         assert_eq!(
-            legacy_layout.cargo_targets(),
+            root_layout.cargo_targets(),
             PathBuf::from("/mnt/Vapor/targets")
         );
     }
@@ -1503,23 +1388,6 @@ mod user_data_path_tests {
         assert_eq!(layout.cargo_targets(), PathBuf::from("/mnt/Vapor/targets"));
         assert_eq!(layout.temporary(), PathBuf::from("/mnt/Vapor/tmp"));
         assert_eq!(layout.tools(), PathBuf::from("/mnt/Vapor/tools"));
-    }
-
-    #[test]
-    fn user_data_adapter_projects_paths_from_the_single_root_layout() {
-        let root = VaporRootLayout::from_root(PathBuf::from("/mnt/Vapor"));
-        let adapter = VaporUserDataLayout::from_root(root.root().to_path_buf());
-
-        assert_eq!(adapter.root(), root.root());
-        assert_eq!(adapter.tools_root(), root.tools_root());
-        assert_eq!(adapter.cargo_home(), root.cargo_home());
-        assert_eq!(adapter.cargo_bin(), root.cargo_bin());
-        assert_eq!(adapter.rustup_home(), root.rustup_home());
-        assert_eq!(adapter.rustup_bin(), root.rustup_bin());
-        assert_eq!(adapter.rust_toolchains(), root.rust_toolchains());
-        assert_eq!(adapter.build_cache(), root.build_cache());
-        assert_eq!(adapter.cargo_targets(), root.cargo_targets());
-        assert_eq!(adapter.output_root(), root.output());
     }
 
     #[test]

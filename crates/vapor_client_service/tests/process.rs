@@ -442,9 +442,9 @@ fn player_service_rejects_workspace_run_configuration_without_developer_setup() 
 
     let executable = service_executable();
     let state_directory = root.with_extension("state");
-    let user_data_root = root.join("vapor-user-data");
-    fs::create_dir_all(&user_data_root).expect("create selected Vapor root");
-    let mut client = Client::spawn_with_user_data_root(
+    let vapor_root = root.join("vapor-user-data");
+    fs::create_dir_all(&vapor_root).expect("create selected Vapor root");
+    let mut client = Client::spawn_with_vapor_root(
         &executable,
         ClientHostConfig {
             application_executable: executable.clone(),
@@ -455,7 +455,7 @@ fn player_service_rejects_workspace_run_configuration_without_developer_setup() 
             legacy_storage: LegacyStorageSeed::default(),
             state_directory: Some(state_directory.clone()),
         },
-        &user_data_root,
+        &vapor_root,
     )
     .expect("production service starts");
     client

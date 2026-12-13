@@ -40,7 +40,7 @@ pub enum ManagedToolActivationPolicy {
 /// A provider's typed validation failure retained by the shared lifecycle.
 pub type ManagedToolValidationError = Box<dyn std::error::Error + Send + Sync>;
 
-/// A provider-owned staging transaction beneath Vapor User Data.
+/// A provider-owned staging transaction beneath Vapor root.
 ///
 /// Acquisition and trust remain with the provider. This type only owns safe
 /// staging, validation gates, activation, and rollback of a managed directory.
@@ -55,7 +55,7 @@ pub struct ManagedToolStage {
 }
 
 impl ManagedToolStage {
-    pub fn create(user_data_root: &Path, provider_id: &str) -> Result<Self, ManagedToolError> {
+    pub fn create(vapor_root: &Path, provider_id: &str) -> Result<Self, ManagedToolError> {
         if provider_id.is_empty()
             || provider_id == "."
             || provider_id == ".."
@@ -73,23 +73,23 @@ impl ManagedToolStage {
             return Err(ManagedToolError::InvalidProviderId(provider_id.to_owned()));
         }
 
-        fs::create_dir_all(user_data_root).map_err(|source| ManagedToolError::Io {
-            path: user_data_root.to_path_buf(),
+        fs::create_dir_all(vapor_root).map_err(|source| ManagedToolError::Io {
+            path: vapor_root.to_path_buf(),
             source,
         })?;
-        let canonical_user_data =
-            fs::canonicalize(user_data_root).map_err(|source| ManagedToolError::Io {
-                path: user_data_root.to_path_buf(),
+        let canonical_vapor_root =
+            fs::canonicalize(vapor_root).map_err(|source| ManagedToolError::Io {
+                path: vapor_root.to_path_buf(),
                 source,
             })?;
-        let tools_root = canonical_user_data.join("tools");
-        ensure_managed_directory(&canonical_user_data, &tools_root)?;
+        let tools_root = canonical_vapor_root.join("tools");
+        ensure_managed_directory(&canonical_vapor_root, &tools_root)?;
         let staging_root = tools_root.join(".staging");
-        ensure_managed_directory(&canonical_user_data, &staging_root)?;
+        ensure_managed_directory(&canonical_vapor_root, &staging_root)?;
         let provider_root = staging_root.join(provider_id);
-        ensure_managed_directory(&canonical_user_data, &provider_root)?;
+        ensure_managed_directory(&canonical_vapor_root, &provider_root)?;
         let lock_path = provider_root.join("activation.lock");
-        ensure_no_symlink_entry(&canonical_user_data, &lock_path)?;
+        ensure_no_symlink_entry(&canonical_vapor_root, &lock_path)?;
         let activation_lock = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -170,11 +170,11 @@ impl ManagedToolStage {
                 path: expected_stage_parent.to_path_buf(),
                 source,
             })?;
-        let user_data = self
+        let vapor_root = self
             .tools_root
             .parent()
             .ok_or_else(|| ManagedToolError::UnsafeManagedPath(self.tools_root.clone()))?;
-        ensure_managed_directory(user_data, &self.provider_root)?;
+        ensure_managed_directory(vapor_root, &self.provider_root)?;
         if fs::symlink_metadata(&self.path)
             .map_err(|source| ManagedToolError::Io {
                 path: self.path.clone(),
@@ -201,11 +201,11 @@ impl ManagedToolStage {
             .unwrap_or_else(|| Path::new(""));
         if !parent_relative.as_os_str().is_empty() {
             let parent = self.tools_root.join(parent_relative);
-            let user_data = self
+            let vapor_root = self
                 .tools_root
                 .parent()
                 .ok_or_else(|| ManagedToolError::UnsafeManagedPath(self.tools_root.clone()))?;
-            ensure_managed_directory(user_data, &parent)?;
+            ensure_managed_directory(vapor_root, &parent)?;
         }
         ensure_no_symlink_entry(&self.tools_root, &destination)?;
 
@@ -443,8 +443,8 @@ impl ManagedToolRequest {
             .join("+")
     }
 
-    pub fn install_root(&self, user_data_root: &Path, environment: &HostEnvironment) -> PathBuf {
-        user_data_root
+    pub fn install_root(&self, vapor_root: &Path, environment: &HostEnvironment) -> PathBuf {
+        vapor_root
             .join("tools")
             .join(&self.name)
             .join(&self.version)
@@ -1052,14 +1052,14 @@ mod lifecycle_tests {
         use std::os::unix::fs::symlink;
 
         let temporary = tempfile::tempdir().unwrap();
-        let user_data = temporary.path().join("data");
+        let vapor_root = temporary.path().join("data");
         let outside = temporary.path().join("outside");
         fs::create_dir_all(&outside).unwrap();
-        fs::create_dir_all(user_data.join("tools")).unwrap();
-        symlink(&outside, user_data.join("tools/.staging")).unwrap();
+        fs::create_dir_all(vapor_root.join("tools")).unwrap();
+        symlink(&outside, vapor_root.join("tools/.staging")).unwrap();
 
         assert!(matches!(
-            ManagedToolStage::create(&user_data, "example-tool"),
+            ManagedToolStage::create(&vapor_root, "example-tool"),
             Err(ManagedToolError::UnsafeManagedPath(_))
         ));
         assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
@@ -1071,15 +1071,15 @@ mod lifecycle_tests {
         use std::os::unix::fs::symlink;
 
         let temporary = tempfile::tempdir().unwrap();
-        let user_data = temporary.path().join("data");
+        let vapor_root = temporary.path().join("data");
         let outside = temporary.path().join("outside-lock");
         fs::write(&outside, "untouched").unwrap();
-        let provider_root = user_data.join("tools/.staging/example-tool");
+        let provider_root = vapor_root.join("tools/.staging/example-tool");
         fs::create_dir_all(&provider_root).unwrap();
         symlink(&outside, provider_root.join("activation.lock")).unwrap();
 
         assert!(matches!(
-            ManagedToolStage::create(&user_data, "example-tool"),
+            ManagedToolStage::create(&vapor_root, "example-tool"),
             Err(ManagedToolError::UnsafeManagedPath(_))
         ));
         assert_eq!(fs::read_to_string(outside).unwrap(), "untouched");
@@ -1090,10 +1090,10 @@ mod lifecycle_tests {
         use std::{sync::mpsc, thread, time::Duration};
 
         let temporary = tempfile::tempdir().unwrap();
-        let user_data = temporary.path().to_path_buf();
+        let vapor_root = temporary.path().to_path_buf();
         let (first_created_tx, first_created_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
-        let first_root = user_data.clone();
+        let first_root = vapor_root.clone();
         let first = thread::spawn(move || {
             let stage = ManagedToolStage::create(&first_root, "unit-test-tool").unwrap();
             first_created_tx.send(()).unwrap();
@@ -1103,7 +1103,7 @@ mod lifecycle_tests {
         first_created_rx.recv().unwrap();
 
         let (second_created_tx, second_created_rx) = mpsc::channel();
-        let second_root = user_data;
+        let second_root = vapor_root;
         let second = thread::spawn(move || {
             let stage = ManagedToolStage::create(&second_root, "unit-test-tool").unwrap();
             second_created_tx.send(()).unwrap();
@@ -1203,15 +1203,15 @@ mod lifecycle_tests {
         use std::{sync::Barrier, thread};
 
         let temporary = tempfile::tempdir().unwrap();
-        let user_data = temporary.path().join("brand-new-user-data");
+        let vapor_root = temporary.path().join("brand-new-user-data");
         let start = std::sync::Arc::new(Barrier::new(8));
         let workers: Vec<_> = (0..8)
             .map(|_| {
                 let start = start.clone();
-                let user_data = user_data.clone();
+                let vapor_root = vapor_root.clone();
                 thread::spawn(move || {
                     start.wait();
-                    let stage = ManagedToolStage::create(&user_data, "cold-start-tool").unwrap();
+                    let stage = ManagedToolStage::create(&vapor_root, "cold-start-tool").unwrap();
                     drop(stage);
                 })
             })
@@ -1220,6 +1220,6 @@ mod lifecycle_tests {
         for worker in workers {
             worker.join().unwrap();
         }
-        assert!(user_data.join("tools/.staging/cold-start-tool").is_dir());
+        assert!(vapor_root.join("tools/.staging/cold-start-tool").is_dir());
     }
 }
