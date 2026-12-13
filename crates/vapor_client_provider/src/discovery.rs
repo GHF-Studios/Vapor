@@ -749,7 +749,14 @@ mod tests {
     use std::{env, fs, path::Path};
 
     fn test_root(label: &str) -> std::path::PathBuf {
-        env::temp_dir().join(format!(
+        let temporary = env::temp_dir();
+        let base = env::current_exe()
+            .ok()
+            .and_then(|executable| vapor_product_layout::vapor_root_from_executable(&executable))
+            .filter(|root| temporary.starts_with(root))
+            .and_then(|root| root.parent().map(Path::to_path_buf))
+            .unwrap_or(temporary);
+        base.join(format!(
             "vapor-provider-{label}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()

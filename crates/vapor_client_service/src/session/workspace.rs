@@ -183,13 +183,9 @@ impl ClientSession {
                 }
             }
             WorkspaceAction::PackageApplication { target_triples } => {
-                super::validate_runtime_target_matrix(&target_triples)?;
-                if target_triples.is_empty() {
-                    return Err(invalid_workspace_request(
-                        "Choose at least one runtime target before packaging the application.",
-                    ));
+                WorkspaceOperationKind::PackageApplication {
+                    target_triples: validate_package_targets(target_triples)?,
                 }
-                WorkspaceOperationKind::PackageApplication { target_triples }
             }
             WorkspaceAction::Clean {
                 confirmed_workspace_root,
@@ -563,6 +559,13 @@ fn invalid_workspace_request(message: &str) -> ServiceError {
         message: message.to_owned(),
         retryable: false,
     }
+}
+
+fn validate_package_targets(target_triples: Vec<String>) -> Result<Vec<String>, ServiceError> {
+    // An empty list means “use the targets declared by this workspace”. The
+    // application layer resolves that default once it has loaded the manifest.
+    super::validate_runtime_target_matrix(&target_triples)?;
+    Ok(target_triples)
 }
 
 fn validate_clean_confirmation(
@@ -1067,7 +1070,7 @@ fn is_content_manifest_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_clean_confirmation;
+    use super::{validate_clean_confirmation, validate_package_targets};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -1093,5 +1096,20 @@ mod tests {
 
         std::fs::remove_dir_all(&root).expect("remove active workspace");
         std::fs::remove_dir_all(&other).expect("remove other workspace");
+    }
+
+    #[test]
+    fn package_action_accepts_workspace_declared_targets_as_default() {
+        assert_eq!(
+            validate_package_targets(Vec::new()).expect("empty means workspace defaults"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn package_action_still_rejects_malformed_explicit_targets() {
+        let error = validate_package_targets(vec![" linux-x86_64 ".to_owned()])
+            .expect_err("explicit target triples remain validated");
+        assert!(error.message.contains("unique, non-empty"));
     }
 }

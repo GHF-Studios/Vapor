@@ -81,12 +81,10 @@ pub fn package_application_with_context(
     target_triples: &[String],
     context: &vapor_core::OperationContext,
 ) -> Result<String, String> {
-    if target_triples.is_empty() {
-        return Err("application packaging needs at least one runtime target".to_owned());
-    }
     let installation = InstallationPaths::from_application_executable(application_executable)?;
     let paths = EnvironmentPaths::from_installation_and_source_path(installation, workspace_root)?;
     let workspace_manifest = vapor_client_provider::workspace::WorkspaceManifest::load(&paths)?;
+    let target_triples = package_targets(target_triples, workspace_manifest.runtime_targets())?;
 
     let has_installable_cargo = workspace_manifest
         .cargo_projects()
@@ -100,7 +98,7 @@ pub fn package_application_with_context(
             workspace_root,
             vapor_client_domain::WorkspaceToolOperation::BuildRelease,
             &vapor_client_domain::WorkspaceProjectSelection::Installable,
-            target_triples,
+            &target_triples,
             context,
         )?;
         if context.is_cancelled() {
@@ -111,7 +109,7 @@ pub fn package_application_with_context(
         promoted = vapor_client_provider::release::promotion::promote_release_for_targets(
             &paths,
             &workspace_manifest,
-            target_triples,
+            &target_triples,
         )?;
         context.set_phase(vapor_core::OperationPhase::Building);
         vapor_client_provider::documentation::build(&paths, &workspace_manifest)?;
@@ -129,7 +127,7 @@ pub fn package_application_with_context(
     let assets = if has_standalone_payload {
         Some(vapor_client_provider::app_root::sync_release_assets(
             &paths,
-            target_triples,
+            &target_triples,
         )?)
     } else {
         None
@@ -143,7 +141,7 @@ pub fn package_application_with_context(
         ));
     }
     let options = vapor_client_provider::distribution::StageOptions::runtime()
-        .with_runtime_targets(target_triples.to_vec());
+        .with_runtime_targets(target_triples.clone());
     let staged = if let Some(distribution) = &distribution {
         let staged = vapor_client_provider::distribution::stage_with_options(
             &paths,
@@ -160,7 +158,7 @@ pub fn package_application_with_context(
             vapor_client_provider::standalone_release::stage_standalone_release(
                 paths.source().root(),
                 &workspace_manifest,
-                target_triples,
+                &target_triples,
             )?,
         )
     } else {
@@ -192,4 +190,57 @@ pub fn package_application_with_context(
     }
     summary.push(format!("targets: {}", target_triples.join(", ")));
     Ok(summary.join("; "))
+}
+
+fn package_targets(requested: &[String], declared: &[String]) -> Result<Vec<String>, String> {
+    let targets = if requested.is_empty() {
+        declared
+    } else {
+        requested
+    };
+    if targets.is_empty() {
+        return Err("application packaging needs at least one runtime target".to_owned());
+    }
+    Ok(targets.to_vec())
+}
+
+#[cfg(test)]
+mod package_target_tests {
+    use super::package_targets;
+
+    #[test]
+    fn package_defaults_to_the_targets_declared_by_the_workspace() {
+        assert_eq!(
+            package_targets(
+                &[],
+                &[
+                    "x86_64-unknown-linux-gnu".into(),
+                    "x86_64-pc-windows-gnullvm".into()
+                ]
+            ),
+            Ok(vec![
+                "x86_64-unknown-linux-gnu".to_owned(),
+                "x86_64-pc-windows-gnullvm".to_owned(),
+            ])
+        );
+    }
+
+    #[test]
+    fn explicit_package_targets_override_workspace_defaults() {
+        assert_eq!(
+            package_targets(
+                &["x86_64-unknown-linux-gnu".into()],
+                &["x86_64-pc-windows-gnullvm".into()]
+            ),
+            Ok(vec!["x86_64-unknown-linux-gnu".to_owned()])
+        );
+    }
+
+    #[test]
+    fn package_rejects_missing_explicit_and_declared_targets() {
+        assert_eq!(
+            package_targets(&[], &[]),
+            Err("application packaging needs at least one runtime target".to_owned())
+        );
+    }
 }
