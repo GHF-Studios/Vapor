@@ -99,19 +99,24 @@ pub fn configure_linker_env(
         let path = env::join_paths(path_entries).map_err(|error| {
             format!("failed to prepare the Windows cross-linker runtime path: {error}")
         })?;
+        let compiler = PathBuf::from(vapor_core::managed_process::external_process_path(
+            &compiler,
+        ));
+        let archiver = PathBuf::from(vapor_core::managed_process::external_process_path(
+            &archiver,
+        ));
+        #[cfg(windows)]
+        let c_compiler = {
+            let wrapper = ensure_native_cc_wrapper(vapor_home, command)?;
+            command.env("VAPOR_NATIVE_C_COMPILER", &compiler);
+            PathBuf::from(vapor_core::managed_process::external_process_path(&wrapper))
+        };
+        #[cfg(not(windows))]
+        let c_compiler = compiler.clone();
         command
-            .env(
-                cargo_linker_env(target),
-                vapor_core::managed_process::external_process_path(&compiler),
-            )
-            .env(
-                cargo_compiler_env(target),
-                vapor_core::managed_process::external_process_path(&compiler),
-            )
-            .env(
-                cargo_archiver_env(target),
-                vapor_core::managed_process::external_process_path(&archiver),
-            )
+            .env(cargo_linker_env(target), &compiler)
+            .env(cargo_compiler_env(target), c_compiler)
+            .env(cargo_archiver_env(target), archiver)
             .env("PATH", path);
     } else if target == LINUX_GNU_TARGET {
         // Core owns the Linux Zig provider contract for both native Linux and
@@ -163,6 +168,67 @@ pub fn copy_windows_runtime_dlls(
         copied += 1;
     }
     Ok(copied)
+}
+
+#[cfg(windows)]
+fn ensure_native_cc_wrapper(vapor_home: &Path, command: &Command) -> Result<PathBuf, String> {
+    let rustc = command
+        .get_envs()
+        .find_map(|(name, value)| (name == "RUSTC").then_some(value).flatten())
+        .ok_or_else(|| {
+            "Vapor's managed Cargo command has no RUSTC path for its native compiler wrapper"
+                .to_owned()
+        })?;
+    let directory = vapor_home.join("tools/cross/bin");
+    fs::create_dir_all(&directory).map_err(|error| {
+        format!(
+            "failed to create Vapor's native compiler directory '{}': {error}",
+            directory.display()
+        )
+    })?;
+    let source = directory.join("vapor-cc.rs");
+    let wrapper = directory.join(executable("vapor-cc"));
+    let contents = include_str!("native_cc_wrapper.rs");
+    let source_changed = fs::read(&source).map_or(true, |current| current != contents.as_bytes());
+    if !source_changed && wrapper.is_file() {
+        return Ok(wrapper);
+    }
+    fs::write(&source, contents).map_err(|error| {
+        format!(
+            "failed to write Vapor's native compiler wrapper source '{}': {error}",
+            source.display()
+        )
+    })?;
+    let temporary = directory.join(format!("vapor-cc-{}.tmp.exe", std::process::id()));
+    let output = Command::new(rustc)
+        .arg("--edition=2021")
+        .arg(&source)
+        .arg("-o")
+        .arg(&temporary)
+        .output()
+        .map_err(|error| format!("failed to compile Vapor's native compiler wrapper: {error}"))?;
+    if !output.status.success() {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!(
+            "failed to compile Vapor's native compiler wrapper with managed rustc:\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    if wrapper.exists() {
+        fs::remove_file(&wrapper).map_err(|error| {
+            format!(
+                "failed to replace Vapor's native compiler wrapper '{}': {error}",
+                wrapper.display()
+            )
+        })?;
+    }
+    fs::rename(&temporary, &wrapper).map_err(|error| {
+        format!(
+            "failed to activate Vapor's native compiler wrapper '{}': {error}",
+            wrapper.display()
+        )
+    })?;
+    Ok(wrapper)
 }
 
 fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> {
@@ -360,6 +426,8 @@ mod tests {
         fs::create_dir_all(&runtime).unwrap();
         fs::write(runtime.join("libunwind.dll"), b"test runtime").unwrap();
         let mut command = vapor_core::managed_process::background_command("cargo");
+        #[cfg(windows)]
+        command.env("RUSTC", "rustc");
 
         configure_linker_env(&mut command, &root.0, WINDOWS_GNU_TARGET).unwrap();
 
@@ -379,13 +447,24 @@ mod tests {
             )),
             Some(&compiler)
         );
+        let expected_c_compiler = if cfg!(windows) {
+            root.0.join("tools/cross/bin/vapor-cc.exe")
+        } else {
+            compiler.clone()
+        };
         assert_eq!(
             environment.get(&format!("CC_{WINDOWS_GNU_TARGET}")),
-            Some(&compiler)
+            Some(&expected_c_compiler)
         );
+        #[cfg(windows)]
+        assert_eq!(environment.get("VAPOR_NATIVE_C_COMPILER"), Some(&compiler));
         assert_eq!(
             environment.get(&format!("AR_{WINDOWS_GNU_TARGET}")),
             Some(&archiver)
         );
     }
 }
+
+#[cfg(test)]
+#[path = "native_cc_wrapper.rs"]
+mod native_cc_wrapper_tests;
