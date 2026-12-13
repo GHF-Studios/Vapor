@@ -1285,21 +1285,13 @@ fn superworkspace_location_is_allowed(
     vapor_root: &Path,
     canonical_vapor_home: &Path,
 ) -> bool {
-    // The current portable layout places the registered Superworkspace at the
-    // selected root, beside apps/tools/data. The marker establishes ownership
-    // and the app releases must remain below that same root.
+    // The registered Superworkspace may be the selected root itself when the
+    // app release is beneath it, or an external authored workspace disjoint
+    // from both the app release and selected root.
     let is_selected_root = candidate == canonical_vapor_home
         && candidate == vapor_root
         && installation_root.starts_with(candidate.join("apps"));
-
-    // Keep compatibility with explicitly selected legacy data roots nested
-    // under the source home.
-    let legacy_managed_child = canonical_vapor_home.join("user-data");
-    let is_legacy_shared_home = candidate == canonical_vapor_home
-        && vapor_root == legacy_managed_child
-        && installation_root.starts_with(vapor_root);
     is_selected_root
-        || is_legacy_shared_home
         || (!roots_overlap(candidate, installation_root) && !roots_overlap(candidate, vapor_root))
 }
 
@@ -1813,9 +1805,9 @@ mod tests {
     #[test]
     fn source_under_canonical_superworkspace_is_allowed_outside_release_instance() {
         let home = Path::new("/users/tester");
-        let installation = home.join("Vapor/user-data/apps/vapor/releases/current");
-        let vapor_root = home.join("Vapor/user-data");
-        let sources = home.join("Vapor/sources");
+        let vapor_root = home.join("Vapor");
+        let installation = vapor_root.join("apps/vapor/releases/current");
+        let sources = vapor_root.join("sources");
         let checkout = sources.join("Vapor-Client");
 
         assert!(source_location_is_allowed(
@@ -1875,33 +1867,27 @@ mod tests {
     }
 
     #[test]
-    fn legacy_canonical_vapor_superworkspace_is_separate_from_xdg_managed_data() {
-        let home = Path::new("/users/tester/Vapor");
-        let data = Path::new("/users/tester/.local/share/vapor");
-        let installation = data.join("apps/vapor/releases/current");
+    fn external_superworkspace_is_allowed_when_disjoint_from_selected_root() {
+        let workspace = Path::new("/projects/loo-cast");
+        let vapor_root = Path::new("/mnt/Vapor");
+        let installation = vapor_root.join("apps/vapor/releases/current");
         assert!(superworkspace_location_is_allowed(
-            home,
+            workspace,
             &installation,
-            &data,
-            home,
+            vapor_root,
+            vapor_root,
         ));
     }
 
     #[test]
-    fn legacy_data_child_exception_is_limited_to_the_exact_old_root() {
+    fn nested_user_data_root_does_not_make_sibling_superworkspace_valid() {
         let home = Path::new("/users/tester/Vapor");
-        let installation = home.join("user-data/apps/vapor/releases/current");
-        let canonical_data = home.join("user-data");
-        assert!(!superworkspace_location_is_allowed(
-            &canonical_data.join("nested-workspace"),
-            &installation,
-            &canonical_data,
-            home,
-        ));
+        let vapor_root = home.join("user-data");
+        let installation = vapor_root.join("apps/vapor/releases/current");
         assert!(!superworkspace_location_is_allowed(
             home,
             &installation,
-            &home.join("different-data"),
+            &vapor_root,
             home,
         ));
     }
