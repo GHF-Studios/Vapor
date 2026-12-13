@@ -40,6 +40,7 @@ pub mod run;
 pub mod setup_profile;
 pub mod setup_restore;
 pub mod source;
+pub mod standalone_package;
 pub mod steamcmd;
 pub mod storage;
 pub mod superworkspace;
