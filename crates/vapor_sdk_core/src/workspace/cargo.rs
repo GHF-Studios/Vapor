@@ -74,7 +74,10 @@ impl VaporCargo {
         command
             .args(targeted_cargo_args(args, self.runtime_target))
             .current_dir(&self.identity.workspace_root)
-            .env("CARGO_TARGET_DIR", vapor_core::managed_process::external_process_path(&self.target_dir))
+            .env(
+                "CARGO_TARGET_DIR",
+                vapor_core::managed_process::external_process_path(&self.target_dir),
+            )
             .env("PATH", vapor_path_prefix(&self.toolchain)?);
 
         let status = command.status()?;

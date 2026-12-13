@@ -611,9 +611,20 @@ impl ClientSession {
             None
         } else {
             match vapor_core::VaporInstallation::discover() {
-                Ok(installation) => vapor_core::ensure_canonical_superworkspace(&installation)
-                    .err()
-                    .map(|error| error.to_string()),
+                Ok(installation) => {
+                    match vapor_core::repair_canonical_superworkspace(&installation, false) {
+                        Ok(report) if report.needs_repair => Some(format!(
+                            "Saved Superworkspace registration points to {}; selected Vapor root is {}. Run `vapor source repair --write` or initialize the Superworkspace to repoint it.",
+                            report.current.as_deref().map_or_else(
+                                || "(not registered)".to_owned(),
+                                |path| path.display().to_string()
+                            ),
+                            report.selected_root.display()
+                        )),
+                        Ok(_) => None,
+                        Err(error) => Some(error.to_string()),
+                    }
+                }
                 Err(error) => Some(error.to_string()),
             }
         };
@@ -1332,7 +1343,7 @@ impl ClientSession {
                     if self.bootstrap.fixture_mode
                         && !root.contains("://")
                         && requested.is_absolute()
-                        && !workspace::path_is_within(&requested, &std::env::temp_dir())
+                        && !workspace::is_isolated_fixture_workspace_request(&requested)
                     {
                         response_kind = ClientResponseKind::Rejected;
                         error = Some(ServiceError {

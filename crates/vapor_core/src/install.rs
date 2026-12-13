@@ -6,7 +6,7 @@
 
 use crate::{
     SourceError, SuperworkspaceError, VaporInstallation, VaporSuperworkspace,
-    configure_superworkspace,
+    repair_canonical_superworkspace,
 };
 use std::fmt;
 use std::io;
@@ -58,10 +58,8 @@ pub fn install_installation_for(
 pub fn ensure_canonical_superworkspace(
     installation: &VaporInstallation,
 ) -> Result<VaporSuperworkspace, InstallError> {
-    let root = installation
-        .superworkspace_root()
-        .map_err(InstallError::Source)?;
-    configure_superworkspace(installation, &root).map_err(InstallError::Source)
+    repair_canonical_superworkspace(installation, true).map_err(InstallError::Source)?;
+    VaporSuperworkspace::setup(&installation.user_data_root()).map_err(InstallError::Superworkspace)
 }
 
 pub(crate) fn windows_environment_path(path: &Path) -> String {

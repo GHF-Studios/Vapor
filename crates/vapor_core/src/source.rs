@@ -1,8 +1,8 @@
-//! Vapor User Data registration and resolution of source roots.
+//! Vapor-root registration and resolution of source roots.
 //!
-//! Authored source lives in the canonical Superworkspace, outside the active
-//! App Instance and Vapor User Data. User Data remembers the selected
-//! Superworkspace, known source roots, and one active source context.
+//! Vapor manages its first-party source home below the selected root. Explicitly
+//! opened external projects remain user-owned. Root state remembers the
+//! selected Superworkspace, known source roots, and one active source context.
 //!
 //! One-shot CLI context resolution follows:
 //!
@@ -21,8 +21,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const SOURCE_STATE_FILE_NAME: &str = "sources.toml";
 
@@ -49,6 +50,30 @@ pub struct SourcePathRepairReport {
     pub state_path: PathBuf,
     pub changes: Vec<SourcePathRepair>,
     pub written: bool,
+}
+
+/// Preview or result of aligning the registered Superworkspace with the
+/// explicitly selected Vapor root. This operation changes registry metadata
+/// only; it never moves source checkouts or changes active/known source roots.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalSuperworkspaceRepairReport {
+    pub current: Option<PathBuf>,
+    pub selected_root: PathBuf,
+    pub needs_repair: bool,
+    pub written: bool,
+}
+
+/// Preview or result of moving a managed source home under the selected root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceHomeMigrationReport {
+    pub source_home: PathBuf,
+    pub destination: PathBuf,
+    pub registered_sources: usize,
+    pub written: bool,
+    pub already_migrated: bool,
+    pub timestamps_reconciled: usize,
+    /// Selected-root Superworkspace state that was or would be repointed.
+    pub superworkspace_repoint: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,9 +306,691 @@ pub fn repair_source_state_paths(
     })
 }
 
+/// Preview or apply the explicit-root Superworkspace registration repair.
+/// Startup callers should use preview mode and report a mismatch; only an
+/// explicit repair/install operation should pass `write_changes = true`.
+pub fn repair_canonical_superworkspace(
+    installation: &VaporInstallation,
+    write_changes: bool,
+) -> Result<CanonicalSuperworkspaceRepairReport, SourceError> {
+    let selected_root = installation.user_data_root();
+    let selected_root = fs::canonicalize(&selected_root).map_err(|source| SourceError::Io {
+        path: selected_root,
+        source,
+    })?;
+    validate_superworkspace_location(installation, &selected_root)?;
+
+    let current_state = source_state_at_user_data_root(&installation.user_data_root())?;
+    let current = current_state.superworkspace;
+    let needs_repair = current.as_deref() != Some(selected_root.as_path());
+    let written = write_changes && needs_repair;
+    if written {
+        VaporSuperworkspace::setup(&selected_root)
+            .map_err(|error| SourceError::Superworkspace(error.to_string()))?;
+        save(
+            installation,
+            &PersistedSourceState {
+                superworkspace: Some(selected_root.clone()),
+                active: current_state.active,
+                known: current_state.known,
+            },
+        )?;
+    }
+
+    Ok(CanonicalSuperworkspaceRepairReport {
+        current,
+        selected_root,
+        needs_repair,
+        written,
+    })
+}
+
+/// Copy a registered source home to `<VAPOR_ROOT>/sources`, verify every
+/// entry, then repoint Vapor's source registry. The original source home is
+/// intentionally retained. An existing destination is accepted only when it
+/// is empty or byte-for-byte equivalent, making interrupted runs recoverable
+/// without overwriting unrelated authored files.
+pub fn migrate_source_home(
+    installation: &VaporInstallation,
+    source_home: &Path,
+    write_changes: bool,
+) -> Result<SourceHomeMigrationReport, SourceError> {
+    let input_metadata = fs::symlink_metadata(source_home).map_err(|source| SourceError::Io {
+        path: source_home.to_path_buf(),
+        source,
+    })?;
+    if input_metadata.file_type().is_symlink() || !input_metadata.is_dir() {
+        return Err(SourceError::InvalidSourceHome {
+            path: source_home.to_path_buf(),
+            reason: "source home must be a real directory",
+        });
+    }
+    let source_home = fs::canonicalize(source_home).map_err(|source| SourceError::Io {
+        path: source_home.to_path_buf(),
+        source,
+    })?;
+    let source_metadata = fs::symlink_metadata(&source_home).map_err(|source| SourceError::Io {
+        path: source_home.clone(),
+        source,
+    })?;
+    if source_metadata.file_type().is_symlink() || !source_metadata.is_dir() {
+        return Err(SourceError::InvalidSourceHome {
+            path: source_home,
+            reason: "source home must be a real directory",
+        });
+    }
+
+    let root = installation.user_data_root();
+    let root = fs::canonicalize(&root).unwrap_or(root);
+    let destination = root.join("sources");
+    let target_superworkspace = if root
+        .join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME)
+        .is_file()
+    {
+        let superworkspace = VaporSuperworkspace::discover_from(&root)
+            .map_err(|error| SourceError::Superworkspace(error.to_string()))?;
+        (superworkspace.root == root).then_some(superworkspace.root)
+    } else {
+        None
+    };
+    if source_home.starts_with(&destination) || destination.starts_with(&source_home) {
+        return Err(SourceError::InvalidSourceHome {
+            path: source_home,
+            reason: "source home and managed destination must not overlap",
+        });
+    }
+
+    let state_path = installation
+        .state_root()
+        .map_err(SourceError::Installation)?
+        .join(SOURCE_STATE_FILE_NAME);
+    let mut persisted = if state_path.is_file() {
+        let source = fs::read_to_string(&state_path).map_err(|source| SourceError::Io {
+            path: state_path.clone(),
+            source,
+        })?;
+        toml::from_str::<PersistedSourceState>(&source).map_err(|error| {
+            SourceError::InvalidState {
+                path: state_path.clone(),
+                message: error.to_string(),
+            }
+        })?
+    } else {
+        PersistedSourceState::default()
+    };
+    let mut mapping = Vec::new();
+    for source in &persisted.known {
+        let source = resolve_state_path(source, &root);
+        if source.starts_with(&source_home) {
+            let relative = source
+                .strip_prefix(&source_home)
+                .expect("prefix checked above")
+                .to_path_buf();
+            if !is_safe_source_relative_path(&relative) {
+                return Err(SourceError::InvalidSourceHome {
+                    path: source_home,
+                    reason: "registered source must be a child of the source home",
+                });
+            }
+            let original = fs::canonicalize(&source).map_err(|error| SourceError::Io {
+                path: source.clone(),
+                source: error,
+            })?;
+            if !original.is_dir() {
+                return Err(SourceError::NotDirectory { path: original });
+            }
+            mapping.push((source, destination.join(relative)));
+        }
+    }
+    if mapping.is_empty() {
+        let already_registered = persisted
+            .known
+            .iter()
+            .map(|path| resolve_state_path(path, &root))
+            .filter(|path| path.starts_with(&destination))
+            .count();
+        if already_registered > 0 {
+            let timestamps_reconciled =
+                reconcile_matching_source_timestamps(&source_home, &destination, write_changes)?;
+            let superworkspace_repoint = pending_superworkspace_repoint(
+                persisted.superworkspace.as_deref(),
+                target_superworkspace.as_deref(),
+                &root,
+            );
+            if write_changes {
+                if let Some(target) = &superworkspace_repoint {
+                    persisted.superworkspace = Some(target.clone());
+                    save(installation, &persisted)?;
+                }
+            }
+            return Ok(SourceHomeMigrationReport {
+                source_home,
+                destination,
+                registered_sources: already_registered,
+                written: write_changes
+                    && (timestamps_reconciled > 0 || superworkspace_repoint.is_some()),
+                already_migrated: true,
+                timestamps_reconciled,
+                superworkspace_repoint,
+            });
+        }
+        return Err(SourceError::NoRegisteredSourcesInHome { path: source_home });
+    }
+
+    if !write_changes {
+        return Ok(SourceHomeMigrationReport {
+            source_home,
+            destination,
+            registered_sources: mapping.len(),
+            written: false,
+            already_migrated: false,
+            timestamps_reconciled: 0,
+            superworkspace_repoint: pending_superworkspace_repoint(
+                persisted.superworkspace.as_deref(),
+                target_superworkspace.as_deref(),
+                &root,
+            ),
+        });
+    }
+
+    let destination_matches = match fs::symlink_metadata(&destination) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(SourceError::InvalidSourceHome {
+                path: destination,
+                reason: "managed sources destination must be a real directory",
+            });
+        }
+        Ok(_) if is_directory_empty(&destination)? => {
+            // An empty directory from initial root setup may be replaced by
+            // the verified copy below.
+            false
+        }
+        Ok(_) if source_trees_match(&source_home, &destination)? => {
+            // A previous attempt may have completed the copy but stopped
+            // before updating registry state. Reuse the verified copy.
+            true
+        }
+        Ok(_) => {
+            return Err(SourceError::SourceHomeDestinationConflict { path: destination });
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(SourceError::Io {
+                path: destination,
+                source,
+            });
+        }
+    };
+
+    if !destination_matches {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let staging = root
+            .join("tmp")
+            .join(format!(".source-home-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(staging.parent().expect("Vapor tmp has parent")).map_err(|source| {
+            SourceError::Io {
+                path: staging.clone(),
+                source,
+            }
+        })?;
+        let copy_result = copy_source_tree(&source_home, &staging)
+            .and_then(|()| verify_source_tree(&source_home, &staging));
+        if let Err(error) = copy_result {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+        if fs::symlink_metadata(&destination).is_ok() {
+            fs::remove_dir(&destination).map_err(|source| SourceError::Io {
+                path: destination.clone(),
+                source,
+            })?;
+        }
+        if let Err(source) = fs::rename(&staging, &destination) {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(SourceError::Io {
+                path: destination,
+                source,
+            });
+        }
+    }
+
+    for path in [&mut persisted.superworkspace, &mut persisted.active]
+        .into_iter()
+        .flatten()
+    {
+        let absolute = resolve_state_path(path, &root);
+        if let Ok(relative) = absolute.strip_prefix(&source_home) {
+            *path = destination.join(relative);
+        }
+    }
+    for path in &mut persisted.known {
+        let absolute = resolve_state_path(path, &root);
+        if let Ok(relative) = absolute.strip_prefix(&source_home) {
+            *path = destination.join(relative);
+        }
+    }
+    let superworkspace_repoint = pending_superworkspace_repoint(
+        persisted.superworkspace.as_deref(),
+        target_superworkspace.as_deref(),
+        &root,
+    );
+    if let Some(target) = &superworkspace_repoint {
+        persisted.superworkspace = Some(target.clone());
+    }
+    if let Err(error) = save(installation, &persisted) {
+        return Err(SourceError::SourceHomeMigrationPartial {
+            destination,
+            message: error.to_string(),
+        });
+    }
+
+    Ok(SourceHomeMigrationReport {
+        source_home,
+        destination,
+        registered_sources: mapping.len(),
+        written: true,
+        already_migrated: false,
+        timestamps_reconciled: 0,
+        superworkspace_repoint,
+    })
+}
+
+fn resolve_state_path(path: &Path, root: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        root.join(path)
+    }
+}
+
+fn pending_superworkspace_repoint(
+    current: Option<&Path>,
+    target: Option<&Path>,
+    root: &Path,
+) -> Option<PathBuf> {
+    target
+        .filter(|target| {
+            current.is_none_or(|current| {
+                let current = resolve_state_path(current, root);
+                let current = fs::canonicalize(&current).unwrap_or(current);
+                current != *target
+            })
+        })
+        .map(Path::to_path_buf)
+}
+
+fn is_directory_empty(path: &Path) -> Result<bool, SourceError> {
+    let mut entries = fs::read_dir(path).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(entries.next().is_none())
+}
+
+fn source_trees_match(source: &Path, target: &Path) -> Result<bool, SourceError> {
+    match (source_tree_digest(source)?, source_tree_digest(target)) {
+        (_, Err(SourceError::Io { source, .. })) if source.kind() == io::ErrorKind::NotFound => {
+            Ok(false)
+        }
+        (source, target) => Ok(source == target?),
+    }
+}
+
+fn verify_source_tree(source: &Path, target: &Path) -> Result<(), SourceError> {
+    if source_trees_match(source, target)? {
+        return Ok(());
+    }
+    Err(SourceError::SourceHomeVerificationFailed {
+        source: source.to_path_buf(),
+        destination: target.to_path_buf(),
+    })
+}
+
+fn source_tree_digest(root: &Path) -> Result<Vec<u8>, SourceError> {
+    let mut entries = Vec::new();
+    collect_source_entries(root, root, &mut entries)?;
+    entries.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    for (relative, path, kind) in entries {
+        context.update(&[kind]);
+        context.update(relative.to_string_lossy().as_bytes());
+        context.update(&[0]);
+        if kind == 1 {
+            let mut file = fs::File::open(&path).map_err(|source| SourceError::Io {
+                path: path.clone(),
+                source,
+            })?;
+            let mut buffer = [0; 64 * 1024];
+            loop {
+                let count = file.read(&mut buffer).map_err(|source| SourceError::Io {
+                    path: path.clone(),
+                    source,
+                })?;
+                if count == 0 {
+                    break;
+                }
+                context.update(&buffer[..count]);
+            }
+        }
+        context.update(&[0xff]);
+    }
+    Ok(context.finish().as_ref().to_vec())
+}
+
+fn collect_source_entries(
+    root: &Path,
+    directory: &Path,
+    entries: &mut Vec<(PathBuf, PathBuf, u8)>,
+) -> Result<(), SourceError> {
+    let mut children = fs::read_dir(directory)
+        .map_err(|source| SourceError::Io {
+            path: directory.to_path_buf(),
+            source,
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| SourceError::Io {
+            path: directory.to_path_buf(),
+            source,
+        })?;
+    children.sort_by_key(|entry| entry.file_name());
+    for child in children {
+        let path = child.path();
+        let metadata = fs::symlink_metadata(&path).map_err(|source| SourceError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(SourceError::UnsupportedSourceEntry { path });
+        }
+        if metadata.is_dir() {
+            let relative = path
+                .strip_prefix(root)
+                .expect("walked descendants remain beneath root")
+                .to_path_buf();
+            entries.push((relative, path.clone(), 0));
+            collect_source_entries(root, &path, entries)?;
+        } else if metadata.is_file() {
+            validate_git_path_reference(root, &path)?;
+            let relative = path
+                .strip_prefix(root)
+                .expect("walked descendants remain beneath root")
+                .to_path_buf();
+            entries.push((relative, path, 1));
+        } else {
+            return Err(SourceError::UnsupportedSourceEntry { path });
+        }
+    }
+    Ok(())
+}
+
+fn validate_git_path_reference(root: &Path, path: &Path) -> Result<(), SourceError> {
+    let name = path.file_name().and_then(|name| name.to_str());
+    let in_git_metadata = path
+        .ancestors()
+        .any(|ancestor| ancestor.file_name().is_some_and(|name| name == ".git"));
+    if !matches!(name, Some(".git" | "commondir" | "alternates"))
+        && !(name == Some("config") && in_git_metadata)
+    {
+        return Ok(());
+    }
+    let contents = fs::read_to_string(path).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let references = if name == Some(".git") {
+        contents
+            .strip_prefix("gitdir:")
+            .map(str::trim)
+            .into_iter()
+            .collect::<Vec<_>>()
+    } else if name == Some("config") {
+        contents
+            .lines()
+            .filter_map(|line| {
+                let (key, value) = line.split_once('=')?;
+                (key.trim().eq_ignore_ascii_case("worktree")).then_some(value.trim())
+            })
+            .collect::<Vec<_>>()
+    } else {
+        contents.lines().map(str::trim).collect::<Vec<_>>()
+    };
+    for reference in references.into_iter().filter(|value| !value.is_empty()) {
+        let referenced_path = Path::new(reference);
+        if referenced_path.is_absolute() {
+            return Err(SourceError::UnsafeGitReference {
+                path: path.to_path_buf(),
+                reference: reference.to_owned(),
+            });
+        }
+        let base = path.parent().unwrap_or(root);
+        if let Ok(resolved) = fs::canonicalize(base.join(referenced_path))
+            && !resolved.starts_with(root)
+        {
+            return Err(SourceError::UnsafeGitReference {
+                path: path.to_path_buf(),
+                reference: reference.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn copy_source_tree(source: &Path, destination: &Path) -> Result<(), SourceError> {
+    let metadata = fs::symlink_metadata(source).map_err(|error| SourceError::Io {
+        path: source.to_path_buf(),
+        source: error,
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(SourceError::UnsupportedSourceEntry {
+            path: source.to_path_buf(),
+        });
+    }
+    fs::create_dir(destination).map_err(|source| SourceError::Io {
+        path: destination.to_path_buf(),
+        source,
+    })?;
+    copy_source_children(source, destination)?;
+    fs::set_permissions(destination, metadata.permissions()).map_err(|source| SourceError::Io {
+        path: destination.to_path_buf(),
+        source,
+    })?;
+    Ok(())
+}
+
+fn copy_source_children(source: &Path, destination: &Path) -> Result<(), SourceError> {
+    for entry in fs::read_dir(source).map_err(|error| SourceError::Io {
+        path: source.to_path_buf(),
+        source: error,
+    })? {
+        let entry = entry.map_err(|error| SourceError::Io {
+            path: source.to_path_buf(),
+            source: error,
+        })?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let metadata = fs::symlink_metadata(&from).map_err(|source| SourceError::Io {
+            path: from.clone(),
+            source,
+        })?;
+        if metadata.file_type().is_symlink() {
+            return Err(SourceError::UnsupportedSourceEntry { path: from });
+        }
+        if metadata.is_dir() {
+            fs::create_dir(&to).map_err(|source| SourceError::Io {
+                path: to.clone(),
+                source,
+            })?;
+            copy_source_children(&from, &to)?;
+            fs::set_permissions(&to, metadata.permissions())
+                .map_err(|source| SourceError::Io { path: to, source })?;
+        } else if metadata.is_file() {
+            fs::copy(&from, &to).map_err(|source| SourceError::Io {
+                path: from.clone(),
+                source,
+            })?;
+            set_file_modified_time(
+                &to,
+                metadata.modified().map_err(|source| SourceError::Io {
+                    path: from.clone(),
+                    source,
+                })?,
+                metadata.permissions(),
+            )?;
+        } else {
+            return Err(SourceError::UnsupportedSourceEntry { path: from });
+        }
+    }
+    Ok(())
+}
+
+fn set_file_modified_time(
+    path: &Path,
+    modified: SystemTime,
+    permissions: fs::Permissions,
+) -> Result<(), SourceError> {
+    let mut writable = permissions.clone();
+    writable.set_readonly(false);
+    fs::set_permissions(path, writable).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    file.set_times(fs::FileTimes::new().set_modified(modified))
+        .map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    fs::set_permissions(path, permissions).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+/// Restore mtimes only for matching content, which can retain Cargo's source
+/// timestamp baseline after a completed copy without overwriting later edits.
+fn reconcile_matching_source_timestamps(
+    source: &Path,
+    destination: &Path,
+    apply: bool,
+) -> Result<usize, SourceError> {
+    let source_entries = read_directory_entries(source)?;
+    let destination_entries = read_directory_entries(destination)?;
+    let destination_by_name = destination_entries
+        .iter()
+        .map(|entry| (entry.file_name(), entry.path()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut reconciled = 0;
+    for source_entry in &source_entries {
+        let Some(destination_path) = destination_by_name.get(&source_entry.file_name()) else {
+            continue;
+        };
+        let source_path = source_entry.path();
+        let source_metadata =
+            fs::symlink_metadata(&source_path).map_err(|source| SourceError::Io {
+                path: source_path.clone(),
+                source,
+            })?;
+        let destination_metadata =
+            fs::symlink_metadata(destination_path).map_err(|source| SourceError::Io {
+                path: destination_path.clone(),
+                source,
+            })?;
+        if source_metadata.is_dir()
+            && destination_metadata.is_dir()
+            && !source_metadata.file_type().is_symlink()
+            && !destination_metadata.file_type().is_symlink()
+        {
+            reconciled +=
+                reconcile_matching_source_timestamps(&source_path, destination_path, apply)?;
+        } else if source_metadata.is_file()
+            && destination_metadata.is_file()
+            && !source_metadata.file_type().is_symlink()
+            && !destination_metadata.file_type().is_symlink()
+            && file_contents_match(&source_path, destination_path)?
+        {
+            let source_modified = source_metadata
+                .modified()
+                .map_err(|source| SourceError::Io {
+                    path: source_path.clone(),
+                    source,
+                })?;
+            if destination_metadata.modified().ok() != Some(source_modified) {
+                reconciled += 1;
+                if apply {
+                    set_file_modified_time(
+                        destination_path,
+                        source_modified,
+                        destination_metadata.permissions(),
+                    )?;
+                }
+            }
+        }
+    }
+    Ok(reconciled)
+}
+
+fn read_directory_entries(path: &Path) -> Result<Vec<fs::DirEntry>, SourceError> {
+    let mut entries = fs::read_dir(path)
+        .map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    entries.sort_by_key(|entry| entry.file_name());
+    Ok(entries)
+}
+
+fn file_contents_match(left: &Path, right: &Path) -> Result<bool, SourceError> {
+    let left_metadata = fs::metadata(left).map_err(|source| SourceError::Io {
+        path: left.to_path_buf(),
+        source,
+    })?;
+    let right_metadata = fs::metadata(right).map_err(|source| SourceError::Io {
+        path: right.to_path_buf(),
+        source,
+    })?;
+    if left_metadata.len() != right_metadata.len() {
+        return Ok(false);
+    }
+    Ok(file_digest(left)? == file_digest(right)?)
+}
+
+fn file_digest(path: &Path) -> Result<Vec<u8>, SourceError> {
+    let mut file = fs::File::open(path).map_err(|source| SourceError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|source| SourceError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if count == 0 {
+            break;
+        }
+        context.update(&buffer[..count]);
+    }
+    Ok(context.finish().as_ref().to_vec())
+}
+
 /// Configure the one canonical Superworkspace without changing the active
 /// authoring source. The supplied directory is initialized or adopted using
-/// Vapor's Superworkspace rules, then persisted in shared User Data state.
+/// Vapor's Superworkspace rules, then persisted in the selected root state.
 pub fn configure_superworkspace(
     installation: &VaporInstallation,
     root: &Path,
@@ -826,6 +1533,38 @@ pub enum SourceError {
         user_data: PathBuf,
     },
 
+    InvalidSourceHome {
+        path: PathBuf,
+        reason: &'static str,
+    },
+
+    NoRegisteredSourcesInHome {
+        path: PathBuf,
+    },
+
+    SourceHomeDestinationConflict {
+        path: PathBuf,
+    },
+
+    SourceHomeVerificationFailed {
+        source: PathBuf,
+        destination: PathBuf,
+    },
+
+    SourceHomeMigrationPartial {
+        destination: PathBuf,
+        message: String,
+    },
+
+    UnsupportedSourceEntry {
+        path: PathBuf,
+    },
+
+    UnsafeGitReference {
+        path: PathBuf,
+        reference: String,
+    },
+
     UnsafeRestoredSourcePath {
         path: PathBuf,
     },
@@ -916,6 +1655,57 @@ impl fmt::Display for SourceError {
                 path.display(),
                 installation.display(),
                 user_data.display()
+            ),
+
+            Self::InvalidSourceHome { path, reason } => {
+                write!(
+                    formatter,
+                    "invalid source home `{}`: {reason}",
+                    path.display()
+                )
+            }
+
+            Self::NoRegisteredSourcesInHome { path } => write!(
+                formatter,
+                "no registered source roots are inside `{}`",
+                path.display()
+            ),
+
+            Self::SourceHomeDestinationConflict { path } => write!(
+                formatter,
+                "managed sources destination `{}` already contains different files; it was left unchanged",
+                path.display()
+            ),
+
+            Self::SourceHomeVerificationFailed {
+                source,
+                destination,
+            } => write!(
+                formatter,
+                "copied source home `{}` did not verify against `{}`",
+                destination.display(),
+                source.display()
+            ),
+
+            Self::SourceHomeMigrationPartial {
+                destination,
+                message,
+            } => write!(
+                formatter,
+                "source home was verified at `{}` but registry repoint failed: {message}; the original source home remains intact",
+                destination.display()
+            ),
+
+            Self::UnsupportedSourceEntry { path } => write!(
+                formatter,
+                "source home contains a symbolic link or unsupported filesystem entry at `{}`",
+                path.display()
+            ),
+
+            Self::UnsafeGitReference { path, reference } => write!(
+                formatter,
+                "Git metadata `{}` refers outside the relocatable source home: `{reference}`",
+                path.display()
             ),
 
             Self::UnsafeRestoredSourcePath { path } => write!(
@@ -1251,6 +2041,256 @@ mod tests {
         let no_op = repair_source_state_paths(&installation, true).expect("repeat repair");
         assert!(no_op.changes.is_empty());
         assert!(!no_op.written);
+    }
+
+    #[test]
+    fn canonical_superworkspace_repair_previews_and_repoints_without_losing_sources() {
+        let temporary = tempfile::tempdir().expect("temporary parent");
+        let root = temporary.path().join("Vapor root");
+        vapor_product_layout::initialize_vapor_root(&root).expect("initialize Vapor root");
+        fs::write(
+            root.join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[superworkspace]\n",
+        )
+        .expect("write selected-root Superworkspace marker");
+        let release = root.join("apps/vapor/releases/test");
+        fs::create_dir_all(&release).expect("create app release");
+        fs::write(
+            release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write app marker");
+        let installation = VaporInstallation::from_explicit_root(release)
+            .expect("discover installation in selected root");
+        let managed_source = root.join("sources/Vapor-Client");
+        let external_source = temporary.path().join("user project");
+        let previous_superworkspace = temporary.path().join("previous workspace");
+        fs::create_dir_all(&managed_source).expect("create managed source");
+        fs::create_dir_all(&external_source).expect("create external source");
+        fs::create_dir_all(&previous_superworkspace).expect("create old Superworkspace");
+        save(
+            &installation,
+            &PersistedSourceState {
+                superworkspace: Some(previous_superworkspace.clone()),
+                active: Some(managed_source.clone()),
+                known: vec![managed_source.clone(), external_source.clone()],
+            },
+        )
+        .expect("write old Superworkspace registration");
+
+        let preview = repair_canonical_superworkspace(&installation, false)
+            .expect("preview selected-root repair");
+        assert_eq!(
+            preview.current.as_deref(),
+            Some(previous_superworkspace.as_path())
+        );
+        assert_eq!(preview.selected_root, root);
+        assert!(preview.needs_repair);
+        assert!(!preview.written);
+        let unchanged = source_state(&installation).expect("read previewed state");
+        assert_eq!(
+            unchanged.superworkspace.as_deref(),
+            Some(previous_superworkspace.as_path())
+        );
+        assert_eq!(unchanged.active.as_deref(), Some(managed_source.as_path()));
+        assert!(unchanged.known.contains(&external_source));
+
+        let applied = repair_canonical_superworkspace(&installation, true)
+            .expect("apply selected-root repair");
+        assert!(applied.needs_repair);
+        assert!(applied.written);
+        let repaired = source_state(&installation).expect("read repaired state");
+        assert_eq!(repaired.superworkspace.as_deref(), Some(root.as_path()));
+        assert_eq!(repaired.active.as_deref(), Some(managed_source.as_path()));
+        assert!(repaired.known.contains(&managed_source));
+        assert!(repaired.known.contains(&external_source));
+        assert_eq!(
+            repaired.known,
+            vec![managed_source.clone(), external_source.clone()]
+        );
+
+        let repeated = repair_canonical_superworkspace(&installation, true)
+            .expect("repeat selected-root repair");
+        assert!(!repeated.needs_repair);
+        assert!(!repeated.written);
+    }
+
+    #[test]
+    fn source_home_migration_copies_verifies_and_repoints_without_removing_original() {
+        let temporary = tempfile::tempdir().expect("temporary parent");
+        let root = temporary.path().join("Vapor root");
+        vapor_product_layout::initialize_vapor_root(&root).expect("initialize Vapor root");
+        fs::write(
+            root.join(crate::SUPERWORKSPACE_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[superworkspace]\n",
+        )
+        .expect("write selected-root Superworkspace marker");
+        assert_eq!(
+            VaporSuperworkspace::discover_from(&root)
+                .expect("discover selected-root Superworkspace")
+                .root,
+            root
+        );
+        let release = root.join("apps/vapor/releases/test");
+        fs::create_dir_all(&release).expect("create app release");
+        fs::write(
+            release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write app marker");
+        let installation = VaporInstallation::from_explicit_root(release)
+            .expect("discover installation in selected root");
+        assert_eq!(
+            installation.user_data_root(),
+            root,
+            "migration resolves the selected Vapor root"
+        );
+        let source_home = temporary.path().join("existing-sources");
+        let client = source_home.join("Vapor-Client");
+        fs::create_dir_all(client.join(".git/modules/Vapor")).expect("create Git metadata");
+        fs::write(client.join(".git/HEAD"), "ref: refs/heads/dev\n").expect("write Git HEAD");
+        fs::write(
+            client.join(".git/modules/Vapor/HEAD"),
+            "ref: refs/heads/dev\n",
+        )
+        .expect("write nested repository metadata");
+        fs::write(client.join("tracked.rs"), "authored source\n").expect("write source");
+        let external = temporary.path().join("user-project");
+        fs::create_dir_all(&external).expect("create external project");
+        let old_superworkspace = temporary.path().join("old-superworkspace");
+        save(
+            &installation,
+            &PersistedSourceState {
+                superworkspace: Some(old_superworkspace),
+                active: Some(client.clone()),
+                known: vec![client.clone(), external.clone()],
+            },
+        )
+        .expect("register current source paths");
+
+        let preview = migrate_source_home(&installation, &source_home, false)
+            .expect("preview source migration");
+        let destination = root.join("sources");
+        assert!(!preview.written);
+        assert_eq!(preview.destination, destination);
+        assert!(client.join("tracked.rs").is_file());
+        assert!(is_directory_empty(&destination).expect("check untouched destination"));
+
+        let conflict = destination.join("unrelated.txt");
+        fs::write(&conflict, "keep this").expect("create destination conflict");
+        assert!(matches!(
+            migrate_source_home(&installation, &source_home, true),
+            Err(SourceError::SourceHomeDestinationConflict { .. })
+        ));
+        assert_eq!(
+            fs::read(&conflict).expect("preserved conflict"),
+            b"keep this"
+        );
+        fs::remove_file(conflict).expect("clear test conflict");
+
+        let applied =
+            migrate_source_home(&installation, &source_home, true).expect("apply source migration");
+        assert!(applied.written);
+        assert_eq!(
+            applied.superworkspace_repoint.as_deref(),
+            Some(root.as_path()),
+            "apply reports the selected-root Superworkspace update: {applied:?}"
+        );
+        assert_eq!(applied.registered_sources, 1);
+        assert!(client.join("tracked.rs").is_file(), "original is retained");
+        assert_eq!(
+            fs::read(destination.join("Vapor-Client/tracked.rs")).expect("read copied source"),
+            b"authored source\n"
+        );
+        assert_eq!(
+            fs::metadata(client.join("tracked.rs"))
+                .expect("source metadata")
+                .modified()
+                .expect("source mtime"),
+            fs::metadata(destination.join("Vapor-Client/tracked.rs"))
+                .expect("copied metadata")
+                .modified()
+                .expect("copied mtime"),
+            "copy keeps file timestamps to help Cargo retain its incremental state"
+        );
+        let copied_source = destination.join("Vapor-Client/tracked.rs");
+        let source_mtime = fs::metadata(client.join("tracked.rs"))
+            .expect("source metadata")
+            .modified()
+            .expect("source mtime");
+        let shifted_mtime = source_mtime - std::time::Duration::from_secs(30);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&copied_source)
+            .expect("open copied source")
+            .set_times(fs::FileTimes::new().set_modified(shifted_mtime))
+            .expect("shift copied mtime");
+        let preview_reconcile = migrate_source_home(&installation, &source_home, false)
+            .expect("preview timestamp reconciliation");
+        assert_eq!(preview_reconcile.timestamps_reconciled, 1);
+        assert_eq!(
+            fs::metadata(&copied_source)
+                .expect("copied metadata after preview")
+                .modified()
+                .expect("copied mtime after preview"),
+            shifted_mtime,
+            "preview must not change filesystem timestamps"
+        );
+        let applied_reconcile = migrate_source_home(&installation, &source_home, true)
+            .expect("apply timestamp reconciliation");
+        assert!(applied_reconcile.written, "timestamp changes are writes");
+        assert_eq!(applied_reconcile.timestamps_reconciled, 1);
+        assert_eq!(
+            fs::metadata(&copied_source)
+                .expect("copied metadata after reconciliation")
+                .modified()
+                .expect("copied mtime after reconciliation"),
+            source_mtime
+        );
+        assert_eq!(
+            fs::read(destination.join("Vapor-Client/.git/modules/Vapor/HEAD"))
+                .expect("read copied nested Git metadata"),
+            b"ref: refs/heads/dev\n"
+        );
+        let updated = source_state(&installation).expect("load repointed state");
+        assert_eq!(
+            updated.active.as_deref(),
+            Some(destination.join("Vapor-Client").as_path())
+        );
+        assert!(updated.known.contains(&destination.join("Vapor-Client")));
+        assert!(updated.known.contains(&external));
+        assert_eq!(
+            updated.superworkspace.as_deref(),
+            Some(root.as_path()),
+            "migration repoints the canonical Superworkspace to the selected root"
+        );
+
+        fs::write(&copied_source, "new active edit\n").expect("simulate edits after migration");
+        let repeat = migrate_source_home(&installation, &source_home, true)
+            .expect("repeat migration from verified existing destination");
+        assert!(
+            !repeat.written,
+            "repeat migration should be a no-op: {repeat:?}"
+        );
+        assert!(repeat.already_migrated);
+        assert_eq!(
+            fs::read(&copied_source).expect("read destination edit"),
+            b"new active edit\n"
+        );
+    }
+
+    #[test]
+    fn source_home_migration_rejects_git_metadata_with_absolute_checkout_paths() {
+        let temporary = tempfile::tempdir().expect("temporary root");
+        let repository = temporary.path().join("sources/client");
+        fs::create_dir_all(&repository).expect("create repository fixture");
+        let git_pointer = repository.join(".git");
+        fs::write(&git_pointer, "gitdir: /outside/shared-git-dir\n")
+            .expect("write absolute Git pointer");
+
+        let error = validate_git_path_reference(&temporary.path().join("sources"), &git_pointer)
+            .expect_err("absolute gitdir must not survive relocation");
+        assert!(matches!(error, SourceError::UnsafeGitReference { .. }));
     }
 
     #[test]

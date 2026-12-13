@@ -10,11 +10,11 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-use vapor_steam::{WorkshopItem, WorkshopPage, WorkshopSubscription};
 use steamworks::{
     AppIDs, AppId, Client, DownloadItemResult, ItemState, PublishedFileId, SteamError,
     UGCQueryType, UGCType,
 };
+use vapor_steam::{WorkshopItem, WorkshopPage, WorkshopSubscription};
 
 const CALLBACK_TIMEOUT: Duration = Duration::from_secs(30);
 const CALLBACK_POLL: Duration = Duration::from_millis(10);

@@ -167,9 +167,7 @@ fn extract_tar<R: Read>(
         let kind = entry.header().entry_type();
         if kind.is_pax_global_extensions() {
             let size = entry.header().size().map_err(|error| {
-                ArchiveExtractError::new(format!(
-                    "global PAX header has an invalid size: {error}"
-                ))
+                ArchiveExtractError::new(format!("global PAX header has an invalid size: {error}"))
             })?;
             if size > MAX_PAX_GLOBAL_HEADER_BYTES {
                 return Err(ArchiveExtractError::new(
@@ -179,9 +177,7 @@ fn extract_tar<R: Read>(
             let extensions = entry
                 .pax_extensions()
                 .map_err(|error| {
-                    ArchiveExtractError::new(format!(
-                        "could not read global PAX header: {error}"
-                    ))
+                    ArchiveExtractError::new(format!("could not read global PAX header: {error}"))
                 })?
                 .ok_or_else(|| ArchiveExtractError::new("global PAX header has no fields"))?;
             for extension in extensions {
@@ -735,7 +731,10 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(fs::read(destination.join("tracy/source.txt")).unwrap(), b"data");
+        assert_eq!(
+            fs::read(destination.join("tracy/source.txt")).unwrap(),
+            b"data"
+        );
     }
 
     #[test]

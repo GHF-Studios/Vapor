@@ -33,6 +33,20 @@ pub fn configure_vapor_temp_directory(
     command: &mut Command,
     vapor_root: &Path,
 ) -> io::Result<PathBuf> {
+    let temporary = vapor_temp_directory(vapor_root)?;
+
+    let process_temporary = external_process_path(&temporary);
+    command
+        .env("TMPDIR", &process_temporary)
+        .env("TEMP", &process_temporary)
+        .env("TMP", &process_temporary);
+    Ok(temporary)
+}
+
+/// Return the selected root's real `tmp` directory, creating it when needed.
+/// A symlinked root or temp directory is rejected so Vapor writes cannot be
+/// redirected outside the selected root.
+pub fn vapor_temp_directory(vapor_root: &Path) -> io::Result<PathBuf> {
     let root_metadata = fs::symlink_metadata(vapor_root)?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
         return Err(io::Error::new(
@@ -71,12 +85,6 @@ pub fn configure_vapor_temp_directory(
         }
         Err(error) => return Err(error),
     }
-
-    let process_temporary = external_process_path(&temporary);
-    command
-        .env("TMPDIR", &process_temporary)
-        .env("TEMP", &process_temporary)
-        .env("TMP", &process_temporary);
     Ok(temporary)
 }
 

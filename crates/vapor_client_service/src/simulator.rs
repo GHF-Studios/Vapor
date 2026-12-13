@@ -298,11 +298,20 @@ struct FixtureWorkspace {
 
 impl FixtureWorkspace {
     fn create() -> Result<Self, String> {
+        let vapor_root = vapor_core::product_layout::vapor_root().ok_or_else(|| {
+            "could not locate the selected Vapor root for simulator files".to_owned()
+        })?;
+        Self::create_under(&vapor_root)
+    }
+
+    fn create_under(vapor_root: &Path) -> Result<Self, String> {
+        let temporary = vapor_core::managed_process::vapor_temp_directory(vapor_root)
+            .map_err(|error| format!("could not prepare selected-root temporary space: {error}"))?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|error| format!("system clock is before the epoch: {error}"))?
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = temporary.join(format!(
             "vapor-studio-scenario-{}-{nonce}",
             std::process::id()
         ));
@@ -476,5 +485,38 @@ fn print_snapshot(snapshot: &vapor_client_protocol::ClientSnapshot) {
     }
     if let Some(composition) = &snapshot.active_composition_id {
         println!("active composition: {composition}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FixtureWorkspace;
+    use std::fs;
+
+    #[test]
+    fn fixture_workspace_is_created_under_the_selected_root_temp_directory() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vapor-simulator-selected-root-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create test Vapor root");
+
+        let workspace = FixtureWorkspace::create_under(&root)
+            .expect("create fixture workspace beneath the selected root");
+        let expected_parent = root.join("tmp");
+        assert_eq!(workspace.path.parent(), Some(expected_parent.as_path()));
+        assert!(workspace.path.is_dir());
+
+        let fixture_path = workspace.path.clone();
+        drop(workspace);
+        assert!(
+            !fixture_path.exists(),
+            "fixture directory is cleaned on drop"
+        );
+        fs::remove_dir_all(root).expect("remove test Vapor root");
     }
 }

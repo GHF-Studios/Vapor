@@ -306,7 +306,9 @@ fn validate_release_asset(
         return Err(error("managed release asset URL is not canonical"));
     }
     if artifact.size == 0 || artifact.size > maximum_size {
-        return Err(error("managed release asset size is empty or exceeds its limit"));
+        return Err(error(
+            "managed release asset size is empty or exceeds its limit",
+        ));
     }
     if artifact.sha256.len() != 64
         || !artifact

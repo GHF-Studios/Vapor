@@ -1,10 +1,13 @@
 mod steam;
 
-use std::{fs, path::{Component, Path, PathBuf}};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 use vapor_core::VaporInstallation;
 use vapor_steam::{
-    DownloadedWorkshopItem, DownloadedWorkshopItems, ProviderOperation, ProviderRequest,
-    ProviderResponse, ProviderResult, PROTOCOL_VERSION,
+    DownloadedWorkshopItem, DownloadedWorkshopItems, PROTOCOL_VERSION, ProviderOperation,
+    ProviderRequest, ProviderResponse, ProviderResult,
 };
 
 pub fn handle_request(request: ProviderRequest) -> ProviderResponse {
@@ -138,9 +141,9 @@ pub fn validate_relative_item_path(value: &str) -> Result<PathBuf, String> {
     let path = Path::new(value);
     if path.as_os_str().is_empty()
         || path.is_absolute()
-        || path.components().any(|component| {
-            !matches!(component, Component::Normal(_))
-        })
+        || path
+            .components()
+            .any(|component| !matches!(component, Component::Normal(_)))
     {
         return Err("Steam provider returned an unsafe Workshop relative path".to_owned());
     }

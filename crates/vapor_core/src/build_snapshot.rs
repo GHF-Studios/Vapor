@@ -305,8 +305,7 @@ impl SnapshotCaptureContext {
     }
 
     pub fn source_manifest(&self) -> Result<SnapshotSourceManifestReport, BuildSnapshotError> {
-        let provider = crate::git_provider::resolve()
-            .map_err(BuildSnapshotError::ManagedBuild)?;
+        let provider = crate::git_provider::resolve().map_err(BuildSnapshotError::ManagedBuild)?;
         let container_commit = snapshot_git_commit(&provider, &self.source_container_root)?;
         let (container_clean, _) =
             snapshot_git_cleanliness(&provider, &self.source_container_root)?;

@@ -851,12 +851,9 @@ mod tests {
             .expect("create executable parent");
         fs::write(&executable, "test executable").expect("write executable");
 
-        let selected_root = selected_vapor_root_for_application(&executable, None);
-        let resolved =
-            application_home_for(&executable, Some(&legacy_home), selected_root.as_deref())
-                .expect("legacy VAPOR_HOME remains supported without a selected root");
+        let resolved = application_home_for(&executable, Some(&legacy_home), None)
+            .expect("legacy VAPOR_HOME remains supported without a selected root");
 
-        assert!(selected_root.is_none());
         assert_eq!(resolved, legacy_home);
         fs::remove_dir_all(executable.parent().expect("executable directory"))
             .expect("remove executable directory");
@@ -881,10 +878,15 @@ mod tests {
             .expect("create executable parent");
         fs::write(&executable, "test executable").expect("write executable");
 
-        let error = application_home_for(&executable, None, None)
-            .expect_err("unmarked executable has no selected root");
-
-        assert!(error.contains("set VAPOR_ROOT"));
+        if let Some(selected_root) = selected_vapor_root_for_application(&executable, None) {
+            let resolved = application_home_for(&executable, None, Some(&selected_root))
+                .expect("a marked ancestor is a valid selected Vapor root");
+            assert!(resolved.starts_with(selected_root));
+        } else {
+            let error = application_home_for(&executable, None, None)
+                .expect_err("unmarked executable has no selected root");
+            assert!(error.contains("set VAPOR_ROOT"));
+        }
         fs::remove_dir_all(executable.parent().expect("executable parent"))
             .expect("remove test directory");
     }

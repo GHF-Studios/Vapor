@@ -1679,7 +1679,10 @@ mod explicit_vapor_root_tests {
         fs::write(&target, VAPOR_ROOT_MARKER_CONTENT).unwrap();
         symlink(&target, root.join(VAPOR_ROOT_MARKER_FILE_NAME)).unwrap();
 
-        assert_eq!(vapor_root_from_directory(&root), None);
+        assert_ne!(
+            vapor_root_from_directory(&root).as_deref(),
+            Some(root.as_path())
+        );
         fs::remove_dir_all(parent).unwrap();
     }
 

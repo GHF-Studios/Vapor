@@ -863,13 +863,56 @@ fn execute_workspace_operation(
 }
 
 pub(super) fn is_isolated_fixture_workspace(root: &Path) -> bool {
+    let selected_temp = vapor_core::product_layout::vapor_root().map(|root| root.join("tmp"));
+    is_isolated_fixture_workspace_under(root, selected_temp.as_deref(), &std::env::temp_dir())
+}
+
+pub(super) fn is_isolated_fixture_workspace_request(root: &Path) -> bool {
+    let selected_temp = vapor_core::product_layout::vapor_root().map(|root| root.join("tmp"));
+    is_isolated_fixture_workspace_request_under(
+        root,
+        selected_temp.as_deref(),
+        &std::env::temp_dir(),
+    )
+}
+
+fn is_isolated_fixture_workspace_under(
+    root: &Path,
+    selected_temp: Option<&Path>,
+    system_temp: &Path,
+) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
     };
-    let Ok(temporary_root) = std::env::temp_dir().canonicalize() else {
+    selected_temp
+        .into_iter()
+        .chain(std::iter::once(system_temp))
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|temporary_root| path_is_within(&root, &temporary_root))
+}
+
+fn is_isolated_fixture_workspace_request_under(
+    root: &Path,
+    selected_temp: Option<&Path>,
+    system_temp: &Path,
+) -> bool {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
         return false;
-    };
-    path_is_within(&root, &temporary_root)
+    }
+
+    if is_isolated_fixture_workspace_under(root, selected_temp, system_temp) {
+        return true;
+    }
+
+    selected_temp
+        .into_iter()
+        .chain(std::iter::once(system_temp))
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|temporary_root| root.starts_with(temporary_root))
 }
 
 #[cfg(not(windows))]
@@ -917,6 +960,62 @@ pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
     let path = normalized(&path);
     let root = normalized(&root);
     path == root || path.starts_with(&format!("{root}\\"))
+}
+
+#[cfg(test)]
+mod fixture_temp_tests {
+    use super::{is_isolated_fixture_workspace_request_under, is_isolated_fixture_workspace_under};
+    use std::fs;
+
+    #[test]
+    fn fixture_workspace_is_limited_to_selected_root_or_system_temp() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after Unix epoch")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "vapor-fixture-temp-roots-{}-{nonce}",
+            std::process::id()
+        ));
+        let selected_temp = base.join("vapor/tmp");
+        let system_temp = base.join("system-temp");
+        let selected_workspace = selected_temp.join("workspace");
+        let system_workspace = system_temp.join("workspace");
+        let outside_workspace = base.join("outside");
+        for path in [&selected_workspace, &system_workspace, &outside_workspace] {
+            fs::create_dir_all(path).expect("create fixture path");
+        }
+
+        assert!(is_isolated_fixture_workspace_under(
+            &selected_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(is_isolated_fixture_workspace_under(
+            &system_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(!is_isolated_fixture_workspace_under(
+            &outside_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+
+        let missing_workspace = selected_temp.join("missing");
+        assert!(is_isolated_fixture_workspace_request_under(
+            &missing_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(!is_isolated_fixture_workspace_request_under(
+            &base.join("outside-missing"),
+            Some(&selected_temp),
+            &system_temp
+        ));
+
+        fs::remove_dir_all(base).expect("remove fixture roots");
+    }
 }
 
 fn workspace_result_outcome(
