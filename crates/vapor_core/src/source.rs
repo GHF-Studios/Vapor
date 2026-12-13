@@ -34,6 +34,23 @@ pub struct SourceState {
     pub state_path: PathBuf,
 }
 
+/// One source-state path that can be made relocatable relative to the selected
+/// Vapor root.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePathRepair {
+    pub field: String,
+    pub previous: PathBuf,
+    pub repaired: PathBuf,
+}
+
+/// Result of previewing or applying source registry path repairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourcePathRepairReport {
+    pub state_path: PathBuf,
+    pub changes: Vec<SourcePathRepair>,
+    pub written: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceContextSource {
     Explicit,
@@ -190,6 +207,78 @@ fn source_state_from_persisted(
         known: persisted.known,
         state_path,
     }
+}
+
+/// Preview or apply conversion of legacy absolute source paths that are
+/// already inside the selected Vapor root into root-relative paths. Paths
+/// outside the root remain absolute. This changes registry metadata only; it
+/// never moves source directories.
+pub fn repair_source_state_paths(
+    installation: &VaporInstallation,
+    write_changes: bool,
+) -> Result<SourcePathRepairReport, SourceError> {
+    let state_path = installation
+        .state_root()
+        .map_err(SourceError::Installation)?
+        .join(SOURCE_STATE_FILE_NAME);
+    let mut persisted = if state_path.is_file() {
+        let source = fs::read_to_string(&state_path).map_err(|source| SourceError::Io {
+            path: state_path.clone(),
+            source,
+        })?;
+        toml::from_str::<PersistedSourceState>(&source).map_err(|error| {
+            SourceError::InvalidState {
+                path: state_path.clone(),
+                message: error.to_string(),
+            }
+        })?
+    } else {
+        PersistedSourceState::default()
+    };
+    let root = installation.user_data_root();
+    let canonical_root = fs::canonicalize(&root).unwrap_or(root);
+    let mut changes = Vec::new();
+
+    let mut repair = |field: String, path: &mut PathBuf| {
+        if !path.is_absolute() {
+            return;
+        }
+        let canonical = fs::canonicalize(&*path).unwrap_or_else(|_| path.clone());
+        let Ok(relative) = canonical.strip_prefix(&canonical_root) else {
+            return;
+        };
+        let repaired = if relative.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            relative.to_path_buf()
+        };
+        changes.push(SourcePathRepair {
+            field,
+            previous: path.clone(),
+            repaired: repaired.clone(),
+        });
+        *path = repaired;
+    };
+
+    if let Some(path) = &mut persisted.superworkspace {
+        repair("superworkspace".to_owned(), path);
+    }
+    if let Some(path) = &mut persisted.active {
+        repair("active".to_owned(), path);
+    }
+    for (index, path) in persisted.known.iter_mut().enumerate() {
+        repair(format!("known[{index}]"), path);
+    }
+
+    let written = write_changes && !changes.is_empty();
+    if written {
+        write_persisted_source_state(&state_path, &persisted)?;
+    }
+    Ok(SourcePathRepairReport {
+        state_path,
+        changes,
+        written,
+    })
 }
 
 /// Configure the one canonical Superworkspace without changing the active
@@ -668,13 +757,21 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
             .unwrap_or_else(|_| value.to_path_buf())
     });
 
-    let source = toml::to_string_pretty(&portable).map_err(|error| SourceError::Encode {
+    write_persisted_source_state(&path, &portable)
+}
+
+fn write_persisted_source_state(
+    path: &Path,
+    state: &PersistedSourceState,
+) -> Result<(), SourceError> {
+    let source = toml::to_string_pretty(state).map_err(|error| SourceError::Encode {
         message: error.to_string(),
     })?;
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
 
     let mut temporary =
-        tempfile::NamedTempFile::new_in(&state_root).map_err(|source| SourceError::Io {
-            path: state_root.clone(),
+        tempfile::NamedTempFile::new_in(parent).map_err(|source| SourceError::Io {
+            path: parent.to_path_buf(),
             source,
         })?;
     temporary
@@ -684,8 +781,8 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
             path: temporary.path().to_path_buf(),
             source,
         })?;
-    temporary.persist(&path).map_err(|error| SourceError::Io {
-        path,
+    temporary.persist(path).map_err(|error| SourceError::Io {
+        path: path.to_path_buf(),
         source: error.error,
     })?;
     Ok(())
@@ -1079,6 +1176,81 @@ mod tests {
         );
         assert!(restored.known.contains(&moved_root.join("sources/client")));
         assert!(restored.known.contains(&external_source));
+    }
+
+    #[test]
+    fn source_path_repair_previews_and_normalizes_legacy_absolute_paths() {
+        let temporary = tempfile::tempdir().expect("temporary parent");
+        let root = temporary.path().join("Vapor home");
+        vapor_product_layout::initialize_vapor_root(&root).expect("initialize Vapor root");
+        let release = root.join("apps/vapor/releases/test");
+        fs::create_dir_all(&release).expect("create app release");
+        fs::write(
+            release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write app marker");
+        let installation = VaporInstallation::from_explicit_root(release)
+            .expect("discover installation in selected root");
+        let managed_source = root.join("sources/Vapor-Client");
+        let external_source = temporary.path().join("external project");
+        fs::create_dir_all(&managed_source).expect("create managed source");
+        fs::create_dir_all(&external_source).expect("create external source");
+        let state_root = installation.ensure_state_root().expect("state root");
+        let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
+        let legacy = PersistedSourceState {
+            superworkspace: Some(root.clone()),
+            active: Some(managed_source.clone()),
+            known: vec![
+                managed_source.clone(),
+                external_source.clone(),
+                PathBuf::from("sources/already-relative"),
+            ],
+        };
+        fs::write(
+            &state_path,
+            toml::to_string_pretty(&legacy).expect("encode legacy state"),
+        )
+        .expect("write legacy state");
+
+        let preview = repair_source_state_paths(&installation, false).expect("preview path repair");
+        assert!(!preview.written);
+        assert_eq!(preview.changes.len(), 3);
+        assert_eq!(
+            toml::from_str::<PersistedSourceState>(
+                &fs::read_to_string(&state_path).expect("read unchanged state")
+            )
+            .expect("parse unchanged state"),
+            legacy
+        );
+
+        let applied = repair_source_state_paths(&installation, true).expect("apply path repair");
+        assert!(applied.written);
+        assert_eq!(applied.changes.len(), 3);
+        let persisted = toml::from_str::<PersistedSourceState>(
+            &fs::read_to_string(&state_path).expect("read repaired state"),
+        )
+        .expect("parse repaired state");
+        assert_eq!(persisted.superworkspace.as_deref(), Some(Path::new(".")));
+        assert_eq!(
+            persisted.active.as_deref(),
+            Some(Path::new("sources/Vapor-Client"))
+        );
+        assert!(
+            persisted
+                .known
+                .contains(&PathBuf::from("sources/Vapor-Client"))
+        );
+        assert!(persisted.known.contains(&external_source));
+        assert!(
+            persisted
+                .known
+                .contains(&PathBuf::from("sources/already-relative"))
+        );
+
+        let no_op = repair_source_state_paths(&installation, true).expect("repeat repair");
+        assert!(no_op.changes.is_empty());
+        assert!(!no_op.written);
     }
 
     #[test]

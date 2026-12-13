@@ -186,9 +186,11 @@ pub use role::{
 };
 
 pub use source::{
-    ResolvedSourceContext, SourceContextSource, SourceError, SourceState, active_source,
-    close_source, configure_superworkspace, forget_source, open_source, register_restored_sources,
-    remember_source, resolve_source_context, source_state, source_state_at_user_data_root,
+    ResolvedSourceContext, SourceContextSource, SourceError, SourcePathRepair,
+    SourcePathRepairReport, SourceState, active_source, close_source, configure_superworkspace,
+    forget_source, open_source, register_restored_sources, remember_source,
+    repair_source_state_paths, resolve_source_context, source_state,
+    source_state_at_user_data_root,
 };
 
 pub use setup_profile::{
