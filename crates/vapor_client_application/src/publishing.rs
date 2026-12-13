@@ -275,7 +275,7 @@ pub fn clean_workspace_build_cache_with_context(
         },
     )?;
 
-    // The installed app-root dev outputs and the authoring user-data targets
+    // The installed app-root outputs and the authoring root's Cargo targets
     // are separate caches. Derive the latter only from this source root's
     // validated Cargo manifest entries, never from every workspace in the
     // surrounding Superworkspace.

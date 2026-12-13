@@ -19,9 +19,8 @@ pub fn promote(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result
 
 /// Promote configured artifacts for one or more runtime targets.
 ///
-/// An empty target list selects the host runtime triple. New staged artifacts
-/// always include the target triple; older Cargo-style host paths remain a
-/// promotion fallback during the output-layout transition.
+/// An empty target list selects the host runtime triple. Staged artifacts
+/// always use Vapor's target-scoped output layout.
 pub fn promote_for_targets(
     paths: &EnvironmentPaths,
     manifest: &WorkspaceManifest,
@@ -34,7 +33,6 @@ pub fn promote_for_targets(
         target_triples,
         "dev",
         paths.installation().root(),
-        BuildOutputLayout::HostDefault,
         true,
     )
 }
@@ -52,7 +50,6 @@ pub fn promote_release_for_targets(
         target_triples,
         "release",
         paths.installation().root(),
-        BuildOutputLayout::HostDefault,
         true,
     )
 }
@@ -76,7 +73,6 @@ pub fn stage_release_for_targets(
         target_triples,
         "release",
         staged_root,
-        BuildOutputLayout::ExplicitTarget,
         false,
     )
 }
@@ -88,7 +84,6 @@ fn promote_for_targets_in_profile(
     target_triples: &[String],
     profile: &str,
     destination_root: &Path,
-    build_output_layout: BuildOutputLayout,
     remove_legacy: bool,
 ) -> Result<usize, String> {
     let targets = RuntimeTarget::many(target_triples)?;
@@ -98,13 +93,8 @@ fn promote_for_targets_in_profile(
         for binary in project.binaries() {
             for target in &targets {
                 let filename = target.binary_file_name(binary);
-                let source = target.build_output_file(
-                    output_root,
-                    project.name(),
-                    profile,
-                    &filename,
-                    build_output_layout,
-                );
+                let source =
+                    target.build_output_file(output_root, project.name(), profile, &filename);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -136,13 +126,8 @@ fn promote_for_targets_in_profile(
         }
         for target in &targets {
             for library in project.libraries(target.triple()) {
-                let source = target.build_output_file(
-                    output_root,
-                    project.name(),
-                    profile,
-                    library,
-                    build_output_layout,
-                );
+                let source =
+                    target.build_output_file(output_root, project.name(), profile, library);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -181,14 +166,6 @@ fn promote_for_targets_in_profile(
         }
     }
     Ok(promoted)
-}
-
-/// Whether legacy implicit Cargo host paths may be consulted after the
-/// canonical staged output is absent.
-#[derive(Debug, Clone, Copy)]
-enum BuildOutputLayout {
-    HostDefault,
-    ExplicitTarget,
 }
 
 #[derive(Debug, Clone)]
@@ -232,44 +209,9 @@ impl RuntimeTarget {
         project: &str,
         profile: &str,
         filename: &str,
-        layout: BuildOutputLayout,
     ) -> PathBuf {
-        let canonical = self
-            .build_output_root(output, project, profile)
-            .join(filename);
-        if canonical.is_file() {
-            return canonical;
-        }
-
-        // Read artifacts staged by older Vapor versions while all new writes
-        // use the single canonical <profile>/<project>/<target> layout.
-        let cargo_profile = if profile == "dev" { "debug" } else { profile };
-        let legacy_profile = if profile == "debug" { "dev" } else { profile };
-        let legacy_explicit = output
-            .join(legacy_profile)
-            .join(project)
-            .join(self.triple())
-            .join(cargo_profile)
-            .join(filename);
-        if legacy_explicit.is_file() {
-            return legacy_explicit;
-        }
-
-        if matches!(layout, BuildOutputLayout::HostDefault)
-            && self.triple() == host_runtime_target()
-        {
-            let legacy_implicit = output
-                .join(legacy_profile)
-                .join(project)
-                .join(cargo_profile)
-                .join(filename);
-            if legacy_implicit.is_file() {
-                return legacy_implicit;
-            }
-        }
-
-        // Report the canonical managed output location when no candidate exists.
-        canonical
+        self.build_output_root(output, project, profile)
+            .join(filename)
     }
 
     fn binary_file_name(&self, binary: &str) -> String {
@@ -401,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn managed_host_artifact_is_preferred_over_implicit_cargo_layout() {
+    fn managed_host_artifact_uses_only_the_canonical_layout() {
         let target = RuntimeTarget::many(&[crate::host_runtime_target()])
             .expect("host target")
             .remove(0);
@@ -425,13 +367,7 @@ mod tests {
         std::fs::write(&implicit, b"implicit").expect("write implicit artifact");
 
         assert_eq!(
-            target.build_output_file(
-                &output,
-                "vapor",
-                "release",
-                "vapor-ide-host",
-                super::BuildOutputLayout::HostDefault,
-            ),
+            target.build_output_file(&output, "vapor", "release", "vapor-ide-host"),
             explicit
         );
 
@@ -439,7 +375,7 @@ mod tests {
     }
 
     #[test]
-    fn older_explicit_target_stage_remains_promotable() {
+    fn retired_explicit_target_stage_is_not_selected() {
         let target = RuntimeTarget::many(&["x86_64-pc-windows-gnullvm".to_owned()])
             .expect("target")
             .remove(0);
@@ -454,16 +390,12 @@ mod tests {
         let legacy = output.join("release/vapor/x86_64-pc-windows-gnullvm/release/vapor.exe");
         std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("create legacy");
         std::fs::write(&legacy, b"legacy").expect("write legacy artifact");
+        let canonical = output.join("release/vapor/x86_64-pc-windows-gnullvm/vapor.exe");
         assert_eq!(
-            target.build_output_file(
-                &output,
-                "vapor",
-                "release",
-                "vapor.exe",
-                super::BuildOutputLayout::ExplicitTarget,
-            ),
-            legacy
+            target.build_output_file(&output, "vapor", "release", "vapor.exe",),
+            canonical
         );
+        assert_ne!(canonical, legacy);
         std::fs::remove_dir_all(output).expect("remove temporary legacy output");
     }
 }

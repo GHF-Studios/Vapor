@@ -684,7 +684,7 @@ fn reconcile_rust_component(
 ///
 /// Current managed topology:
 ///
-/// <user-data>/tools
+/// <VAPOR_ROOT>/tools
 /// ├── cargo/home/
 /// └── rustup/home/
 ///     └── toolchains/
