@@ -205,7 +205,7 @@ pub fn inspect(installation: &VaporInstallation) -> Result<StorageInventory, Str
             &mut scan_incomplete,
         );
     }
-    for output in ["output/dev", "output/release"] {
+    for output in ["output/debug", "output/dev", "output/release"] {
         add_child_candidates(
             &home,
             output,
@@ -513,7 +513,7 @@ fn candidate_category(relative_parent: &str) -> &'static str {
         | "tools/cargo/home/registry/src"
         | "tools/cargo/home/registry/index" => "Cargo registry cache",
         "tools/cargo/home/git/checkouts" | "tools/cargo/home/git/db" => "Cargo Git cache",
-        "output/dev" | "output/release" => "Generated product output",
+        "output/debug" | "output/dev" | "output/release" => "Generated product output",
         _ => "Generated data",
     }
 }

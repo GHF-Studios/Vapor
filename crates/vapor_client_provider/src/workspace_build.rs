@@ -185,7 +185,7 @@ pub(crate) fn restore_then_run_build<T>(
 
 /// Run a managed build or a complete publication validation/build sequence.
 ///
-/// Development artifacts remain in `output/dev`, release builds in
+/// Debug artifacts remain in `output/debug`, release builds in
 /// `output/release`; no operation promotes binaries into the installed app
 /// root. Empty target lists select the host runtime target; staged artifacts
 /// always include the selected target triple.
@@ -392,7 +392,7 @@ pub fn clean_development_cache(
         ));
     }
 
-    let legacy_output_root = paths.installation().output_root().join("dev");
+    let output_root = paths.installation().output_root();
     let user_data_root = paths.installation().user_data_root();
     let build_host = host_rust_target();
     let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&user_data_root, &build_host)
@@ -423,11 +423,14 @@ pub fn clean_development_cache(
         // Read targets only after taking the workspace lock. A build that was
         // creating its first target tree must finish before this enumeration,
         // so clean cannot miss the directory and leave the cache behind.
-        let legacy_project_output = legacy_output_root.join(project.name());
-        if let Some(parent) = legacy_project_output.parent() {
-            ensure_real_directory_chain(&user_data_root, parent)?;
+        for profile in ["debug", "dev"] {
+            let profile_root = output_root.join(profile);
+            let project_output = profile_root.join(project.name());
+            if let Some(parent) = project_output.parent() {
+                ensure_real_directory_chain(&user_data_root, parent)?;
+            }
+            remove_named_build_cache(&profile_root, project.name())?;
         }
-        remove_named_build_cache(&legacy_output_root, project.name())?;
         remove_build_target_caches(&host_cache_root, &cache_ids)?;
         for (host_root, is_legacy) in [
             (legacy_abbreviated_host_cache_root.as_path(), false),
@@ -697,7 +700,7 @@ pub(crate) fn materialize_project_outputs(
     profile: &str,
 ) -> Result<(), String> {
     let target_root = cargo_target_directory(paths, project, runtime_target)?;
-    let cargo_profile = if profile == "dev" { "debug" } else { profile };
+    let cargo_profile = cargo_profile_name(profile);
     let source_root = cargo_artifact_profile_root(&target_root, runtime_target, cargo_profile);
     let output_root = staged_project_profile_root(
         &paths.installation().output_root(),
@@ -727,18 +730,23 @@ fn cargo_artifact_profile_root(
     target_root.join(runtime_target).join(cargo_profile)
 }
 
-fn staged_project_profile_root(
+pub(crate) fn staged_project_profile_root(
     output_root: &Path,
     project: &str,
     runtime_target: &str,
     profile: &str,
 ) -> std::path::PathBuf {
-    let cargo_profile = if profile == "dev" { "debug" } else { profile };
     output_root
-        .join(profile)
+        .join(cargo_profile_name(profile))
         .join(project)
         .join(runtime_target)
-        .join(cargo_profile)
+}
+
+fn cargo_profile_name(profile: &str) -> &str {
+    match profile {
+        "dev" => "debug",
+        profile => profile,
+    }
 }
 
 fn copy_declared_artifact(
@@ -1367,7 +1375,7 @@ mod tests {
                 "x86_64-unknown-linux-gnu",
                 "dev",
             ),
-            Path::new("/vapor-user-data/output/dev/vapor/x86_64-unknown-linux-gnu/debug")
+            Path::new("/vapor-user-data/output/debug/vapor/x86_64-unknown-linux-gnu")
         );
         assert_eq!(
             staged_project_profile_root(
@@ -1376,7 +1384,7 @@ mod tests {
                 "x86_64-pc-windows-gnullvm",
                 "release",
             ),
-            Path::new("/vapor-user-data/output/release/vapor/x86_64-pc-windows-gnullvm/release")
+            Path::new("/vapor-user-data/output/release/vapor/x86_64-pc-windows-gnullvm")
         );
     }
 

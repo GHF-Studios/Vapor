@@ -470,13 +470,12 @@ fn content_build_output_root(
     } else {
         crate::target::host_runtime_target()
     };
-    Ok(paths
-        .installation()
-        .output_root()
-        .join("dev")
-        .join(name)
-        .join(target)
-        .join("debug"))
+    Ok(crate::workspace_build::staged_project_profile_root(
+        &paths.installation().output_root(),
+        &name,
+        &target,
+        "debug",
+    ))
 }
 
 fn find_built_binary(build_root: &Path, name: &str, target: &str) -> Result<PathBuf, String> {

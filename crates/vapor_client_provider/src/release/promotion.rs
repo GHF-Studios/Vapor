@@ -19,9 +19,9 @@ pub fn promote(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result
 
 /// Promote configured artifacts for one or more runtime targets.
 ///
-/// An empty target list selects the host runtime triple. Cargo places native
-/// host artifacts directly under the profile directory; foreign targets use
-/// a triple-specific subdirectory.
+/// An empty target list selects the host runtime triple. New staged artifacts
+/// always include the target triple; older Cargo-style host paths remain a
+/// promotion fallback during the output-layout transition.
 pub fn promote_for_targets(
     paths: &EnvironmentPaths,
     manifest: &WorkspaceManifest,
@@ -183,9 +183,8 @@ fn promote_for_targets_in_profile(
     Ok(promoted)
 }
 
-/// Cargo omits the target directory only when it builds the host implicitly.
-/// Managed root builds pass `--target` for every selected runtime, including
-/// the host, so standalone staging must always resolve the explicit layout.
+/// Whether legacy implicit Cargo host paths may be consulted after the
+/// canonical staged output is absent.
 #[derive(Debug, Clone, Copy)]
 enum BuildOutputLayout {
     HostDefault,
@@ -223,23 +222,8 @@ impl RuntimeTarget {
         &self.triple
     }
 
-    fn build_output_root(
-        &self,
-        output: &Path,
-        project: &str,
-        profile: &str,
-        layout: BuildOutputLayout,
-    ) -> PathBuf {
-        let cargo_profile = if profile == "dev" { "debug" } else { profile };
-        let root = output.join(profile).join(project);
-        match layout {
-            BuildOutputLayout::HostDefault if self.triple() == host_runtime_target() => {
-                root.join(cargo_profile)
-            }
-            BuildOutputLayout::HostDefault | BuildOutputLayout::ExplicitTarget => {
-                root.join(self.triple()).join(cargo_profile)
-            }
-        }
+    fn build_output_root(&self, output: &Path, project: &str, profile: &str) -> PathBuf {
+        crate::workspace_build::staged_project_profile_root(output, project, self.triple(), profile)
     }
 
     fn build_output_file(
@@ -250,22 +234,42 @@ impl RuntimeTarget {
         filename: &str,
         layout: BuildOutputLayout,
     ) -> PathBuf {
-        let explicit = self
-            .build_output_root(output, project, profile, BuildOutputLayout::ExplicitTarget)
+        let canonical = self
+            .build_output_root(output, project, profile)
             .join(filename);
-        if matches!(layout, BuildOutputLayout::ExplicitTarget) || explicit.is_file() {
-            return explicit;
+        if canonical.is_file() {
+            return canonical;
         }
 
-        let implicit = self
-            .build_output_root(output, project, profile, BuildOutputLayout::HostDefault)
+        // Read artifacts staged by older Vapor versions while all new writes
+        // use the single canonical <profile>/<project>/<target> layout.
+        let cargo_profile = if profile == "dev" { "debug" } else { profile };
+        let legacy_profile = if profile == "debug" { "dev" } else { profile };
+        let legacy_explicit = output
+            .join(legacy_profile)
+            .join(project)
+            .join(self.triple())
+            .join(cargo_profile)
             .join(filename);
-        if implicit.is_file() {
-            implicit
-        } else {
-            // Report the root-managed layout when neither candidate exists.
-            explicit
+        if legacy_explicit.is_file() {
+            return legacy_explicit;
         }
+
+        if matches!(layout, BuildOutputLayout::HostDefault)
+            && self.triple() == host_runtime_target()
+        {
+            let legacy_implicit = output
+                .join(legacy_profile)
+                .join(project)
+                .join(cargo_profile)
+                .join(filename);
+            if legacy_implicit.is_file() {
+                return legacy_implicit;
+            }
+        }
+
+        // Report the canonical managed output location when no candidate exists.
+        canonical
     }
 
     fn binary_file_name(&self, binary: &str) -> String {
@@ -376,38 +380,23 @@ mod tests {
         };
         let output = Path::new("/vapor/user/output");
         assert_eq!(
-            target.build_output_root(
-                output,
-                "vapor",
-                "dev",
-                super::BuildOutputLayout::HostDefault,
-            ),
-            Path::new("/vapor/user/output/dev/vapor/x86_64-pc-windows-gnullvm/debug")
+            target.build_output_root(output, "vapor", "debug"),
+            Path::new("/vapor/user/output/debug/vapor/x86_64-pc-windows-gnullvm")
         );
         assert_eq!(
-            target.build_output_root(
-                output,
-                "vapor",
-                "release",
-                super::BuildOutputLayout::HostDefault,
-            ),
-            Path::new("/vapor/user/output/release/vapor/x86_64-pc-windows-gnullvm/release")
+            target.build_output_root(output, "vapor", "release",),
+            Path::new("/vapor/user/output/release/vapor/x86_64-pc-windows-gnullvm")
         );
     }
 
     #[test]
-    fn host_runtime_target_uses_cargo_host_artifact_root_without_a_triple_directory() {
+    fn host_runtime_target_uses_the_canonical_target_scoped_output_root() {
         let target = RuntimeTarget::many(&[crate::host_runtime_target()])
             .expect("host target")
             .remove(0);
         assert_eq!(
-            target.build_output_root(
-                Path::new("/vapor/user/output"),
-                "vapor",
-                "dev",
-                super::BuildOutputLayout::HostDefault,
-            ),
-            Path::new("/vapor/user/output/dev/vapor/debug")
+            target.build_output_root(Path::new("/vapor/user/output"), "vapor", "debug"),
+            Path::new("/vapor/user/output/debug/vapor/x86_64-unknown-linux-gnu")
         );
     }
 
@@ -425,21 +414,9 @@ mod tests {
                 .as_nanos()
         ));
         let explicit = target
-            .build_output_root(
-                &output,
-                "vapor",
-                "release",
-                super::BuildOutputLayout::ExplicitTarget,
-            )
+            .build_output_root(&output, "vapor", "release")
             .join("vapor-ide-host");
-        let implicit = target
-            .build_output_root(
-                &output,
-                "vapor",
-                "release",
-                super::BuildOutputLayout::HostDefault,
-            )
-            .join("vapor-ide-host");
+        let implicit = output.join("release/vapor/release/vapor-ide-host");
         std::fs::create_dir_all(explicit.parent().expect("explicit parent"))
             .expect("create explicit root");
         std::fs::create_dir_all(implicit.parent().expect("implicit parent"))
@@ -459,5 +436,34 @@ mod tests {
         );
 
         std::fs::remove_dir_all(output).expect("remove temporary artifact roots");
+    }
+
+    #[test]
+    fn older_explicit_target_stage_remains_promotable() {
+        let target = RuntimeTarget::many(&["x86_64-pc-windows-gnullvm".to_owned()])
+            .expect("target")
+            .remove(0);
+        let output = std::env::temp_dir().join(format!(
+            "vapor-promotion-legacy-layout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let legacy = output.join("release/vapor/x86_64-pc-windows-gnullvm/release/vapor.exe");
+        std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("create legacy");
+        std::fs::write(&legacy, b"legacy").expect("write legacy artifact");
+        assert_eq!(
+            target.build_output_file(
+                &output,
+                "vapor",
+                "release",
+                "vapor.exe",
+                super::BuildOutputLayout::ExplicitTarget,
+            ),
+            legacy
+        );
+        std::fs::remove_dir_all(output).expect("remove temporary legacy output");
     }
 }

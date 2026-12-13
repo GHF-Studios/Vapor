@@ -341,11 +341,7 @@ fn promote_release_outputs(
 }
 
 fn release_output_root(output: &Path, project: &str, target: &str) -> PathBuf {
-    output
-        .join("release")
-        .join(project)
-        .join(target)
-        .join("release")
+    crate::workspace_build::staged_project_profile_root(output, project, target, "release")
 }
 
 fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
@@ -468,11 +464,11 @@ mod target_tests {
         let host = crate::host_runtime_target();
         assert_eq!(
             release_output_root(installation, "vapor", &host),
-            Path::new("/vapor/release/vapor/x86_64-unknown-linux-gnu/release")
+            Path::new("/vapor/release/vapor/x86_64-unknown-linux-gnu")
         );
         assert_eq!(
             release_output_root(installation, "vapor", "x86_64-pc-windows-gnullvm"),
-            Path::new("/vapor/release/vapor/x86_64-pc-windows-gnullvm/release")
+            Path::new("/vapor/release/vapor/x86_64-pc-windows-gnullvm")
         );
     }
 }
