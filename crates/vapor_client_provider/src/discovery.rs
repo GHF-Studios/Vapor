@@ -704,8 +704,8 @@ fn bundled_cargo_candidates(root: &Path, tools_root: &Path) -> Result<Vec<PathBu
     let executable = format!("cargo{}", env::consts::EXE_SUFFIX);
     let installation = VaporInstallation::from_explicit_root(root.to_path_buf())
         .map_err(|error| error.to_string())?;
-    let user_data = vapor_core::VaporUserDataLayout::from_root(tools_root.to_path_buf());
-    let toolchains_root = user_data.rust_toolchains();
+    let root_layout = vapor_core::VaporRootLayout::from_root(tools_root.to_path_buf());
+    let toolchains_root = root_layout.rust_toolchains();
     let pin =
         ManagedToolchain::installation_pin(&installation).map_err(|error| error.to_string())?;
     let mut toolchains = fs::read_dir(&toolchains_root)
@@ -737,7 +737,7 @@ fn bundled_cargo_candidates(root: &Path, tools_root: &Path) -> Result<Vec<PathBu
         .into_iter()
         .map(|entry| entry.path().join("bin").join(&executable))
         .collect::<Vec<_>>();
-    candidates.push(user_data.cargo_bin().join(&executable));
+    candidates.push(root_layout.cargo_bin().join(&executable));
     candidates.push(root.join("bin").join(executable));
     Ok(candidates)
 }

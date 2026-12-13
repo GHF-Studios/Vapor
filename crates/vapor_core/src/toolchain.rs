@@ -357,9 +357,9 @@ impl ManagedToolchain {
         let vapor_home = installation.root.clone();
         let data_root = installation.user_data_root();
 
-        let user_data = crate::product_layout::VaporUserDataLayout::from_root(data_root.clone());
-        let rustup_home = user_data.rustup_home();
-        let cargo_home = user_data.cargo_home();
+        let root_layout = crate::product_layout::VaporRootLayout::from_root(data_root.clone());
+        let rustup_home = root_layout.rustup_home();
+        let cargo_home = root_layout.cargo_home();
 
         let host = current_host_triple()?;
         let build_target = crate::HostTarget::current()

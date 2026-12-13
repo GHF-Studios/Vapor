@@ -364,7 +364,9 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
             });
         }
     }
-    let canonical = root.join("data/state");
+    let canonical = VaporRootLayout::from_root(root.to_path_buf())
+        .data()
+        .join("state");
     let legacy = root.join("state");
     let data = root.join("data");
     for path in [&data, &canonical, &legacy] {
@@ -392,7 +394,9 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
 
 /// Resolve Platform SSH state only beneath the selected Vapor root.
 pub fn platform_ssh_access_root(user_data_root: &Path) -> PathBuf {
-    user_data_root.join("platform/ssh-access")
+    VaporRootLayout::from_root(user_data_root.to_path_buf())
+        .platform()
+        .join("ssh-access")
 }
 
 /// Resolve a root from an explicit override, or discover the nearest valid
@@ -497,6 +501,22 @@ impl VaporRootLayout {
         self.root.join("sources")
     }
 
+    pub fn cache(&self) -> PathBuf {
+        self.root.join("cache")
+    }
+
+    pub fn data(&self) -> PathBuf {
+        self.root.join("data")
+    }
+
+    pub fn keys(&self) -> PathBuf {
+        self.root.join("keys")
+    }
+
+    pub fn platform(&self) -> PathBuf {
+        self.root.join("platform")
+    }
+
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
     }
@@ -527,7 +547,7 @@ impl VaporRootLayout {
     }
 
     pub fn build_cache(&self) -> PathBuf {
-        self.root.join("cache/build")
+        self.cache().join("build")
     }
 
     pub fn cargo_targets(&self) -> PathBuf {
@@ -1463,6 +1483,26 @@ mod user_data_path_tests {
             legacy_layout.cargo_targets(),
             PathBuf::from("/mnt/Vapor/targets")
         );
+    }
+
+    #[test]
+    fn canonical_root_layout_exposes_every_owned_root_directory() {
+        let layout = VaporRootLayout::from_root(PathBuf::from("/mnt/Vapor"));
+
+        assert_eq!(layout.applications(), PathBuf::from("/mnt/Vapor/apps"));
+        assert_eq!(layout.bin(), PathBuf::from("/mnt/Vapor/bin"));
+        assert_eq!(layout.cache(), PathBuf::from("/mnt/Vapor/cache"));
+        assert_eq!(layout.config(), PathBuf::from("/mnt/Vapor/config"));
+        assert_eq!(layout.content(), PathBuf::from("/mnt/Vapor/content"));
+        assert_eq!(layout.data(), PathBuf::from("/mnt/Vapor/data"));
+        assert_eq!(layout.keys(), PathBuf::from("/mnt/Vapor/keys"));
+        assert_eq!(layout.logs(), PathBuf::from("/mnt/Vapor/logs"));
+        assert_eq!(layout.output(), PathBuf::from("/mnt/Vapor/output"));
+        assert_eq!(layout.platform(), PathBuf::from("/mnt/Vapor/platform"));
+        assert_eq!(layout.sources(), PathBuf::from("/mnt/Vapor/sources"));
+        assert_eq!(layout.cargo_targets(), PathBuf::from("/mnt/Vapor/targets"));
+        assert_eq!(layout.temporary(), PathBuf::from("/mnt/Vapor/tmp"));
+        assert_eq!(layout.tools(), PathBuf::from("/mnt/Vapor/tools"));
     }
 
     #[test]

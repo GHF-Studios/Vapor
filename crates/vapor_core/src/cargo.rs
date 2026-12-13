@@ -56,7 +56,7 @@ pub fn cargo_snapshot_parent(
     crate::target::cargo_cache_component(runtime_target)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(runtime_target.to_owned()))?;
     Ok(
-        vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
+        vapor_product_layout::VaporRootLayout::from_root(user_data_root.to_path_buf())
             .cargo_targets()
             .join(build_host_component),
     )
@@ -71,7 +71,7 @@ pub fn cargo_host_targets_root(
     let component = crate::target::cargo_host_component(build_host)
         .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
     Ok(
-        vapor_product_layout::VaporUserDataLayout::from_root(user_data_root.to_path_buf())
+        vapor_product_layout::VaporRootLayout::from_root(user_data_root.to_path_buf())
             .cargo_targets()
             .join(component),
     )

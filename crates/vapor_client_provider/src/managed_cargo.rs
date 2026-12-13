@@ -46,12 +46,12 @@ impl ApplicationCargo {
             .to_os_string();
         let root = installation.root();
         let tools_root = installation.user_data_root();
-        let user_data = vapor_core::VaporUserDataLayout::from_root(tools_root.to_path_buf());
+        let root_layout = vapor_core::VaporRootLayout::from_root(tools_root.to_path_buf());
         let environment = RustToolchainCommandEnvironment::new(
             root,
             tools_root,
-            user_data.cargo_home(),
-            user_data.rustup_home(),
+            root_layout.cargo_home(),
+            root_layout.rustup_home(),
             toolchain,
             rustc,
             rustdoc,

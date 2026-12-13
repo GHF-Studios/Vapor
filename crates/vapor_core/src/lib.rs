@@ -176,7 +176,7 @@ pub use profiling::{
 
 pub use product_layout::{
     ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError, RELEASES_DIRECTORY,
-    StandaloneProductLayout, VaporUserDataLayout, user_data_root,
+    StandaloneProductLayout, VaporRootLayout, VaporUserDataLayout, user_data_root,
 };
 
 pub use role::{
