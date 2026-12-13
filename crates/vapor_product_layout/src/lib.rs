@@ -14,7 +14,6 @@ use std::{
 pub const APPLICATION_DIRECTORY: &str = "apps/vapor";
 pub const RELEASES_DIRECTORY: &str = "releases";
 pub const ACTIVE_VERSION_FILE: &str = "active.version";
-pub const USER_DATA_DIRECTORY: &str = "user-data";
 /// Environment variable set by setup and inherited by Vapor-managed children.
 pub const VAPOR_ROOT_ENV: &str = "VAPOR_ROOT";
 /// Marker identifying the movable parent that owns all Vapor-managed files.

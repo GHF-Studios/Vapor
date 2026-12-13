@@ -545,7 +545,7 @@ pub fn validate_superworkspace_for_erasure(
     }
 
     let root = active_superworkspace(installation)?;
-    ensure_superworkspace_purge_safe(&root, installation)?;
+    ensure_superworkspace_purge_safe(&root)?;
     Ok(root)
 }
 
@@ -580,7 +580,7 @@ fn preflight_uninstall(
                 separately_owned_child,
             )?;
         } else {
-            ensure_superworkspace_purge_safe(&root, installation)?;
+            ensure_superworkspace_purge_safe(&root)?;
         }
         Some(root)
     } else {
@@ -629,9 +629,8 @@ fn preflight_registered_superworkspace(
     Ok(())
 }
 
-/// Preflight a Superworkspace root that may be the canonical Vapor source home.
-/// Managed data may live outside it; the exact legacy `user-data` child is
-/// retained for compatibility. Any other overlapping ownership root is unsafe.
+/// Preflight a Superworkspace root that may also be the canonical Vapor root.
+/// Separate external ownership roots are allowed; overlapping roots are unsafe.
 fn preflight_superworkspace_root(
     path: &Path,
     vapor_root: &Path,
@@ -683,10 +682,8 @@ fn is_shared_vapor_home(root: &Path, vapor_root: &Path) -> bool {
 
 fn is_shared_vapor_home_for(root: &Path, vapor_root: &Path, canonical_home: Option<&Path>) -> bool {
     let data_root = fs::canonicalize(vapor_root).unwrap_or_else(|_| vapor_root.to_path_buf());
-    let legacy_data_child = root.join(vapor_product_layout::USER_DATA_DIRECTORY);
     let data_is_separate = !data_root.starts_with(root) && !root.starts_with(&data_root);
-    canonical_home == Some(root)
-        && (data_root == root || data_root == legacy_data_child || data_is_separate)
+    canonical_home == Some(root) && (data_root == root || data_is_separate)
 }
 
 fn path_is_within(path: &Path, parent: &Path) -> bool {
@@ -1738,10 +1735,7 @@ fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
-fn ensure_superworkspace_purge_safe(
-    root: &Path,
-    installation: &VaporInstallation,
-) -> Result<(), UninstallError> {
+fn ensure_superworkspace_purge_safe(root: &Path) -> Result<(), UninstallError> {
     let root = fs::canonicalize(root).map_err(|source| UninstallError::Io {
         path: root.to_path_buf(),
         source,
@@ -1770,15 +1764,6 @@ fn ensure_superworkspace_purge_safe(
             path: path.clone(),
             source,
         })?;
-
-        if name == vapor_product_layout::USER_DATA_DIRECTORY
-            && is_shared_vapor_home(&root, &installation.vapor_root())
-        {
-            if !file_type.is_dir() || file_type.is_symlink() {
-                return Err(UninstallError::UnsafeSuperworkspaceEntry { path });
-            }
-            continue;
-        }
 
         if matches!(name, ".idea" | ".run") {
             if !file_type.is_dir() || file_type.is_symlink() {
@@ -2649,7 +2634,7 @@ mod tests {
         ));
         let sources = root.join("sources");
         let repo = sources.join("sample-source");
-        let managed_data = root.join("user-data");
+        let managed_data = root.join("data");
         std::fs::create_dir_all(&repo).expect("create source checkout");
         std::fs::create_dir_all(managed_data.join("state")).expect("create managed data child");
         std::fs::write(
@@ -2701,12 +2686,12 @@ mod tests {
     }
 
     #[test]
-    fn canonical_home_supports_separate_data_and_exact_legacy_child() {
+    fn canonical_home_requires_selected_root_or_separate_external_data() {
         let root = Path::new("/users/example/Vapor");
         let legacy_data = root.join("user-data");
         let separate_data = Path::new("/users/example/.local/share/vapor");
         assert!(is_shared_vapor_home_for(root, root, Some(root)));
-        assert!(is_shared_vapor_home_for(root, &legacy_data, Some(root)));
+        assert!(!is_shared_vapor_home_for(root, &legacy_data, Some(root)));
         assert!(is_shared_vapor_home_for(root, separate_data, Some(root)));
         assert!(!is_shared_vapor_home_for(
             &root.join("sources"),
