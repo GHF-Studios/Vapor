@@ -20,6 +20,10 @@ use std::path::{Path, PathBuf};
 
 const PROFILE_BLOCK_START: &str = "# >>> Vapor managed PATH >>>";
 const PROFILE_BLOCK_END: &str = "# <<< Vapor managed PATH <<<";
+#[cfg(windows)]
+const WINDOWS_LAUNCHER_OWNERSHIP_MARKER: &str = ".vapor-path-owned";
+#[cfg(windows)]
+const WINDOWS_LAUNCHER_OWNERSHIP: &str = "Vapor owns this PATH entry.";
 const MANAGED_SUPERWORKSPACE_REPOSITORIES: &[&str] =
     &["Loo-Cast", "Vapor-Client", "Vapor-Platform-Server"];
 const LEGACY_STEAM_VAPOR_ENTRIES: &[&str] = &[
@@ -324,6 +328,11 @@ pub fn erase_all_vapor_data_from_plan(
         None => None,
     };
 
+    let mut integration = Vec::new();
+    if remove_stable_launcher_integration_for_root(&plan.user_data_root)? {
+        integration.push("removed Vapor stable launcher and its PATH registration".to_owned());
+    }
+
     if let Some(locator) = &plan.root_locator_to_remove {
         let home = locator.parent().ok_or_else(|| UninstallError::Io {
             path: locator.clone(),
@@ -372,7 +381,6 @@ pub fn erase_all_vapor_data_from_plan(
             remove_empty_directory(root)?;
         }
     }
-    let mut integration = Vec::new();
     if let Some(locator) = &plan.root_locator_to_remove {
         integration.push(format!(
             "Removed external Vapor launcher locator {}",
@@ -429,6 +437,9 @@ pub fn remove_standalone_machine_integration_at(
 ) -> Result<Vec<String>, UninstallError> {
     preflight_machine_integration_removal()?;
     let mut removed = Vec::new();
+    if remove_stable_launcher_integration_for_root(user_data_root)? {
+        removed.push("removed Vapor stable launcher and its PATH registration".to_owned());
+    }
     if cfg!(windows) {
         if remove_windows_user_vapor_integration(&user_data_root)? {
             removed.push("removed Vapor user PATH entries and environment roots".to_owned());
@@ -1185,6 +1196,9 @@ fn remove_machine_integration(
     installation: &VaporInstallation,
 ) -> Result<Vec<String>, UninstallError> {
     let mut removed = Vec::new();
+    if remove_stable_launcher_integration_for_root(&installation.root)? {
+        removed.push("removed Vapor stable launcher and its PATH registration".to_owned());
+    }
 
     if cfg!(windows) {
         if remove_windows_user_path(installation)? {
@@ -1208,6 +1222,132 @@ fn remove_machine_integration(
     }
 
     Ok(removed)
+}
+
+fn remove_stable_launcher_integration_for_root(root: &Path) -> Result<bool, UninstallError> {
+    let Some(home) = vapor_product_layout::user_home_directory() else {
+        return Ok(false);
+    };
+    if vapor_product_layout::registered_vapor_root_pointer_for_at(&home, root).is_none() {
+        return Ok(false);
+    }
+
+    let mut changed = false;
+    if cfg!(windows) {
+        changed |= remove_windows_stable_launcher_path(root, &home)?;
+    } else {
+        for profile in shell_profiles() {
+            changed |= remove_stable_launcher_profile_block(&profile)?;
+        }
+    }
+
+    let launcher = if cfg!(windows) {
+        home.join(".local/bin/vapor.cmd")
+    } else {
+        home.join(".local/bin/vapor")
+    };
+    changed |= remove_vapor_managed_launcher(&launcher)?;
+    Ok(changed)
+}
+
+#[cfg(not(windows))]
+fn remove_windows_stable_launcher_path(_root: &Path, _home: &Path) -> Result<bool, UninstallError> {
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn remove_windows_stable_launcher_path(_root: &Path, home: &Path) -> Result<bool, UninstallError> {
+    let registration = home
+        .join(".local/bin")
+        .join(WINDOWS_LAUNCHER_OWNERSHIP_MARKER);
+    let ownership = match fs::symlink_metadata(&registration) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => false,
+        Ok(_) => match fs::read_to_string(&registration) {
+            Ok(contents) => contents.trim() == WINDOWS_LAUNCHER_OWNERSHIP,
+            Err(source) => {
+                return Err(UninstallError::Io {
+                    path: registration,
+                    source,
+                });
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(source) => {
+            return Err(UninstallError::Io {
+                path: registration,
+                source,
+            });
+        }
+    };
+    if !ownership {
+        return Ok(false);
+    }
+    let bin = home.join(".local/bin");
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$bin = [IO.Path]::GetFullPath($env:VAPOR_USER_BIN).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+$entries = @($path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$kept = @($entries | Where-Object {
+    $entry = $_
+    try { $entry = [IO.Path]::GetFullPath($_).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)) } catch { }
+    -not [string]::Equals($entry, $bin, [StringComparison]::OrdinalIgnoreCase)
+})
+if ($kept.Count -ne $entries.Count) {
+    [Environment]::SetEnvironmentVariable('Path', ($kept -join ';'), 'User')
+    Write-Output 'removed'
+} else { Write-Output 'unchanged' }
+"#;
+    let output = crate::managed_process::background_command(
+        crate::managed_process::windows_powershell_executable(),
+    )
+    .args(["-NoProfile", "-NonInteractive", "-Command"])
+    .arg(script)
+    .env("VAPOR_USER_BIN", &bin)
+    .output()
+    .map_err(|source| UninstallError::CommandStart {
+        command: "PowerShell Vapor stable launcher PATH cleanup".to_owned(),
+        source,
+    })?;
+    if !output.status.success() {
+        return Err(UninstallError::CommandFailed {
+            command: "PowerShell Vapor stable launcher PATH cleanup".to_owned(),
+            status: output.status.to_string(),
+        });
+    }
+    fs::remove_file(&registration).map_err(|source| UninstallError::Io {
+        path: registration,
+        source,
+    })?;
+    Ok(true)
+}
+
+fn remove_vapor_managed_launcher(path: &Path) -> Result<bool, UninstallError> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(UninstallError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Ok(false);
+    }
+    let contents = fs::read_to_string(path).map_err(|source| UninstallError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    if !vapor_managed_launcher_contents(&contents, cfg!(windows)) {
+        return Ok(false);
+    }
+    fs::remove_file(path).map_err(|source| UninstallError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(true)
 }
 
 #[cfg(not(windows))]
@@ -1374,7 +1514,7 @@ fn shell_profiles() -> Vec<PathBuf> {
         return Vec::new();
     };
 
-    [".profile", ".bashrc", ".zshrc"]
+    [".profile", ".bash_profile", ".bashrc", ".zshrc"]
         .into_iter()
         .map(|name| home.join(name))
         .collect()
@@ -1383,6 +1523,19 @@ fn shell_profiles() -> Vec<PathBuf> {
 fn remove_managed_profile_block(
     path: &Path,
     installation_root: &Path,
+) -> Result<bool, UninstallError> {
+    remove_profile_block_matching(path, |source| {
+        managed_profile_block_targets(source, installation_root)
+    })
+}
+
+fn remove_stable_launcher_profile_block(path: &Path) -> Result<bool, UninstallError> {
+    remove_profile_block_matching(path, stable_launcher_profile_block_targets)
+}
+
+fn remove_profile_block_matching(
+    path: &Path,
+    matches: impl FnOnce(&str) -> bool,
 ) -> Result<bool, UninstallError> {
     let source = match fs::read_to_string(path) {
         Ok(source) => source,
@@ -1395,7 +1548,7 @@ fn remove_managed_profile_block(
         }
     };
 
-    if !managed_profile_block_targets(&source, installation_root) {
+    if !matches(&source) {
         return Ok(false);
     }
 
@@ -1578,6 +1731,35 @@ fn managed_profile_block_targets(source: &str, installation_root: &Path) -> bool
         }
     }
     false
+}
+
+fn stable_launcher_profile_block_targets(source: &str) -> bool {
+    let mut inside = false;
+    for line in source.lines() {
+        if line == PROFILE_BLOCK_START {
+            inside = true;
+            continue;
+        }
+        if inside && line == PROFILE_BLOCK_END {
+            break;
+        }
+        if inside
+            && line
+                == "case \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn vapor_managed_launcher_contents(contents: &str, windows: bool) -> bool {
+    if windows {
+        contents.starts_with("@echo off\r\nREM Vapor managed launcher")
+            || contents.starts_with("@echo off\nREM Vapor managed launcher")
+    } else {
+        contents.starts_with("#!/bin/sh\n# Vapor managed launcher")
+    }
 }
 
 fn shell_single_quote(value: &str) -> String {
@@ -2214,9 +2396,11 @@ mod tests {
         PROFILE_BLOCK_END, PROFILE_BLOCK_START, erase_registered_superworkspace,
         is_shared_vapor_home_for, legacy_steam_vapor_paths, managed_profile_block_targets,
         parse_steam_library_paths, preflight_owned_tree, remove_preflighted_tree,
-        steam_roots_with_libraries,
+        stable_launcher_profile_block_targets, steam_roots_with_libraries,
+        vapor_managed_launcher_contents,
     };
     use crate::VAPOR_HOME_ENV;
+    use std::fs;
     use std::path::{Path, PathBuf};
 
     #[test]
@@ -2230,6 +2414,87 @@ mod tests {
 
         assert!(managed_profile_block_targets(&profile, primary));
         assert!(!managed_profile_block_targets(&profile, other));
+    }
+
+    #[test]
+    fn stable_launcher_cleanup_matches_only_vapors_marked_path_block() {
+        let profile = format!(
+            "{PROFILE_BLOCK_START}\ncase \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n{PROFILE_BLOCK_END}\n"
+        );
+        let unrelated = format!(
+            "{PROFILE_BLOCK_START}\nexport PATH=\"$HOME/custom-bin:$PATH\"\n{PROFILE_BLOCK_END}\n"
+        );
+
+        assert!(stable_launcher_profile_block_targets(&profile));
+        assert!(!stable_launcher_profile_block_targets(&unrelated));
+    }
+
+    #[test]
+    fn launcher_cleanup_recognizes_only_the_platform_specific_vapor_header() {
+        assert!(vapor_managed_launcher_contents(
+            "#!/bin/sh\n# Vapor managed launcher\nexec true\n",
+            false
+        ));
+        assert!(!vapor_managed_launcher_contents(
+            "#!/bin/sh\n# User launcher\n",
+            false
+        ));
+        assert!(vapor_managed_launcher_contents(
+            "@echo off\r\nREM Vapor managed launcher\r\n",
+            true
+        ));
+        assert!(!vapor_managed_launcher_contents(
+            "@echo off\r\nREM User launcher\r\n",
+            true
+        ));
+    }
+
+    #[test]
+    fn stable_launcher_cleanup_removes_only_the_marked_profile_block() {
+        let profile = std::env::temp_dir().join(format!(
+            "vapor-uninstall-profile-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let original = format!(
+            "# user's first setting\n{PROFILE_BLOCK_START}\ncase \":$PATH:\" in *\":$HOME/.local/bin:\"*) ;; *) export PATH=\"$HOME/.local/bin:$PATH\" ;; esac\n{PROFILE_BLOCK_END}\n# user's last setting\n"
+        );
+        fs::write(&profile, &original).unwrap();
+
+        assert!(super::remove_stable_launcher_profile_block(&profile).unwrap());
+        assert_eq!(
+            fs::read_to_string(&profile).unwrap(),
+            "# user's first setting\n# user's last setting\n"
+        );
+        fs::remove_file(profile).unwrap();
+    }
+
+    #[test]
+    fn stable_launcher_cleanup_removes_only_vapor_owned_launcher_files() {
+        let parent = std::env::temp_dir().join(format!(
+            "vapor-uninstall-launcher-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&parent).unwrap();
+        let launcher = parent.join("vapor");
+        fs::write(
+            &launcher,
+            "#!/bin/sh\n# Vapor managed launcher\nexec true\n",
+        )
+        .unwrap();
+        assert!(super::remove_vapor_managed_launcher(&launcher).unwrap());
+        assert!(!launcher.exists());
+        fs::write(&launcher, "#!/bin/sh\n# User launcher\n").unwrap();
+        assert!(!super::remove_vapor_managed_launcher(&launcher).unwrap());
+        assert!(launcher.exists());
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]
