@@ -251,8 +251,7 @@ fn run_workspace_configuration_with_callbacks(
     let profile = configuration.profile.as_deref().unwrap_or("dev");
     match profile {
         "dev" => {}
-        "release" => crate::distribution::require_distribution_job("release-profile runs")
-            .map_err(DevelopmentRunError::Process)?,
+        "release" => {}
         other => {
             return Err(DevelopmentRunError::UnsupportedProfile {
                 configuration: configuration.name.clone(),

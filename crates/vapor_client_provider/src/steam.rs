@@ -141,7 +141,7 @@ pub fn publish(
             fingerprint,
         });
     }
-    vapor_core::distribution::require_distribution_job("SteamPipe uploads")?;
+    vapor_core::distribution::require_steam_publication_job("SteamPipe uploads")?;
     let steamcmd = executable(paths)?;
     let mut command = vapor_core::managed_process::background_command(&steamcmd);
     command

@@ -74,7 +74,6 @@ pub fn build_application_release_with_structured_events(
         Option<String>,
     ),
 ) -> Result<ReleaseBuildReport, String> {
-    vapor_core::distribution::require_distribution_job("release-profile builds")?;
     if runtime_targets.is_empty() {
         return Err("application release needs at least one runtime target".to_owned());
     }
@@ -405,6 +404,49 @@ fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
 mod target_tests {
     use super::{cargo_target_args, release_output_root};
     use std::path::Path;
+
+    #[test]
+    fn local_release_build_is_not_restricted_to_the_distribution_job() {
+        let temporary = std::env::temp_dir().join(format!(
+            "vapor-release-build-policy-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temporary);
+        std::fs::create_dir_all(&temporary).expect("temporary directory");
+        let home = temporary.join("vapor");
+        let binary_dir = home.join("bin");
+        let source = temporary.join("source");
+        std::fs::create_dir_all(&binary_dir).expect("Vapor bin directory");
+        std::fs::create_dir_all(&source).expect("source directory");
+        std::fs::write(
+            home.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("Vapor home marker");
+        let executable = binary_dir.join(format!("vapor{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&executable, "test executable").expect("Vapor executable");
+        std::fs::write(
+            source.join(crate::manifest::WORKSPACE_FILE_NAME),
+            "schema = 1\n\n[workspace]\nname = \"fixture\"\norganization = \"ghf-studios\"\nversion = \"0.1.0\"\nrepository = \"https://example.invalid/fixture\"\n",
+        )
+        .expect("source workspace marker");
+
+        let paths = crate::discovery::EnvironmentPaths::from_paths(&executable, &source)
+            .expect("valid Vapor and source paths");
+        let error = super::build_application_release_with_structured_events(
+            &paths,
+            &[],
+            |_, _, _| {},
+            |_, _, _, _| {},
+        )
+        .expect_err("empty target list should fail before attempting any build");
+
+        assert_eq!(
+            error,
+            "application release needs at least one runtime target"
+        );
+        std::fs::remove_dir_all(temporary).expect("remove temporary directory");
+    }
 
     #[test]
     fn release_build_selects_the_runtime_triple_explicitly() {

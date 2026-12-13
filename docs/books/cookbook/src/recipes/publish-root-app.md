@@ -19,7 +19,7 @@ account and explicit confirmation:
 root publish --account ACCOUNT --branch vapor-dev --yes
 ```
 
-The distribution workflow sets `VAPOR_DISTRIBUTION_JOB=steam-release-v1`. Keep
+The Steam publishing workflow sets `VAPOR_DISTRIBUTION_JOB=steam-release-v1`. Keep
 Steam credentials in that workflow only; the marker is an operational guard,
 not an authentication boundary. Use the actual configured beta branch for the
 project. Real publication
