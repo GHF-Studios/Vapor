@@ -57,7 +57,7 @@ pub struct ResolvedSourceContext {
     pub source: SourceContextSource,
 }
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct PersistedSourceState {
     #[serde(default)]
     superworkspace: Option<PathBuf>,
@@ -160,7 +160,7 @@ pub fn source_state(installation: &VaporInstallation) -> Result<SourceState, Sou
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let persisted = load(&state_path)?;
+    let persisted = load(&state_path, &installation.user_data_root())?;
 
     Ok(source_state_from_persisted(state_path, persisted))
 }
@@ -176,7 +176,7 @@ pub fn source_state_at_user_data_root(user_data_root: &Path) -> Result<SourceSta
             message: error.to_string(),
         })?
         .join(SOURCE_STATE_FILE_NAME);
-    let persisted = load(&state_path)?;
+    let persisted = load(&state_path, user_data_root)?;
     Ok(source_state_from_persisted(state_path, persisted))
 }
 
@@ -208,7 +208,7 @@ pub fn configure_superworkspace(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path)?;
+    let mut persisted = load(&state_path, &installation.user_data_root())?;
     persisted.superworkspace = Some(superworkspace.root.clone());
     // A Superworkspace owns and organizes authored source roots; it is not
     // itself one of those roots. Keeping it in `known` makes the source picker
@@ -321,7 +321,7 @@ fn register_restored_sources_with_save(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path)?;
+    let mut persisted = load(&state_path, &installation.user_data_root())?;
 
     let (superworkspace, marker_created) =
         match VaporSuperworkspace::setup_with_marker_status(&root) {
@@ -442,7 +442,7 @@ pub fn open_source(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path)?;
+    let mut persisted = load(&state_path, &installation.user_data_root())?;
 
     if !persisted.known.contains(&source) {
         persisted.known.push(source.clone());
@@ -549,7 +549,7 @@ pub fn close_source(installation: &VaporInstallation) -> Result<SourceState, Sou
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path)?;
+    let mut persisted = load(&state_path, &installation.user_data_root())?;
     if persisted.active.take().is_some() {
         save(installation, &persisted)?;
     }
@@ -566,7 +566,7 @@ pub fn forget_source(
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
     let state_path = state_root.join(SOURCE_STATE_FILE_NAME);
-    let mut persisted = load(&state_path)?;
+    let mut persisted = load(&state_path, &installation.user_data_root())?;
 
     persisted.known.retain(|known| known != &source);
 
@@ -614,10 +614,13 @@ fn load_installation_state(
     let state_root = installation
         .ensure_state_root()
         .map_err(SourceError::Installation)?;
-    load(&state_root.join(SOURCE_STATE_FILE_NAME))
+    load(
+        &state_root.join(SOURCE_STATE_FILE_NAME),
+        &installation.user_data_root(),
+    )
 }
 
-fn load(path: &Path) -> Result<PersistedSourceState, SourceError> {
+fn load(path: &Path, vapor_root: &Path) -> Result<PersistedSourceState, SourceError> {
     if !path.is_file() {
         return Ok(PersistedSourceState::default());
     }
@@ -627,10 +630,18 @@ fn load(path: &Path) -> Result<PersistedSourceState, SourceError> {
         source,
     })?;
 
-    toml::from_str(&source).map_err(|error| SourceError::InvalidState {
+    let mut state = toml::from_str(&source).map_err(|error| SourceError::InvalidState {
         path: path.to_path_buf(),
         message: error.to_string(),
-    })
+    })?;
+    map_persisted_paths(&mut state, |stored| {
+        if stored.is_absolute() {
+            stored.to_path_buf()
+        } else {
+            vapor_root.join(stored)
+        }
+    });
+    Ok(state)
 }
 
 fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Result<(), SourceError> {
@@ -640,7 +651,24 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
 
     let path = state_root.join(SOURCE_STATE_FILE_NAME);
 
-    let source = toml::to_string_pretty(state).map_err(|error| SourceError::Encode {
+    let vapor_root = installation.user_data_root();
+    let canonical_root = fs::canonicalize(&vapor_root).unwrap_or_else(|_| vapor_root.clone());
+    let mut portable = state.clone();
+    map_persisted_paths(&mut portable, |value| {
+        let canonical = fs::canonicalize(value).unwrap_or_else(|_| value.to_path_buf());
+        canonical
+            .strip_prefix(&canonical_root)
+            .map(|relative| {
+                if relative.as_os_str().is_empty() {
+                    PathBuf::from(".")
+                } else {
+                    relative.to_path_buf()
+                }
+            })
+            .unwrap_or_else(|_| value.to_path_buf())
+    });
+
+    let source = toml::to_string_pretty(&portable).map_err(|error| SourceError::Encode {
         message: error.to_string(),
     })?;
 
@@ -661,6 +689,18 @@ fn save(installation: &VaporInstallation, state: &PersistedSourceState) -> Resul
         source: error.error,
     })?;
     Ok(())
+}
+
+fn map_persisted_paths(state: &mut PersistedSourceState, mut map: impl FnMut(&Path) -> PathBuf) {
+    if let Some(superworkspace) = &mut state.superworkspace {
+        *superworkspace = map(superworkspace);
+    }
+    if let Some(active) = &mut state.active {
+        *active = map(active);
+    }
+    for known in &mut state.known {
+        *known = map(known);
+    }
 }
 
 #[derive(Debug)]
@@ -982,6 +1022,63 @@ mod tests {
             &home.join("different-data"),
             home,
         ));
+    }
+
+    #[test]
+    fn source_state_paths_move_with_selected_root_but_external_projects_do_not() {
+        let temporary = tempfile::tempdir().expect("temporary parent");
+        let original_root = temporary.path().join("Vapor A");
+        vapor_product_layout::initialize_vapor_root(&original_root)
+            .expect("initialize original root");
+        let source_root = original_root.join("sources/client");
+        fs::create_dir_all(&source_root).expect("create managed source");
+        let release = original_root.join("apps/vapor/releases/0.5.0");
+        fs::create_dir_all(&release).expect("create app release");
+        fs::write(
+            release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write app marker");
+        let installation = VaporInstallation::from_explicit_root(release)
+            .expect("discover installation in selected root");
+        let external_source = temporary.path().join("external project");
+        fs::create_dir_all(&external_source).expect("create external project");
+        let state = PersistedSourceState {
+            superworkspace: Some(original_root.clone()),
+            active: Some(source_root.clone()),
+            known: vec![source_root.clone(), external_source.clone()],
+        };
+
+        save(&installation, &state).expect("save source state");
+        let state_file = installation
+            .state_root()
+            .expect("resolve state")
+            .join(SOURCE_STATE_FILE_NAME);
+        let persisted = fs::read_to_string(state_file).expect("read persisted state");
+        let persisted: PersistedSourceState =
+            toml::from_str(&persisted).expect("parse persisted state");
+        assert_eq!(persisted.superworkspace.as_deref(), Some(Path::new(".")));
+        assert_eq!(
+            persisted.active.as_deref(),
+            Some(Path::new("sources/client"))
+        );
+        assert!(persisted.known.contains(&PathBuf::from("sources/client")));
+        assert!(persisted.known.contains(&external_source));
+
+        let moved_root = temporary.path().join("Vapor B");
+        fs::rename(&original_root, &moved_root).expect("move selected root");
+
+        let restored = source_state_at_user_data_root(&moved_root).expect("load moved state");
+        assert_eq!(
+            restored.superworkspace.as_deref(),
+            Some(moved_root.as_path())
+        );
+        assert_eq!(
+            restored.active.as_deref(),
+            Some(moved_root.join("sources/client").as_path())
+        );
+        assert!(restored.known.contains(&moved_root.join("sources/client")));
+        assert!(restored.known.contains(&external_source));
     }
 
     #[test]
