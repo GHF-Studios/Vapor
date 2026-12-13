@@ -2205,44 +2205,6 @@ fn explicit_vapor_home() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn copy_missing_tree(source: &Path, destination: &Path) -> Result<(), InstallationError> {
-    fs::create_dir_all(destination).map_err(|source_error| InstallationError::Io {
-        path: destination.to_path_buf(),
-        source: source_error,
-    })?;
-
-    for entry in fs::read_dir(source).map_err(|source_error| InstallationError::Io {
-        path: source.to_path_buf(),
-        source: source_error,
-    })? {
-        let entry = entry.map_err(|source_error| InstallationError::Io {
-            path: source.to_path_buf(),
-            source: source_error,
-        })?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        let file_type = entry
-            .file_type()
-            .map_err(|source_error| InstallationError::Io {
-                path: source_path.clone(),
-                source: source_error,
-            })?;
-
-        if file_type.is_dir() {
-            copy_missing_tree(&source_path, &destination_path)?;
-        } else if file_type.is_file() && !destination_path.exists() {
-            fs::copy(&source_path, &destination_path).map_err(|source_error| {
-                InstallationError::Io {
-                    path: destination_path.clone(),
-                    source: source_error,
-                }
-            })?;
-        }
-    }
-
-    Ok(())
-}
-
 fn platform_home_root() -> Option<PathBuf> {
     vapor_product_layout::vapor_root()
 }

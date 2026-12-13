@@ -1461,23 +1461,6 @@ fn remove_windows_user_vapor_integration(_vapor_root: &Path) -> Result<bool, Uni
     Ok(false)
 }
 
-fn legacy_anchor_file() -> Option<PathBuf> {
-    if cfg!(windows) {
-        env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .or_else(|| {
-                env::var_os("USERPROFILE").map(|home| PathBuf::from(home).join("AppData/Roaming"))
-            })
-            .map(|root| root.join("loo_cast/app_root.path"))
-    } else {
-        env::var_os("XDG_CONFIG_HOME")
-            .filter(|value| !value.is_empty())
-            .map(PathBuf::from)
-            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))
-            .map(|root| root.join("loo_cast/app_root.path"))
-    }
-}
-
 fn shell_profiles() -> Vec<PathBuf> {
     let Some(home) = env::var_os("HOME").map(PathBuf::from) else {
         return Vec::new();
