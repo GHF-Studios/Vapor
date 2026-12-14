@@ -74,7 +74,10 @@ pub struct ContentLayout {
 impl ContentLayout {
     /// Build mutable content paths outside the replaceable Steam installation.
     pub fn new(installation: &InstallationPaths) -> Self {
-        let app_content = installation.vapor_root().join("content");
+        let app_content = vapor_product_layout::VaporRootLayout::from_root(
+            installation.vapor_root().to_path_buf(),
+        )
+        .content();
         let state = installation.state_dir().join("content");
         Self {
             steam_downloads: app_content.join("workshop/downloads"),

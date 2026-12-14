@@ -57,15 +57,15 @@ pub fn configure_runtime_target_linker_env(
     vapor_root: &Path,
     target: &str,
 ) -> Result<(), CrossTargetToolchainError> {
-    let tools = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).tools();
+    let layout = crate::VaporRootLayout::from_root(vapor_root.to_path_buf());
     if target == "x86_64-unknown-linux-gnu" && cfg!(target_os = "linux") {
         if !cfg!(target_arch = "x86_64") || !linux_gnu_linker_installed_in(vapor_root) {
             return Err(CrossTargetToolchainError::IncompleteArchive {
                 tool: "Vapor-managed Zig Linux compiler",
-                path: tools.join("zig"),
+                path: layout.zig(),
             });
         }
-        let bin = tools.join("cross/bin");
+        let bin = layout.cross_bin();
         let linker = "x86_64-unknown-linux-gnu-zig-cc";
         let archiver = "zig-ar";
         prepend_managed_path(command, &bin)?;
@@ -77,8 +77,9 @@ pub fn configure_runtime_target_linker_env(
     }
     let (linker, cc, ar) = match target {
         "x86_64-pc-windows-gnullvm" => {
-            let bin = tools.join("llvm-mingw/bin");
-            if !is_supported_ucrt_bundle(&tools.join("llvm-mingw")) {
+            let llvm_mingw = layout.llvm_mingw();
+            let bin = llvm_mingw.join("bin");
+            if !is_supported_ucrt_bundle(&llvm_mingw) {
                 return Err(CrossTargetToolchainError::IncompleteArchive {
                     tool: "LLVM-MinGW",
                     path: bin,
@@ -97,10 +98,10 @@ pub fn configure_runtime_target_linker_env(
             if !linux_gnu_linker_installed_in(vapor_root) {
                 return Err(CrossTargetToolchainError::IncompleteArchive {
                     tool: "Vapor-managed Zig Linux compiler",
-                    path: tools.join("zig"),
+                    path: layout.zig(),
                 });
             }
-            let bin = tools.join("cross/bin");
+            let bin = layout.cross_bin();
             (
                 linux_wrapper_executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
                 linux_wrapper_executable_path(&bin, "x86_64-unknown-linux-gnu-zig-cc"),
@@ -192,9 +193,7 @@ pub fn linux_gnu_linker_installed_in(vapor_root: &Path) -> bool {
     } else {
         return false;
     };
-    let root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
-        .tools()
-        .join("zig");
+    let root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).zig();
     let marker = match fs::read_to_string(root.join(TOOLCHAIN_MARKER)) {
         Ok(marker) => marker,
         Err(_) => return false,
@@ -271,7 +270,7 @@ pub fn install_linux_gnu_linker(
     let archive = downloads.join(archive_name);
     let temporary = downloads.join(format!(".zig-{}.download", std::process::id()));
     let staging = tools_root.join(format!(".zig-{}.extracting", std::process::id()));
-    let final_root = tools_root.join("zig");
+    let final_root = layout.zig();
     let result = (|| {
         let mut response = Client::builder()
             .user_agent("Vapor managed cross-target toolchain")
@@ -346,9 +345,7 @@ fn zig_executable(root: &Path) -> PathBuf {
 }
 
 fn linux_wrapper_installed_at(vapor_root: &Path) -> bool {
-    let bin = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
-        .tools()
-        .join("cross/bin");
+    let bin = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).cross_bin();
     #[cfg(windows)]
     {
         return wrapper_matches(
@@ -381,7 +378,7 @@ fn wrapper_matches(path: &Path, expected: &str) -> bool {
 }
 
 fn write_linux_wrapper(installation: &VaporInstallation) -> Result<(), CrossTargetToolchainError> {
-    let bin = installation.vapor_root().join("tools/cross/bin");
+    let bin = crate::VaporRootLayout::from_root(installation.vapor_root()).cross_bin();
     fs::create_dir_all(&bin).map_err(|error| CrossTargetToolchainError::Io {
         path: bin.clone(),
         message: error.to_string(),
@@ -535,7 +532,9 @@ fn write_zig_toolchain_marker(
 /// Whether the selected installation has the linker and archiver Vapor uses
 /// for `x86_64-pc-windows-gnullvm` builds.
 pub fn windows_gnu_linker_installed(installation: &VaporInstallation) -> bool {
-    is_supported_ucrt_bundle(&installation.vapor_root().join("tools/llvm-mingw"))
+    is_supported_ucrt_bundle(
+        &crate::VaporRootLayout::from_root(installation.vapor_root()).llvm_mingw(),
+    )
 }
 
 /// Install the pinned LLVM MinGW release into Vapor root.

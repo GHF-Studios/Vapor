@@ -487,8 +487,28 @@ impl VaporRootLayout {
         self.tools().join("steamcmd")
     }
 
+    pub fn zig(&self) -> PathBuf {
+        self.tools().join("zig")
+    }
+
+    pub fn llvm_mingw(&self) -> PathBuf {
+        self.tools().join("llvm-mingw")
+    }
+
+    pub fn cross_tools(&self) -> PathBuf {
+        self.tools().join("cross")
+    }
+
+    pub fn cross_bin(&self) -> PathBuf {
+        self.cross_tools().join("bin")
+    }
+
     pub fn staging(&self) -> PathBuf {
         self.root.join("staging")
+    }
+
+    pub fn steam_home(&self) -> PathBuf {
+        self.root.join("steam")
     }
 
     pub fn cargo_home(&self) -> PathBuf {
@@ -1451,7 +1471,21 @@ mod vapor_root_path_tests {
             layout.steamcmd(),
             PathBuf::from("/mnt/Vapor/tools/steamcmd")
         );
+        assert_eq!(layout.zig(), PathBuf::from("/mnt/Vapor/tools/zig"));
+        assert_eq!(
+            layout.llvm_mingw(),
+            PathBuf::from("/mnt/Vapor/tools/llvm-mingw")
+        );
+        assert_eq!(
+            layout.cross_tools(),
+            PathBuf::from("/mnt/Vapor/tools/cross")
+        );
+        assert_eq!(
+            layout.cross_bin(),
+            PathBuf::from("/mnt/Vapor/tools/cross/bin")
+        );
         assert_eq!(layout.staging(), PathBuf::from("/mnt/Vapor/staging"));
+        assert_eq!(layout.steam_home(), PathBuf::from("/mnt/Vapor/steam"));
         assert_eq!(
             layout.vapor_scripts(),
             PathBuf::from("/mnt/Vapor/resources/vapor/vapor-scripts")

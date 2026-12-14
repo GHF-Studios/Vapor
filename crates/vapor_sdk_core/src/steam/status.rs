@@ -5,7 +5,6 @@ use crate::toolchain::toolchain_status;
 use super::error::SteamCommandError;
 use super::types::{LOO_CAST_STEAM_APP_ID, SteamCmdSource, SteamStatusReport, SteamStatusRequest};
 
-const STEAM_HOME_DIR: &str = "steam";
 const STEAMCMD_STATE_DIR: &str = "steamcmd";
 
 /// Inspect SteamCMD availability and Vapor's Steam state root.
@@ -21,7 +20,8 @@ pub(super) fn steam_status_for(
         vapor_core::VaporRootLayout::from_root(toolchain.data_root.clone()).steamcmd();
     let (resolved_steamcmd, steamcmd_source) =
         resolve_steamcmd(steamcmd_override, &managed_steamcmd_root);
-    let steam_home = toolchain.vapor_home.join(STEAM_HOME_DIR);
+    let steam_home =
+        vapor_core::VaporRootLayout::from_root(toolchain.vapor_home.clone()).steam_home();
     let steamcmd_state_root = steam_home.join(STEAMCMD_STATE_DIR);
 
     Ok(SteamStatusReport {

@@ -75,10 +75,11 @@ pub fn configure_linker_env(
     target: &str,
 ) -> Result<(), String> {
     validate_runtime_target(target)?;
+    let layout = vapor_product_layout::VaporRootLayout::from_root(vapor_home.to_path_buf());
     if target == WINDOWS_GNU_TARGET {
         let compiler = llvm_mingw_clang(vapor_home);
         let archiver = llvm_mingw_bin(vapor_home).join(executable("x86_64-w64-mingw32-ar"));
-        let runtime = vapor_home.join("tools/llvm-mingw/x86_64-w64-mingw32/bin");
+        let runtime = layout.llvm_mingw().join("x86_64-w64-mingw32/bin");
         let runtime_dll = runtime.join("libunwind.dll");
         require_target_tools(target, &[&compiler, &archiver])?;
         if !runtime_dll.is_file() {
@@ -147,7 +148,10 @@ pub fn copy_windows_runtime_dlls(
         )
     })?;
 
-    let source_directory = vapor_home.join("tools/llvm-mingw/x86_64-w64-mingw32/bin");
+    let source_directory =
+        vapor_product_layout::VaporRootLayout::from_root(vapor_home.to_path_buf())
+            .llvm_mingw()
+            .join("x86_64-w64-mingw32/bin");
     let mut copied = 0;
     for dll in WINDOWS_RUNTIME_DLLS {
         let source = source_directory.join(dll);
@@ -179,7 +183,8 @@ fn ensure_native_cc_wrapper(vapor_home: &Path, command: &Command) -> Result<Path
             "Vapor's managed Cargo command has no RUSTC path for its native compiler wrapper"
                 .to_owned()
         })?;
-    let directory = vapor_home.join("tools/cross/bin");
+    let directory =
+        vapor_product_layout::VaporRootLayout::from_root(vapor_home.to_path_buf()).cross_bin();
     fs::create_dir_all(&directory).map_err(|error| {
         format!(
             "failed to create Vapor's native compiler directory '{}': {error}",
@@ -254,11 +259,15 @@ fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> 
 }
 
 fn zig_executable(vapor_home: &Path) -> PathBuf {
-    vapor_home.join("tools/zig").join(executable("zig"))
+    vapor_product_layout::VaporRootLayout::from_root(vapor_home.to_path_buf())
+        .zig()
+        .join(executable("zig"))
 }
 
 fn llvm_mingw_bin(vapor_home: &Path) -> PathBuf {
-    vapor_home.join("tools/llvm-mingw/bin")
+    vapor_product_layout::VaporRootLayout::from_root(vapor_home.to_path_buf())
+        .llvm_mingw()
+        .join("bin")
 }
 
 fn llvm_mingw_clang(vapor_home: &Path) -> PathBuf {
