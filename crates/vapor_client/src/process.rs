@@ -50,6 +50,10 @@ pub enum ClientError {
     Spawn(String),
     Protocol(String),
     ServiceExited(Option<i32>),
+    ServiceStartupExited {
+        code: Option<i32>,
+        lines: Vec<String>,
+    },
     Timeout(&'static str),
     ServiceStartupTimeout(Vec<String>),
     Io(String),
@@ -68,6 +72,16 @@ impl std::fmt::Display for ClientError {
                 formatter,
                 "Vapor Client service exited unexpectedly ({code:?})"
             ),
+            Self::ServiceStartupExited { code, lines } => {
+                write!(
+                    formatter,
+                    "Vapor Client service exited during shared service startup ({code:?})"
+                )?;
+                if !lines.is_empty() {
+                    write!(formatter, "; recent service output: {}", lines.join(" | "))?;
+                }
+                Ok(())
+            }
             Self::Timeout(phase) => {
                 write!(formatter, "Vapor Client service timed out during {phase}")
             }
@@ -691,7 +705,8 @@ fn ensure_service_with_timeout(
                         .try_wait()
                         .map_err(|error| ClientError::Io(error.to_string()))?
                 {
-                    return Err(ClientError::ServiceExited(status.code()));
+                    let error = startup_exit_error(status.code(), &child.log_path);
+                    return Err(error);
                 }
                 thread::sleep(CONNECT_RETRY);
             }
@@ -865,6 +880,13 @@ fn startup_diagnostics(path: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+fn startup_exit_error(code: Option<i32>, log_path: &Path) -> ClientError {
+    ClientError::ServiceStartupExited {
+        code,
+        lines: startup_diagnostics(log_path),
+    }
 }
 
 fn configure_vapor_temp_directory(command: &mut Command, vapor_root: &Path) -> std::io::Result<()> {
@@ -1177,6 +1199,31 @@ mod tests {
         assert_eq!(lines[23], "service line 29");
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn early_shared_service_exit_preserves_its_diagnostics() {
+        use std::{fs, time::SystemTime};
+
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock follows epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vapor-service-exit-diagnostics-{}-{unique}.log",
+            std::process::id()
+        ));
+        fs::write(&path, "shared service listening for local clients\n")
+            .expect("write service log");
+
+        let error = super::startup_exit_error(Some(0), &path);
+
+        assert!(matches!(
+            error,
+            ClientError::ServiceStartupExited { code: Some(0), ref lines }
+                if lines == &["shared service listening for local clients"]
+        ));
+        let _ = fs::remove_file(path);
     }
 
     #[test]
