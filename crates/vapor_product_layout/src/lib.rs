@@ -535,6 +535,22 @@ impl VaporRootLayout {
         self.root.join("content")
     }
 
+    /// Root-owned release and developer payloads not stored inside an app
+    /// instance.
+    pub fn resources(&self) -> PathBuf {
+        self.root.join("resources")
+    }
+
+    /// Verified downloads staged beneath the selected root.
+    pub fn download_cache(&self) -> PathBuf {
+        self.cache().join("downloads")
+    }
+
+    /// Temporary extracted archives and generated Cargo compositions.
+    pub fn extraction_cache(&self) -> PathBuf {
+        self.cache().join("extract")
+    }
+
     /// Generated Vapor documentation published locally from the selected root.
     pub fn documentation(&self) -> PathBuf {
         self.root.join("docs")
@@ -690,6 +706,7 @@ fn initialize_root_skeleton(root: &Path) -> Result<(), ProductLayoutError> {
         "output",
         "config",
         "content",
+        "resources",
         "docs",
         "diagnostics",
         "logs",
@@ -1396,6 +1413,15 @@ mod vapor_root_path_tests {
             layout.diagnostics(),
             PathBuf::from("/mnt/Vapor/diagnostics")
         );
+        assert_eq!(layout.resources(), PathBuf::from("/mnt/Vapor/resources"));
+        assert_eq!(
+            layout.download_cache(),
+            PathBuf::from("/mnt/Vapor/cache/downloads")
+        );
+        assert_eq!(
+            layout.extraction_cache(),
+            PathBuf::from("/mnt/Vapor/cache/extract")
+        );
         assert_eq!(
             layout.platform_ssh_access(),
             PathBuf::from("/mnt/Vapor/platform/ssh-access")
@@ -1782,6 +1808,7 @@ mod explicit_vapor_root_tests {
             "output",
             "config",
             "content",
+            "resources",
             "docs",
             "diagnostics",
             "data/state",

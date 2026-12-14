@@ -707,9 +707,9 @@ pub fn generate_local_cargo_realization(
     let toolchain = ManagedToolchain::for_workspace(&workspace)?;
     let packages = AppPackages::from_composition(catalog, composition)?;
 
-    let root = toolchain
-        .data_root
-        .join("cache/extract/compositions")
+    let root = crate::VaporRootLayout::from_root(toolchain.data_root.clone())
+        .extraction_cache()
+        .join("compositions")
         .join(filesystem_name(&composition.root));
     let target_dir = cargo_realization_target_dir(
         &toolchain.data_root,

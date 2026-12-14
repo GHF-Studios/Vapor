@@ -257,8 +257,9 @@ pub fn install_linux_gnu_linker(
         )
     };
     let vapor_home = installation.vapor_root();
-    let tools_root = vapor_home.join("tools");
-    let downloads = vapor_home.join("cache/downloads/toolchains");
+    let layout = crate::VaporRootLayout::from_root(vapor_home.clone());
+    let tools_root = layout.tools();
+    let downloads = layout.download_cache().join("toolchains");
     fs::create_dir_all(&tools_root).map_err(|error| CrossTargetToolchainError::Io {
         path: tools_root.clone(),
         message: error.to_string(),
@@ -924,15 +925,14 @@ impl std::error::Error for CrossTargetToolchainError {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use super::{
+        LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
+        LINUX_ZIG_CC_WRAPPER, configure_runtime_target_linker_env, linux_gnu_linker_installed_in,
+    };
     use super::{
         activate_llvm_mingw, is_supported_ucrt_bundle, linux_wrapper_executable_path,
         promote_staged_bundle,
-    };
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    use super::{
-        configure_runtime_target_linker_env, LINUX_GNU_LINKER_VERSION,
-        LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER, LINUX_ZIG_CC_WRAPPER,
-        linux_gnu_linker_installed_in,
     };
     use std::{env, fs};
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

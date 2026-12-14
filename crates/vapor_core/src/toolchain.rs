@@ -655,7 +655,9 @@ impl ManagedToolchain {
             source,
         })?;
 
-        let downloads = self.data_root.join("cache/downloads/toolchains");
+        let downloads = crate::VaporRootLayout::from_root(self.data_root.clone())
+            .download_cache()
+            .join("toolchains");
         fs::create_dir_all(&downloads).map_err(|source| ToolchainError::Io {
             path: downloads.clone(),
             source,
