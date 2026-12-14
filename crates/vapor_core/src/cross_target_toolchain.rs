@@ -925,12 +925,18 @@ impl std::error::Error for CrossTargetToolchainError {}
 #[cfg(test)]
 mod tests {
     use super::{
-        LINUX_GNU_LINKER_VERSION, LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER,
-        LINUX_ZIG_CC_WRAPPER, activate_llvm_mingw, configure_runtime_target_linker_env,
-        is_supported_ucrt_bundle, linux_gnu_linker_installed_in, linux_wrapper_executable_path,
+        activate_llvm_mingw, is_supported_ucrt_bundle, linux_wrapper_executable_path,
         promote_staged_bundle,
     };
-    use std::{env, ffi::OsStr, fs, process::Command};
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use super::{
+        configure_runtime_target_linker_env, LINUX_GNU_LINKER_VERSION,
+        LINUX_WRAPPER_CONTRACT, LINUX_ZIG_AR_WRAPPER, LINUX_ZIG_CC_WRAPPER,
+        linux_gnu_linker_installed_in,
+    };
+    use std::{env, fs};
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use std::{ffi::OsStr, process::Command};
 
     #[test]
     fn linux_gnu_wrapper_command_path_uses_the_host_script_extension() {

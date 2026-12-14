@@ -36,6 +36,7 @@ pub mod registry;
 pub mod release;
 pub mod resolution;
 pub mod role;
+pub mod root_relocation;
 pub mod run;
 pub mod setup_profile;
 pub mod setup_restore;

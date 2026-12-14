@@ -2329,10 +2329,13 @@ mod tests {
     use super::{
         PROFILE_BLOCK_END, PROFILE_BLOCK_START, erase_registered_superworkspace,
         is_shared_vapor_home_for, legacy_steam_vapor_paths, managed_profile_block_targets,
-        parse_steam_library_paths, preflight_owned_tree, remove_preflighted_tree,
-        stable_launcher_profile_block_targets, steam_roots_with_libraries,
-        vapor_managed_launcher_contents,
+        parse_steam_library_paths, remove_preflighted_tree, stable_launcher_profile_block_targets,
+        steam_roots_with_libraries, vapor_managed_launcher_contents,
     };
+    #[cfg(windows)]
+    use super::deferred_full_nuke_script;
+    #[cfg(unix)]
+    use super::preflight_owned_tree;
     use crate::VAPOR_HOME_ENV;
     use std::fs;
     use std::path::{Path, PathBuf};
