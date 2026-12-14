@@ -15,7 +15,6 @@ pub const VAPOR_HOME_ENV: &str = "VAPOR_HOME";
 pub const VAPOR_PRODUCT_ROOT_ENV: &str = "VAPOR_PRODUCT_ROOT";
 pub const VAPOR_HOME_MANIFEST_FILE_NAME: &str = "Vapor-Home.toml";
 
-const LEGACY_STATE_DIR: &str = "data/state";
 const HOME_MARKER: &str = "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n";
 const BUNDLE_MARKER: &str = "Vapor-Standalone.toml";
 const BUNDLE_DIRS: &[&str] = &["bin", "docs", "examples", "metadata", "resources"];
@@ -909,13 +908,8 @@ impl VaporInstallation {
         })
     }
 
-    /// Path used for persisted state by legacy versioned Vapor App Instances.
-    pub fn legacy_state_root(&self) -> PathBuf {
-        self.root.join(LEGACY_STATE_DIR)
-    }
-
     /// Registered Superworkspace root, or the selected Vapor root for a fresh
-    /// setup. The User Data registration remains authoritative across App
+    /// setup. The selected root's state remains authoritative across App
     /// Instance upgrades.
     pub fn superworkspace_root(&self) -> Result<PathBuf, crate::SourceError> {
         let state = crate::source::source_state_at_vapor_root(&self.vapor_root())?;
@@ -966,35 +960,6 @@ impl VaporInstallation {
             }
         }
 
-        // Older App Instances stored mutable state below their own root. Move
-        // it into shared User Data on first state access so reads and writes
-        // observe one authority. Merge rejects conflicting files and leaves
-        // the old tree intact for recovery.
-        let legacy_state = self.legacy_state_root();
-        if legacy_state != state_root {
-            match fs::symlink_metadata(&legacy_state) {
-                Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
-                    return Err(InstallationError::InvalidLegacyRoot {
-                        root: legacy_state,
-                        reason: "legacy Vapor state must be an ordinary directory",
-                    });
-                }
-                Ok(_) => {
-                    merge_legacy_state_tree(&legacy_state, &state_root)?;
-                    fs::remove_dir_all(&legacy_state).map_err(|source| InstallationError::Io {
-                        path: legacy_state,
-                        source,
-                    })?;
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(source) => {
-                    return Err(InstallationError::Io {
-                        path: legacy_state,
-                        source,
-                    });
-                }
-            }
-        }
         Ok(state_root)
     }
 }
@@ -1328,73 +1293,6 @@ fn copy_regular_tree(source: &Path, target: &Path) -> Result<(), InstallationErr
             path: source.to_path_buf(),
             source: source_error,
         })?;
-    }
-    Ok(())
-}
-
-fn merge_legacy_state_tree(source: &Path, target: &Path) -> Result<(), InstallationError> {
-    let source_role = source.join("role.toml");
-    let target_role = target.join("role.toml");
-    let equivalent_role_conflict = match (
-        fs::symlink_metadata(&source_role),
-        fs::symlink_metadata(&target_role),
-    ) {
-        (Ok(source_metadata), Ok(target_metadata))
-            if source_metadata.is_file()
-                && target_metadata.is_file()
-                && !files_equal(&source_role, &target_role)? =>
-        {
-            matches!(
-                (
-                    crate::role::read_persisted_role(&source_role),
-                    crate::role::read_persisted_role(&target_role),
-                ),
-                (Ok(source_role), Ok(target_role)) if source_role == target_role
-            )
-        }
-        _ => false,
-    };
-    let source_index = source.join("sources.toml");
-    let target_index = target.join("sources.toml");
-    let merged_source_index = match (
-        fs::symlink_metadata(&source_index),
-        fs::symlink_metadata(&target_index),
-    ) {
-        (Ok(source_metadata), Ok(target_metadata))
-            if source_metadata.is_file()
-                && target_metadata.is_file()
-                && !files_equal(&source_index, &target_index)? =>
-        {
-            crate::source::merge_legacy_source_state_files(&source_index, &target_index).map_err(
-                |source_error| InstallationError::Io {
-                    path: target_index.clone(),
-                    source: source_error,
-                },
-            )?
-        }
-        _ => false,
-    };
-
-    for entry in fs::read_dir(source).map_err(|source_error| InstallationError::Io {
-        path: source.to_path_buf(),
-        source: source_error,
-    })? {
-        let entry = entry.map_err(|source_error| InstallationError::Io {
-            path: source.to_path_buf(),
-            source: source_error,
-        })?;
-        if equivalent_role_conflict && entry.file_name() == "role.toml" {
-            // Keep the canonical User Data record as authority. The legacy
-            // copy is removed only after the rest of this state tree merges.
-            continue;
-        }
-        if merged_source_index && entry.file_name() == "sources.toml" {
-            // The canonical source index keeps its current selection and gains
-            // registrations from the legacy App Instance before that copy is
-            // removed with the rest of the migrated state tree.
-            continue;
-        }
-        merge_regular_tree(&entry.path(), &target.join(entry.file_name()))?;
     }
     Ok(())
 }
@@ -2246,7 +2144,7 @@ fn active_home_from_vapor_root(root: &Path) -> Result<PathBuf, InstallationError
 
 #[cfg(test)]
 mod selected_root_discovery_tests {
-    use super::{VAPOR_HOME_MANIFEST_FILE_NAME, active_home_from_vapor_root};
+    use super::{VAPOR_HOME_MANIFEST_FILE_NAME, VaporInstallation, active_home_from_vapor_root};
     use std::{
         fs,
         path::PathBuf,
@@ -2288,6 +2186,32 @@ mod selected_root_discovery_tests {
         let resolved = active_home_from_vapor_root(&root).expect("resolve selected root");
 
         assert_eq!(resolved, release.canonicalize().expect("canonical release"));
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn ensure_state_root_does_not_import_state_from_a_versioned_app_directory() {
+        let root = fixture_root();
+        let app_root = root.join("apps/vapor/releases/0.1.12");
+        let selected_root = root.join("selected-root");
+        let installation = VaporInstallation::initialize_home(&app_root)
+            .expect("initialize app instance")
+            .with_test_vapor_root(selected_root.clone());
+        let app_state = app_root.join("data/state");
+        fs::create_dir_all(&app_state).expect("create app-local state");
+        fs::write(app_state.join("role.toml"), "role = \"player\"\n")
+            .expect("write app-local state");
+
+        let state_root = installation
+            .ensure_state_root()
+            .expect("ensure selected state");
+
+        assert_eq!(state_root, selected_root.join("data/state"));
+        assert!(!state_root.join("role.toml").exists());
+        assert_eq!(
+            fs::read_to_string(app_state.join("role.toml")).unwrap(),
+            "role = \"player\"\n"
+        );
         fs::remove_dir_all(root).expect("remove fixture");
     }
 

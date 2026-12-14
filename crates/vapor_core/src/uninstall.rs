@@ -485,12 +485,6 @@ pub fn uninstall_installation_for(
         erase_all,
     )?;
 
-    if !purge_vapor_root && installation.legacy_state_root().exists() {
-        installation
-            .ensure_state_root()
-            .map_err(UninstallError::Installation)?;
-    }
-
     let mut superworkspace_purged = false;
     let mut preserved_superworkspace_entries = Vec::new();
 

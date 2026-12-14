@@ -333,9 +333,7 @@ pub fn has_valid_vapor_root_marker(root: &Path) -> bool {
         .is_some_and(|canonical| valid_root_marker(&canonical))
 }
 
-/// Resolve the shared state location for a selected Vapor root. New roots use
-/// `data/state`; an existing top-level `state` directory is retained as a
-/// compatibility location until an explicit migration is performed.
+/// Resolve the shared state location for a selected Vapor root.
 pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
     match fs::symlink_metadata(root) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -353,9 +351,8 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
     let canonical = VaporRootLayout::from_root(root.to_path_buf())
         .data()
         .join("state");
-    let legacy = root.join("state");
     let data = root.join("data");
-    for path in [&data, &canonical, &legacy] {
+    for path in [&data, &canonical] {
         match fs::symlink_metadata(path) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 return Err(ProductLayoutError::UnsafeStateRoot(path.to_path_buf()));
@@ -370,12 +367,7 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
             }
         }
     }
-    let canonical_exists = fs::symlink_metadata(&canonical).is_ok();
-    if !canonical_exists && fs::symlink_metadata(&legacy).is_ok() {
-        Ok(legacy)
-    } else {
-        Ok(canonical)
-    }
+    Ok(canonical)
 }
 
 /// Resolve Platform SSH state only beneath the selected Vapor root.
@@ -1803,7 +1795,7 @@ mod explicit_vapor_root_tests {
     }
 
     #[test]
-    fn new_state_uses_data_directory_and_existing_legacy_state_is_kept() {
+    fn state_always_uses_data_directory_even_if_unmanaged_state_exists() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1814,7 +1806,7 @@ mod explicit_vapor_root_tests {
 
         assert_eq!(state_root_for(&root).unwrap(), root.join("data/state"));
         fs::create_dir_all(root.join("state")).unwrap();
-        assert_eq!(state_root_for(&root).unwrap(), root.join("state"));
+        assert_eq!(state_root_for(&root).unwrap(), root.join("data/state"));
         fs::create_dir_all(root.join("data/state")).unwrap();
         assert_eq!(state_root_for(&root).unwrap(), root.join("data/state"));
 
@@ -1822,7 +1814,7 @@ mod explicit_vapor_root_tests {
     }
 
     #[test]
-    fn initializing_marked_root_does_not_mask_existing_legacy_state() {
+    fn initializing_root_uses_canonical_state_without_adopting_unmanaged_state() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -1841,8 +1833,8 @@ mod explicit_vapor_root_tests {
 
         initialize_vapor_root(&root).unwrap();
 
-        assert_eq!(state_root_for(&root).unwrap(), root.join("state"));
-        assert!(!root.join("data/state").exists());
+        assert_eq!(state_root_for(&root).unwrap(), root.join("data/state"));
+        assert!(root.join("data/state").is_dir());
         assert_eq!(
             fs::read_to_string(root.join("state/role.json")).unwrap(),
             "{\"role\":\"developer\"}"
@@ -1852,7 +1844,7 @@ mod explicit_vapor_root_tests {
 
     #[cfg(unix)]
     #[test]
-    fn state_root_rejects_symlinked_canonical_and_legacy_directories() {
+    fn state_root_rejects_symlinked_canonical_directory() {
         use std::os::unix::fs::symlink;
 
         let nonce = std::time::SystemTime::now()
@@ -1870,14 +1862,6 @@ mod explicit_vapor_root_tests {
 
         fs::create_dir(root.join("data")).unwrap();
         symlink(&outside, root.join("data/state")).unwrap();
-        assert!(matches!(
-            state_root_for(&root),
-            Err(ProductLayoutError::UnsafeStateRoot(_))
-        ));
-        assert!(!outside.join("created-by-vapor").exists());
-        fs::remove_file(root.join("data/state")).unwrap();
-        fs::remove_dir(root.join("data")).unwrap();
-        symlink(&outside, root.join("state")).unwrap();
         assert!(matches!(
             state_root_for(&root),
             Err(ProductLayoutError::UnsafeStateRoot(_))

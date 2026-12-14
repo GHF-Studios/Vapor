@@ -123,16 +123,6 @@ pub fn installed_role(installation: &VaporInstallation) -> Result<VaporRole, Rol
     })
 }
 
-/// Read a persisted role for the legacy-state migration path. Migration uses
-/// the same schema interpretation as normal role loading so equivalent old
-/// and new records can be reconciled without weakening byte-level conflict
-/// handling for other state files.
-pub(crate) fn read_persisted_role(path: &std::path::Path) -> Result<VaporRole, String> {
-    let source = fs::read_to_string(path).map_err(|error| error.to_string())?;
-    let state: PersistedRoleState = toml::from_str(&source).map_err(|error| error.to_string())?;
-    decode_persisted_role(state).map_err(|error| error.to_string())
-}
-
 fn decode_persisted_role(state: PersistedRoleState) -> Result<VaporRole, PersistedRoleError> {
     match state.schema {
         ROLE_STATE_SCHEMA => match state.role.as_str() {
