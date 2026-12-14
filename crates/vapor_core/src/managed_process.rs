@@ -1,6 +1,7 @@
 //! Bounded stdout/stderr forwarding for managed child processes.
 
 use crate::OperationOutputStream;
+use crate::VaporRootLayout;
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -58,7 +59,7 @@ pub fn vapor_temp_directory(vapor_root: &Path) -> io::Result<PathBuf> {
         ));
     }
 
-    let temporary = vapor_root.join("tmp");
+    let temporary = VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
     match fs::symlink_metadata(&temporary) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(io::Error::new(
@@ -124,7 +125,7 @@ fn existing_vapor_temp_directory(vapor_root: &Path) -> Option<PathBuf> {
     if root.file_type().is_symlink() || !root.is_dir() {
         return None;
     }
-    let temporary = vapor_root.join("tmp");
+    let temporary = VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
     let metadata = fs::symlink_metadata(&temporary).ok()?;
     if metadata.file_type().is_symlink() || !metadata.is_dir() {
         return None;

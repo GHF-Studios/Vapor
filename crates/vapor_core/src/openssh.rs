@@ -4,7 +4,8 @@
 //! sidecars under Vapor root. It never searches the host PATH.
 
 use crate::{
-    ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, VaporInstallation, release,
+    ManagedToolActivationPolicy, ManagedToolError, ManagedToolStage, VaporInstallation,
+    VaporRootLayout, release,
 };
 use flate2::read::GzDecoder;
 use reqwest::blocking::{Client, Response};
@@ -241,7 +242,7 @@ impl OpenSshTools {
             .map_err(|source| {
                 io_error(
                     "prepare managed OpenSSH temp directory",
-                    &self.vapor_root.join("tmp"),
+                    &VaporRootLayout::from_root(self.vapor_root.clone()).temporary(),
                     source,
                 )
             })
@@ -275,7 +276,8 @@ fn validate_tools(root: &Path, windows: bool, vapor_root: &Path) -> Result<(), O
             "managed ssh could not load its runtime dependencies",
         ));
     }
-    let check_dir = private_temp_dir(&vapor_root.join("tmp"), "vapor-openssh-health")?;
+    let temporary = VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
+    let check_dir = private_temp_dir(&temporary, "vapor-openssh-health")?;
     let key_path = check_dir.join("health-check-key");
     let mut keygen_command = tools.command(&tools.ssh_keygen);
     tools.configure_temp_directory(&mut keygen_command)?;

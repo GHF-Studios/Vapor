@@ -308,7 +308,7 @@ impl InstallationPaths {
     /// Disposable build, package, documentation, and Steam staging output.
     /// The App Instance remains the source of shipped files, not a cache root.
     pub fn output_root(&self) -> PathBuf {
-        self.vapor_root.join("output")
+        vapor_core::VaporRootLayout::from_root(self.vapor_root.clone()).output()
     }
 
     /// Persistent Vapor data, independent of the replaceable Steam App Instance.

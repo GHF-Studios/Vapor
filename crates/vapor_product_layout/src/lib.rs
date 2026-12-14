@@ -372,9 +372,7 @@ pub fn state_root_for(root: &Path) -> Result<PathBuf, ProductLayoutError> {
 
 /// Resolve Platform SSH state only beneath the selected Vapor root.
 pub fn platform_ssh_access_root(vapor_root: &Path) -> PathBuf {
-    VaporRootLayout::from_root(vapor_root.to_path_buf())
-        .platform()
-        .join("ssh-access")
+    VaporRootLayout::from_root(vapor_root.to_path_buf()).platform_ssh_access()
 }
 
 /// Resolve a root from an explicit override, or discover the nearest valid
@@ -477,6 +475,10 @@ impl VaporRootLayout {
         self.root.join("platform")
     }
 
+    pub fn platform_ssh_access(&self) -> PathBuf {
+        self.platform().join("ssh-access")
+    }
+
     pub fn tools(&self) -> PathBuf {
         self.root.join("tools")
     }
@@ -532,6 +534,10 @@ impl VaporRootLayout {
     /// Generated Vapor documentation published locally from the selected root.
     pub fn documentation(&self) -> PathBuf {
         self.root.join("docs")
+    }
+
+    pub fn diagnostics(&self) -> PathBuf {
+        self.root.join("diagnostics")
     }
 
     pub fn state(&self) -> Result<PathBuf, ProductLayoutError> {
@@ -681,6 +687,7 @@ fn initialize_root_skeleton(root: &Path) -> Result<(), ProductLayoutError> {
         "config",
         "content",
         "docs",
+        "diagnostics",
         "logs",
         "tmp",
     ] {
@@ -1377,6 +1384,14 @@ mod vapor_root_path_tests {
         assert_eq!(layout.config(), PathBuf::from("/mnt/Vapor/config"));
         assert_eq!(layout.content(), PathBuf::from("/mnt/Vapor/content"));
         assert_eq!(layout.documentation(), PathBuf::from("/mnt/Vapor/docs"));
+        assert_eq!(
+            layout.diagnostics(),
+            PathBuf::from("/mnt/Vapor/diagnostics")
+        );
+        assert_eq!(
+            layout.platform_ssh_access(),
+            PathBuf::from("/mnt/Vapor/platform/ssh-access")
+        );
         assert_eq!(layout.data(), PathBuf::from("/mnt/Vapor/data"));
         assert_eq!(layout.keys(), PathBuf::from("/mnt/Vapor/keys"));
         assert_eq!(layout.logs(), PathBuf::from("/mnt/Vapor/logs"));
@@ -1760,6 +1775,7 @@ mod explicit_vapor_root_tests {
             "config",
             "content",
             "docs",
+            "diagnostics",
             "data/state",
             "logs",
             "tmp",

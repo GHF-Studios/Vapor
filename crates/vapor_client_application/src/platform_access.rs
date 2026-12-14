@@ -742,7 +742,8 @@ fn host_key_fingerprint(
         ));
     }
     let nonce = random_token()?;
-    let temporary_root = vapor_root.join("tmp");
+    let temporary_root =
+        vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
     fs::create_dir_all(&temporary_root)
         .map_err(|source| io_error("create Vapor temporary directory", &temporary_root, source))?;
     let path = temporary_root.join(format!("vapor-host-key-{}-{nonce}", std::process::id()));

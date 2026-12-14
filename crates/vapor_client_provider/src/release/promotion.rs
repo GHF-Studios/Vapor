@@ -65,7 +65,7 @@ pub fn stage_release_for_targets(
 ) -> Result<usize, String> {
     let vapor_root = vapor_core::product_layout::vapor_root()
         .ok_or_else(|| "could not resolve the canonical Vapor root location".to_owned())?;
-    let output_root = vapor_root.join("output");
+    let output_root = vapor_core::VaporRootLayout::from_root(vapor_root.clone()).output();
     promote_for_targets_in_profile(
         &output_root,
         manifest,

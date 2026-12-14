@@ -875,7 +875,8 @@ fn configure_vapor_temp_directory(command: &mut Command, vapor_root: &Path) -> s
             "Vapor root is not a real directory",
         ));
     }
-    let temporary = vapor_root.join("tmp");
+    let temporary =
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
     match std::fs::symlink_metadata(&temporary) {
         Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
             return Err(std::io::Error::new(

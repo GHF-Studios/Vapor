@@ -112,7 +112,8 @@ fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String
             source_root.display()
         ));
     }
-    let staging = TemporarySite::create_under(&vapor_root.join("tmp"))?;
+    let temporary = vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
+    let staging = TemporarySite::create_under(&temporary)?;
     let site = staging.path.join("site");
     fs::create_dir_all(&site).map_err(|error| error.to_string())?;
 
