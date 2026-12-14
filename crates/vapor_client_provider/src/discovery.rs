@@ -585,14 +585,9 @@ fn exact_source_marker(start: &Path) -> Result<Option<PathBuf>, String> {
 }
 
 fn source_marker_at(directory: &Path) -> Option<PathBuf> {
-    [
-        manifest::APP_SOURCE_FILE_NAME,
-        manifest::WORKSPACE_FILE_NAME,
-        manifest::REGISTRY_FILE_NAME,
-    ]
-    .into_iter()
-    .map(|name| directory.join(name))
-    .find(|marker| marker.is_file())
+    manifest::source_root_marker_candidates(directory)
+        .into_iter()
+        .find(|marker| marker.is_file())
 }
 
 fn has_top_level_table(source: &str, expected: &str) -> bool {
@@ -744,7 +739,8 @@ fn toolchain_version_key(name: &str) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::{
-        application_home_for, bundled_cargo_candidates, selected_vapor_root_for_application,
+        InstallationPaths, SourceWorkspace, application_home_for, bundled_cargo_candidates,
+        selected_vapor_root_for_application,
     };
     use std::{env, fs, path::Path};
 
@@ -866,6 +862,36 @@ mod tests {
         }
         fs::remove_dir_all(executable.parent().expect("executable parent"))
             .expect("remove test directory");
+    }
+
+    #[test]
+    fn standalone_application_marker_is_discoverable_as_a_source_root() {
+        let fixture = test_root("standalone-source-root");
+        let (executable, _) = create_marked_application(&fixture.join("installation"));
+        let installation = InstallationPaths::from_application_executable(&executable)
+            .expect("discover marked test installation");
+        let source_root = fixture.join("sources/Vapor-Client");
+        fs::create_dir_all(source_root.join("Vapor")).expect("create nested workspace");
+        fs::write(
+            source_root.join(crate::manifest::STANDALONE_APP_FILE_NAME),
+            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
+        )
+        .expect("write standalone source identity");
+
+        let from_root = SourceWorkspace::from_source_path(&source_root, &installation)
+            .expect("open standalone source root explicitly");
+        let from_nested_workspace =
+            SourceWorkspace::from_invocation(&source_root.join("Vapor"), &installation)
+                .expect("discover standalone source root from nested workspace");
+
+        assert_eq!(from_root.identity_id(), "ghf-studios/vapor-client");
+        assert_eq!(from_root.root(), source_root);
+        assert_eq!(
+            from_nested_workspace.identity_id(),
+            "ghf-studios/vapor-client"
+        );
+        assert_eq!(from_nested_workspace.root(), from_root.root());
+        fs::remove_dir_all(fixture).expect("remove test fixture");
     }
 
     #[test]

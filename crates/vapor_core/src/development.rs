@@ -21,7 +21,7 @@ use std::process::Stdio;
 
 const DEV_PROFILE_DIR: &str = "debug";
 const BIN_DIR: &str = "bin";
-const CLIENT_SOURCE_MANIFEST_FILE_NAME: &str = "App-Source.vapor.toml";
+const CLIENT_SOURCE_MANIFEST_FILE_NAME: &str = "Standalone-App.vapor.toml";
 const CLIENT_WORKSPACE_REPOSITORY: &str = "sources/Vapor-Client/Vapor";
 const CLIENT_WORKSPACE_ORGANIZATION: &str = "ghf-studios";
 const CLIENT_WORKSPACE_NAME: &str = "vapor";
@@ -1622,7 +1622,7 @@ impl fmt::Display for DevelopmentError {
 
             Self::ClientDistributionNotFound { start } => write!(
                 formatter,
-                "could not find `{CLIENT_SOURCE_MANIFEST_FILE_NAME}` above Vapor Workspace `{}`",
+                "could not find Vapor Client marker `{CLIENT_SOURCE_MANIFEST_FILE_NAME}` above Vapor Workspace `{}`",
                 start.display(),
             ),
 

@@ -1,6 +1,6 @@
 //! Curated product documentation packaging and publication.
 
-use crate::discovery::EnvironmentPaths;
+use crate::{discovery::EnvironmentPaths, manifest};
 use reqwest::{Url, blocking::Client, header::AUTHORIZATION};
 use serde::Deserialize;
 use std::{
@@ -101,12 +101,18 @@ fn upload_url(base_url: &str) -> Result<Url, String> {
 }
 
 fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String> {
-    let client_root = if source_root.join("App-Source.vapor.toml").is_file() {
+    let client_root = if source_root
+        .join(manifest::STANDALONE_APP_FILE_NAME)
+        .is_file()
+    {
         source_root.to_path_buf()
     } else {
         source_root.join("Vapor-Client")
     };
-    if !client_root.join("App-Source.vapor.toml").is_file() {
+    if !client_root
+        .join(manifest::STANDALONE_APP_FILE_NAME)
+        .is_file()
+    {
         return Err(format!(
             "Vapor Client sources were not found under '{}'",
             source_root.display()
@@ -117,7 +123,11 @@ fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String
     let site = staging.path.join("site");
     fs::create_dir_all(&site).map_err(|error| error.to_string())?;
 
-    for name in ["README.md", "App.vapor.toml", "App-Source.vapor.toml"] {
+    for name in [
+        "README.md",
+        manifest::STANDALONE_APP_FILE_NAME,
+        "Vapor-Standalone.toml",
+    ] {
         let from = client_root.join(name);
         if from.is_file() {
             let target = site.join("client");
@@ -498,7 +508,7 @@ fn write_site_index(root: &Path, books: &[BookLink], guides: &[GuideLink]) -> Re
         })
         .collect::<String>();
     let contents = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Vapor Documentation</title><h1>Vapor Documentation</h1><h2>Books</h2><ul>{book_links}</ul><h2>Shell guides</h2><ul>{guide_links}</ul><h2>Client</h2><ul><li><a href=\"client/README.md\">README</a></li><li><a href=\"client/App.vapor.toml\">Runtime manifest</a></li><li><a href=\"client/App-Source.vapor.toml\">Source manifest</a></li><li><a href=\"vapor/roadmap/README.md\">Roadmap</a></li></ul>"
+        "<!doctype html><meta charset=\"utf-8\"><title>Vapor Documentation</title><h1>Vapor Documentation</h1><h2>Books</h2><ul>{book_links}</ul><h2>Shell guides</h2><ul>{guide_links}</ul><h2>Client</h2><ul><li><a href=\"client/README.md\">README</a></li><li><a href=\"client/Standalone-App.vapor.toml\">Standalone app manifest</a></li><li><a href=\"client/Vapor-Standalone.toml\">Standalone release targets</a></li><li><a href=\"vapor/roadmap/README.md\">Roadmap</a></li></ul>"
     );
     fs::write(root.join("index.html"), contents).map_err(|error| error.to_string())
 }
@@ -518,6 +528,7 @@ mod tests {
         BookLink, GuideLink, TemporarySite, build_books, build_bundle, discover_guides,
         parse_book_metadata, upload_bundle, upload_url, write_site_index,
     };
+    use crate::manifest;
     use std::{
         fs,
         io::{Read, Write},
@@ -578,7 +589,12 @@ mod tests {
     #[test]
     fn public_bundle_contains_curated_docs_and_excludes_agent_files() {
         let source = TemporarySite::create().expect("temporary source root");
-        fs::write(source.path.join("App-Source.vapor.toml"), "schema = 1\n").unwrap();
+        fs::write(
+            source.path.join(manifest::STANDALONE_APP_FILE_NAME),
+            "schema = 1\n",
+        )
+        .unwrap();
+        fs::write(source.path.join("Vapor-Standalone.toml"), "schema = 1\n").unwrap();
         fs::write(source.path.join("README.md"), "public readme\n").unwrap();
         let cli_docs = source.path.join("Vapor-CLI/crates/vapor_cli/docs");
         fs::create_dir_all(&cli_docs).unwrap();
@@ -616,6 +632,19 @@ mod tests {
         let listing = String::from_utf8(listing.stdout).unwrap();
         assert!(listing.lines().any(|path| path == "./index.html"));
         assert!(listing.lines().any(|path| path == "./client/README.md"));
+        assert!(
+            listing
+                .lines()
+                .any(|path| { path == "./client/Standalone-App.vapor.toml" })
+        );
+        assert!(
+            listing
+                .lines()
+                .any(|path| path == "./client/Vapor-Standalone.toml")
+        );
+        assert!(!listing.lines().any(|path| {
+            path == "./client/App-Source.vapor.toml" || path == "./client/App.vapor.toml"
+        }));
         assert!(listing.lines().any(|path| path == "./shell/commands.md"));
         assert!(!listing.contains(".agents"));
 
@@ -634,7 +663,11 @@ mod tests {
     #[test]
     fn public_bundle_rejects_placeholder_book_pages() {
         let source = TemporarySite::create().expect("temporary source root");
-        fs::write(source.path.join("App-Source.vapor.toml"), "schema = 1\n").unwrap();
+        fs::write(
+            source.path.join(manifest::STANDALONE_APP_FILE_NAME),
+            "schema = 1\n",
+        )
+        .unwrap();
         let book = source.path.join("Vapor/docs/books/sample");
         let book_source = book.join("src");
         fs::create_dir_all(&book_source).unwrap();

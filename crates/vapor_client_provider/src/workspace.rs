@@ -867,4 +867,43 @@ mod tests {
         assert_eq!(project.legacy_cargo_target_id(), expected);
         fs::remove_dir_all(root).expect("remove temporary root");
     }
+
+    #[test]
+    fn standalone_client_root_uses_its_own_identity_and_targets() {
+        let root = temporary_root("vapor-standalone-client-source");
+        let workspace = root.join("Vapor");
+        fs::create_dir_all(&workspace).expect("temporary workspace root");
+        fs::write(
+            root.join("Standalone-App.vapor.toml"),
+            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
+        )
+        .expect("standalone application source identity marker");
+        fs::write(
+            root.join("Vapor-Standalone.toml"),
+            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n\n[payload]\ntargets = [\"x86_64-unknown-linux-gnu\", \"x86_64-pc-windows-gnullvm\"]\n",
+        )
+        .expect("standalone release target declaration");
+        fs::write(
+            root.join(".gitmodules"),
+            "[submodule \"Vapor\"]\npath = Vapor\nurl = https://example.invalid/Vapor.git\n",
+        )
+        .expect("registered source path");
+        fs::write(
+            workspace.join("Workspace.vapor.toml"),
+            "schema = 1\n\n[workspace]\nname = \"vapor\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/vapor\"\n",
+        )
+        .expect("workspace identity marker");
+        fs::write(workspace.join("Cargo.toml"), "[workspace]\nmembers = []\n")
+            .expect("Cargo workspace manifest");
+
+        let source = WorkspaceManifest::load_from_source_root(&root)
+            .expect("load standalone Vapor Client source root");
+
+        assert_eq!(source.id(), "ghf-studios/vapor-client");
+        assert_eq!(
+            source.runtime_targets(),
+            &["x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnullvm"]
+        );
+        fs::remove_dir_all(root).expect("remove temporary root");
+    }
 }
