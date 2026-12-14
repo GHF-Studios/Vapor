@@ -61,7 +61,7 @@ impl ApplicationCargo {
             .map_err(|error| format!("could not prepare Vapor temporary directory: {error}"))?;
         let path = application_path(
             root,
-            tools_root,
+            &root_layout,
             installation.binaries(),
             toolchain_bin,
             env::var_os("PATH").as_deref(),
@@ -90,7 +90,7 @@ impl ApplicationCargo {
 
 fn application_path(
     root: &Path,
-    tools_root: &Path,
+    vapor_root: &vapor_core::VaporRootLayout,
     binaries: &Path,
     toolchain_bin: &Path,
     inherited: Option<&OsStr>,
@@ -99,11 +99,11 @@ fn application_path(
         toolchain_bin.to_path_buf(),
         binaries.to_path_buf(),
         root.join("bin"),
-        tools_root.join("tools/llvm-mingw/bin"),
+        vapor_root.llvm_mingw().join("bin"),
     ];
     if let Some(inherited) = inherited {
         entries.extend(
-            env::split_paths(inherited).filter(|entry| !is_raw_tool_path(root, tools_root, entry)),
+            env::split_paths(inherited).filter(|entry| !is_raw_tool_path(vapor_root, entry)),
         );
     }
     #[cfg(unix)]
@@ -127,21 +127,19 @@ fn application_path(
     env::join_paths(entries).map_err(|error| format!("failed to construct managed PATH: {error}"))
 }
 
-fn is_raw_tool_path(root: &Path, tools_root: &Path, entry: &Path) -> bool {
-    [root, tools_root].iter().any(|base| {
-        [
-            "tools/cargo/home/bin",
-            "tools/rustup/bin",
-            "tools/steamcmd",
-            "tools/zig",
-            "tools/cross/bin",
-            "tools/llvm-mingw/bin",
-        ]
-        .iter()
-        .any(|relative| entry == base.join(relative))
-            || (entry.starts_with(base.join("tools/rustup/home/toolchains"))
-                && entry.file_name().is_some_and(|name| name == "bin"))
-    })
+fn is_raw_tool_path(vapor_root: &vapor_core::VaporRootLayout, entry: &Path) -> bool {
+    [
+        vapor_root.cargo_bin(),
+        vapor_root.rustup_bin(),
+        vapor_root.steamcmd(),
+        vapor_root.zig(),
+        vapor_root.cross_bin(),
+        vapor_root.llvm_mingw().join("bin"),
+    ]
+    .iter()
+    .any(|path| entry == path)
+        || (entry.starts_with(vapor_root.rust_toolchains())
+            && entry.file_name().is_some_and(|name| name == "bin"))
 }
 
 fn executable(name: &str) -> String {
@@ -150,16 +148,16 @@ fn executable(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::{env, path::Path};
+    use std::{env, path::Path, path::PathBuf};
 
     #[cfg(unix)]
     #[test]
     fn application_path_keeps_host_linker_dirs_when_service_path_is_missing() {
         let path = super::application_path(
             Path::new("/app"),
-            Path::new("/vapor-data"),
+            &vapor_core::VaporRootLayout::from_root(PathBuf::from("/vapor-data")),
             Path::new("/app/bin/x86_64-linux"),
-            Path::new("/app/tools/rustup/home/toolchains/1.97.0/bin"),
+            Path::new("/vapor-data/tools/rustup/home/toolchains/1.97.0/bin"),
             None,
         )
         .expect("construct app-managed path");
@@ -172,18 +170,18 @@ mod tests {
     #[test]
     fn application_path_keeps_managed_tools_ahead_and_filters_raw_tool_dirs() {
         let inherited = env::join_paths([
-            Path::new("/app/tools/zig"),
+            Path::new("/vapor-data/tools/zig"),
             Path::new("/usr/bin"),
-            Path::new("/app/tools/rustup/home/toolchains/old/bin"),
-            Path::new("/app/tools/steamcmd"),
+            Path::new("/vapor-data/tools/rustup/home/toolchains/old/bin"),
+            Path::new("/vapor-data/tools/steamcmd"),
         ])
         .expect("compose inherited path");
 
         let path = super::application_path(
             Path::new("/app"),
-            Path::new("/vapor-data"),
+            &vapor_core::VaporRootLayout::from_root(PathBuf::from("/vapor-data")),
             Path::new("/app/bin/x86_64-linux"),
-            Path::new("/app/tools/rustup/home/toolchains/1.97.0/bin"),
+            Path::new("/vapor-data/tools/rustup/home/toolchains/1.97.0/bin"),
             Some(&inherited),
         )
         .expect("construct app-managed path");
@@ -191,15 +189,16 @@ mod tests {
 
         assert_eq!(
             entries[0],
-            Path::new("/app/tools/rustup/home/toolchains/1.97.0/bin")
+            Path::new("/vapor-data/tools/rustup/home/toolchains/1.97.0/bin")
         );
         assert_eq!(entries[1], Path::new("/app/bin/x86_64-linux"));
         assert_eq!(entries[2], Path::new("/app/bin"));
+        assert_eq!(entries[3], Path::new("/vapor-data/tools/llvm-mingw/bin"));
         assert!(entries.iter().any(|entry| entry == Path::new("/usr/bin")));
         assert!(
             !entries
                 .iter()
-                .any(|entry| entry == Path::new("/app/tools/zig"))
+                .any(|entry| entry == Path::new("/vapor-data/tools/zig"))
         );
     }
 }
