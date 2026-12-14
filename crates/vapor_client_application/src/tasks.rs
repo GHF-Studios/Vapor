@@ -10,6 +10,7 @@ use vapor_client_domain::{WorkspaceProjectSelection, WorkspaceToolOperation};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceTask {
     pub name: String,
+    pub version: u16,
     pub steps: Vec<WorkspaceTaskStep>,
 }
 
@@ -91,8 +92,9 @@ impl WorkspaceTask {
             .collect::<Vec<_>>()
             .join("\n");
         format!(
-            "Task '{}' ({} step(s)):\n{}",
+            "Task '{}' v{} ({} step(s)):\n{}",
             self.name,
+            self.version,
             self.steps.len(),
             steps
         )
@@ -134,6 +136,7 @@ pub fn parse_workspace_task(name: &str, source: &str) -> Result<WorkspaceTask, S
         return Err("task name must be a simple filename stem".to_owned());
     }
 
+    let mut version = None;
     let mut steps = Vec::new();
     for (index, line) in source.lines().enumerate() {
         let line = line.trim();
@@ -141,6 +144,31 @@ pub fn parse_workspace_task(name: &str, source: &str) -> Result<WorkspaceTask, S
             continue;
         }
         let args = line.split_whitespace().collect::<Vec<_>>();
+        if version.is_none() {
+            if args.len() != 2 || args[0] != "task-version" {
+                return Err(format!(
+                    "task file must begin with `task-version 1` at {name}:{}",
+                    index + 1
+                ));
+            }
+            let parsed = args[1]
+                .parse::<u16>()
+                .map_err(|_| format!("invalid task format version at {name}:{}", index + 1))?;
+            if parsed != 1 {
+                return Err(format!(
+                    "unsupported task format version `{parsed}` at {name}:{}",
+                    index + 1
+                ));
+            }
+            version = Some(parsed);
+            continue;
+        }
+        if args.first() == Some(&"task-version") {
+            return Err(format!(
+                "task-version must appear exactly once as the first non-comment line ({name}:{})",
+                index + 1
+            ));
+        }
         let step = parse_task_step(&args).map_err(|message| {
             format!("unsupported task step at {}:{}: {message}", name, index + 1)
         })?;
@@ -149,11 +177,13 @@ pub fn parse_workspace_task(name: &str, source: &str) -> Result<WorkspaceTask, S
             return Err("task files may contain at most 128 steps".to_owned());
         }
     }
+    let version = version.ok_or_else(|| "task file must begin with `task-version 1`".to_owned())?;
     if steps.is_empty() {
         return Err("task file contains no steps".to_owned());
     }
     Ok(WorkspaceTask {
         name: name.to_owned(),
+        version,
         steps,
     })
 }
