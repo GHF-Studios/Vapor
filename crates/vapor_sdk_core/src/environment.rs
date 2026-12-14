@@ -35,19 +35,20 @@ pub fn environment_status() -> Result<EnvironmentReport, ToolchainStatusError> {
     let cargo_bin = toolchain.cargo_home.join(BIN_DIR);
     let toolchain_bin = toolchain.toolchain_root.join(BIN_DIR);
     let rustup_bin = toolchain.data_root.join(RUSTUP_DIR).join(RUSTUP_BIN_DIR);
+    let steamcmd = vapor_core::VaporRootLayout::from_root(toolchain.data_root.clone()).steamcmd();
 
     Ok(EnvironmentReport {
         activation_script: vapor_home.join(activation_script_name()),
         cargo_home: toolchain.cargo_home,
         rustup_home: toolchain.rustup_home,
-        steam_home: toolchain.data_root.join("tools/steamcmd"),
+        steam_home: steamcmd.clone(),
         path_entries: vec![
             vapor_home.clone(),
             vapor_home.join(BIN_DIR),
             toolchain_bin,
             cargo_bin,
             rustup_bin,
-            toolchain.data_root.join("tools/steamcmd"),
+            steamcmd,
         ],
         vapor_home,
     })

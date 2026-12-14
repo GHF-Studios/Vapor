@@ -17,7 +17,8 @@ pub(super) fn steam_status_for(
     steamcmd_override: Option<&Path>,
 ) -> Result<SteamStatusReport, SteamCommandError> {
     let toolchain = toolchain_status()?;
-    let managed_steamcmd_root = toolchain.data_root.join("tools/steamcmd");
+    let managed_steamcmd_root =
+        vapor_core::VaporRootLayout::from_root(toolchain.data_root.clone()).steamcmd();
     let (resolved_steamcmd, steamcmd_source) =
         resolve_steamcmd(steamcmd_override, &managed_steamcmd_root);
     let steam_home = toolchain.vapor_home.join(STEAM_HOME_DIR);

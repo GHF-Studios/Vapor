@@ -483,6 +483,14 @@ impl VaporRootLayout {
         self.root.join("tools")
     }
 
+    pub fn steamcmd(&self) -> PathBuf {
+        self.tools().join("steamcmd")
+    }
+
+    pub fn staging(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
     pub fn cargo_home(&self) -> PathBuf {
         self.root.join("tools/cargo/home")
     }
@@ -539,6 +547,10 @@ impl VaporRootLayout {
     /// instance.
     pub fn resources(&self) -> PathBuf {
         self.root.join("resources")
+    }
+
+    pub fn vapor_scripts(&self) -> PathBuf {
+        self.resources().join("vapor/vapor-scripts")
     }
 
     /// Verified downloads staged beneath the selected root.
@@ -1435,6 +1447,15 @@ mod vapor_root_path_tests {
         assert_eq!(layout.cargo_targets(), PathBuf::from("/mnt/Vapor/targets"));
         assert_eq!(layout.temporary(), PathBuf::from("/mnt/Vapor/tmp"));
         assert_eq!(layout.tools(), PathBuf::from("/mnt/Vapor/tools"));
+        assert_eq!(
+            layout.steamcmd(),
+            PathBuf::from("/mnt/Vapor/tools/steamcmd")
+        );
+        assert_eq!(layout.staging(), PathBuf::from("/mnt/Vapor/staging"));
+        assert_eq!(
+            layout.vapor_scripts(),
+            PathBuf::from("/mnt/Vapor/resources/vapor/vapor-scripts")
+        );
     }
 
     #[test]

@@ -20,7 +20,6 @@ use zip::ZipArchive;
 const WINDOWS_ARCHIVE: &str = "https://steamcdn-a.akamaihd.net/client/installer/steamcmd.zip";
 const LINUX_ARCHIVE: &str =
     "https://steamcdn-a.akamaihd.net/client/installer/steamcmd_linux.tar.gz";
-const INSTALL_RELATIVE: &str = "steamcmd";
 const MAX_ARCHIVE_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 const MAX_ARCHIVE_ENTRIES: usize = 20_000;
@@ -45,9 +44,7 @@ impl ManagedSteamCmd {
 
     pub fn discover_for_vapor_root(vapor_root: &Path) -> Self {
         let windows = cfg!(target_os = "windows");
-        let install_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
-            .tools()
-            .join(INSTALL_RELATIVE);
+        let install_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).steamcmd();
         let executable = if windows {
             install_root.join("steamcmd.exe")
         } else {
