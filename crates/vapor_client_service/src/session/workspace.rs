@@ -155,6 +155,20 @@ impl ClientSession {
                 }
                 WorkspaceOperationKind::RunTool(operation, project_selection, target_triples)
             }
+            WorkspaceAction::RunTask { name, preview } => {
+                if name.trim().is_empty()
+                    || name.len() > 128
+                    || name.contains('/')
+                    || name.contains('\\')
+                    || name == "."
+                    || name == ".."
+                {
+                    return Err(invalid_workspace_request(
+                        "Choose a valid repository task name.",
+                    ));
+                }
+                WorkspaceOperationKind::RunTask { name, preview }
+            }
             WorkspaceAction::RunConfiguration {
                 workspace_root: _,
                 configuration,
@@ -627,6 +641,8 @@ fn workspace_operation_action_id(kind: &WorkspaceOperationKind) -> &'static str 
         WorkspaceOperationKind::RunTool(WorkspaceToolOperation::BuildRelease, _, _) => {
             "workspace.build-release"
         }
+        WorkspaceOperationKind::RunTask { preview: true, .. } => "workspace.preview-task",
+        WorkspaceOperationKind::RunTask { preview: false, .. } => "workspace.run-task",
         WorkspaceOperationKind::RunTool(WorkspaceToolOperation::Validate, _, _) => {
             "workspace.validate"
         }
@@ -651,13 +667,15 @@ fn workspace_operation_phase(kind: &WorkspaceOperationKind) -> OperationPhase {
         | WorkspaceOperationKind::CreateFile(_)
         | WorkspaceOperationKind::CreateCanonicalRustModule(_) => OperationPhase::Building,
         WorkspaceOperationKind::RunTool(..)
+        | WorkspaceOperationKind::RunTask { preview: false, .. }
         | WorkspaceOperationKind::BuildDocumentation
         | WorkspaceOperationKind::Clean => OperationPhase::Building,
         WorkspaceOperationKind::PublishDocumentation => OperationPhase::Publishing,
         WorkspaceOperationKind::RunConfiguration { .. } => OperationPhase::Running,
         WorkspaceOperationKind::DeployApplication { .. } => OperationPhase::Staging,
         WorkspaceOperationKind::PackageApplication { .. } => OperationPhase::Building,
-        WorkspaceOperationKind::Validate
+        WorkspaceOperationKind::RunTask { preview: true, .. }
+        | WorkspaceOperationKind::Validate
         | WorkspaceOperationKind::Remember
         | WorkspaceOperationKind::AdoptProject(_)
         | WorkspaceOperationKind::UnregisterProject(_) => OperationPhase::Resolving,
@@ -807,6 +825,26 @@ fn execute_workspace_operation(
                     &context,
                 )
                 .map(|_| WorkspaceOperationResult::Completed)
+            }
+        }
+        WorkspaceOperationKind::RunTask { name, preview } => {
+            let path = root.join("tasks").join(format!("{name}.vapor"));
+            let source = std::fs::read_to_string(&path).map_err(|error| {
+                format!(
+                    "could not read repository task '{}': {error}",
+                    path.display()
+                )
+            })?;
+            let task = vapor_client_application::parse_workspace_task(&name, &source)?;
+            if preview {
+                Ok(WorkspaceOperationResult::CompletedWithSummary(
+                    task.preview_summary(),
+                ))
+            } else {
+                vapor_client_application::run_workspace_task_with_context(
+                    executable, root, &task, &context,
+                )
+                .map(WorkspaceOperationResult::CompletedWithSummary)
             }
         }
         WorkspaceOperationKind::RunConfiguration { name, profiling } => {

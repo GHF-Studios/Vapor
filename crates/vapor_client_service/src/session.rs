@@ -425,6 +425,10 @@ enum WorkspaceOperationKind {
         WorkspaceProjectSelection,
         Vec<String>,
     ),
+    RunTask {
+        name: String,
+        preview: bool,
+    },
     RunConfiguration {
         name: String,
         profiling: bool,
@@ -1444,6 +1448,7 @@ impl ClientSession {
                     | WorkspaceAction::BuildDocumentation
                     | WorkspaceAction::PublishDocumentation
                     | WorkspaceAction::RunTool { .. }
+                    | WorkspaceAction::RunTask { .. }
                     | WorkspaceAction::RunConfiguration { .. }
                     | WorkspaceAction::DeployApplication { .. }
                     | WorkspaceAction::PackageApplication { .. }

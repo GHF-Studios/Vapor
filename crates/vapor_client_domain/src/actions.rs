@@ -157,6 +157,12 @@ pub enum WorkspaceAction {
         #[serde(default)]
         target_triples: Vec<String>,
     },
+    /// Execute a repository-authored task through Vapor's shared task engine.
+    RunTask {
+        name: String,
+        #[serde(default)]
+        preview: bool,
+    },
     /// Run an authored workspace configuration through the shared Client service.
     RunConfiguration {
         workspace_root: String,
@@ -515,6 +521,10 @@ impl ClientAction {
                         operation: WorkspaceToolOperation::BuildRelease,
                         ..
                     } => ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST),
+                    WorkspaceAction::RunTask { preview: true, .. } => profile,
+                    WorkspaceAction::RunTask { preview: false, .. } => {
+                        profile.with_local_capabilities(RUST)
+                    }
                     WorkspaceAction::RunTool { .. }
                     | WorkspaceAction::BuildDocumentation
                     | WorkspaceAction::RunConfiguration { .. }
@@ -667,6 +677,8 @@ impl ClientAction {
                     WorkspaceToolOperation::BuildRelease => "workspace.build-release",
                     WorkspaceToolOperation::Validate => "workspace.validate",
                 },
+                WorkspaceAction::RunTask { preview: true, .. } => "workspace.preview-task",
+                WorkspaceAction::RunTask { preview: false, .. } => "workspace.run-task",
                 WorkspaceAction::RunConfiguration { .. } => "workspace.run-configuration",
                 WorkspaceAction::DeployApplication { .. } => "workspace.deploy-application",
                 WorkspaceAction::PackageApplication { .. } => "workspace.package-application",
@@ -847,6 +859,28 @@ mod workflow_tests {
         })
         .profile();
         assert!(full_developer_profile.requires_developer_role);
+    }
+
+    #[test]
+    fn task_execution_requires_managed_rust_but_preview_does_not() {
+        let preview = ClientAction::Workspace(WorkspaceAction::RunTask {
+            name: "check".to_owned(),
+            preview: true,
+        })
+        .profile();
+        assert!(preview.requires_developer_role);
+        assert!(preview.local_capabilities.is_empty());
+
+        let execution = ClientAction::Workspace(WorkspaceAction::RunTask {
+            name: "check".to_owned(),
+            preview: false,
+        })
+        .profile();
+        assert!(execution.requires_developer_role);
+        assert_eq!(
+            execution.local_capabilities,
+            &[LocalCapability::ManagedRustToolchain]
+        );
     }
 
     #[test]

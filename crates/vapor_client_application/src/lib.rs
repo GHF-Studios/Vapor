@@ -13,6 +13,7 @@ mod operation;
 /// Shared local SSH access request and managed connection operations.
 pub mod platform_access;
 mod publishing;
+mod tasks;
 mod workspace;
 mod workspace_files;
 
@@ -68,6 +69,10 @@ pub use publishing::{
     run_workspace_tool_with_context, run_workspace_tool_with_events,
     run_workspace_tool_with_progress, stage_application_release, stage_workshop_batch_preview,
     stage_workshop_preview, validate_application_release_request,
+};
+pub use tasks::{
+    WorkspaceTask, WorkspaceTaskStep, WorkspaceTaskTargets, parse_workspace_task,
+    run_workspace_task_with_context,
 };
 pub use vapor_client_domain::can_auto_install_library_item;
 

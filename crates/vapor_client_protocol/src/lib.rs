@@ -226,6 +226,10 @@ mod tests {
                 project_selection: vapor_client_domain::WorkspaceProjectSelection::Installable,
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],
             }),
+            ClientAction::Workspace(WorkspaceAction::RunTask {
+                name: "release-build-both".into(),
+                preview: true,
+            }),
             ClientAction::Workspace(WorkspaceAction::RunConfiguration {
                 workspace_root: "/workspace/game".into(),
                 configuration: "default".into(),
@@ -423,7 +427,7 @@ mod tests {
         ];
         assert_eq!(
             actions.len(),
-            98,
+            99,
             "update this catalog when adding/removing action variants"
         );
         for action in actions {
