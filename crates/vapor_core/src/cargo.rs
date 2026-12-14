@@ -99,7 +99,9 @@ pub fn lock_cargo_workspace(
         ));
     }
 
-    let lock_root = vapor_root.join("cache/build-locks").join(build_host);
+    let lock_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .build_locks()
+        .join(build_host);
     ensure_lock_directory_chain(vapor_root, &lock_root)?;
     ensure_lock_directory_chain(vapor_root, &lock_root.join("projects"))?;
 
@@ -144,7 +146,9 @@ pub fn lock_cargo_snapshot_host(
     build_host: &str,
 ) -> io::Result<CargoSnapshotHostLock> {
     validate_target_segment(build_host).map_err(invalid_lock_path)?;
-    let lock_root = vapor_root.join("cache/build-locks").join(build_host);
+    let lock_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .build_locks()
+        .join(build_host);
     ensure_lock_directory_chain(vapor_root, &lock_root)?;
     let lock = open_lock_file(&lock_root.join("host.lock"))?;
     lock.lock()?;

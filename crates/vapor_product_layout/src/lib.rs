@@ -507,6 +507,10 @@ impl VaporRootLayout {
         self.cache().join("build")
     }
 
+    pub fn build_locks(&self) -> PathBuf {
+        self.cache().join("build-locks")
+    }
+
     pub fn cargo_targets(&self) -> PathBuf {
         self.root.join("targets")
     }
@@ -1381,6 +1385,10 @@ mod vapor_root_path_tests {
         assert_eq!(layout.applications(), PathBuf::from("/mnt/Vapor/apps"));
         assert_eq!(layout.bin(), PathBuf::from("/mnt/Vapor/bin"));
         assert_eq!(layout.cache(), PathBuf::from("/mnt/Vapor/cache"));
+        assert_eq!(
+            layout.build_locks(),
+            PathBuf::from("/mnt/Vapor/cache/build-locks")
+        );
         assert_eq!(layout.config(), PathBuf::from("/mnt/Vapor/config"));
         assert_eq!(layout.content(), PathBuf::from("/mnt/Vapor/content"));
         assert_eq!(layout.documentation(), PathBuf::from("/mnt/Vapor/docs"));

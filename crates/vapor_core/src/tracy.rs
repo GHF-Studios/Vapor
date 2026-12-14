@@ -160,7 +160,7 @@ fn install_managed_tracy_csvexport(
 ) -> Result<PathBuf, TracyError> {
     let destination_root = tracy_analysis_root(vapor_root, environment);
     let destination = destination_root.join(csvexport_executable_name());
-    let tools_root = vapor_root.join("tools");
+    let tools_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).tools();
     let relative_root = destination_root.strip_prefix(&tools_root).map_err(|_| {
         TracyError::message(format!(
             "Tracy analysis path `{}` is outside Vapor tools root `{}`",
@@ -399,7 +399,7 @@ fn acquire_managed_tracy(
     request: &ManagedToolRequest,
 ) -> Result<ResolvedTracyProfiler, TracyError> {
     let root = request.install_root(vapor_root, environment);
-    let tools_root = vapor_root.join("tools");
+    let tools_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).tools();
     let relative_root = root.strip_prefix(&tools_root).map_err(|_| {
         TracyError::message(format!(
             "Tracy managed path `{}` is outside Vapor tools root `{}`",

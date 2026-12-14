@@ -1187,7 +1187,7 @@ pub fn validate_source_location(
 }
 
 fn source_location_is_allowed(source: &Path, installation_root: &Path, vapor_root: &Path) -> bool {
-    let sources_root = vapor_root.join("sources");
+    let sources_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).sources();
     !roots_overlap(source, installation_root)
         && (source.starts_with(&sources_root) || !roots_overlap(source, vapor_root))
 }

@@ -82,7 +82,7 @@ impl ManagedToolStage {
                 path: vapor_root.to_path_buf(),
                 source,
             })?;
-        let tools_root = canonical_vapor_root.join("tools");
+        let tools_root = crate::VaporRootLayout::from_root(canonical_vapor_root.clone()).tools();
         ensure_managed_directory(&canonical_vapor_root, &tools_root)?;
         let staging_root = tools_root.join(".staging");
         ensure_managed_directory(&canonical_vapor_root, &staging_root)?;

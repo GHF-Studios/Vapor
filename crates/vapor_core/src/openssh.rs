@@ -28,7 +28,7 @@ const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_SIGNATURE_BYTES: u64 = 128;
 const MAX_ARCHIVE_ENTRIES: usize = 2_000;
 const MAX_UNPACKED_BYTES: u64 = 512 * 1024 * 1024;
-const INSTALL_PATH: &str = "tools/openssh";
+const INSTALL_PATH: &str = "openssh";
 
 /// A verified OpenSSH provider under Vapor root.
 #[derive(Debug, Clone)]
@@ -125,7 +125,9 @@ impl OpenSshProvider {
     /// Resolve explicit paths without inspecting host search paths.
     pub fn tools(&self) -> OpenSshTools {
         OpenSshTools::from_root(
-            self.vapor_root.join(INSTALL_PATH),
+            VaporRootLayout::from_root(self.vapor_root.clone())
+                .tools()
+                .join(INSTALL_PATH),
             self.windows,
             self.vapor_root.clone(),
         )

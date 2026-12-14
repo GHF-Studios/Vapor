@@ -57,7 +57,7 @@ pub fn configure_runtime_target_linker_env(
     vapor_root: &Path,
     target: &str,
 ) -> Result<(), CrossTargetToolchainError> {
-    let tools = vapor_root.join("tools");
+    let tools = crate::VaporRootLayout::from_root(vapor_root.to_path_buf()).tools();
     if target == "x86_64-unknown-linux-gnu" && cfg!(target_os = "linux") {
         if !cfg!(target_arch = "x86_64") || !linux_gnu_linker_installed_in(vapor_root) {
             return Err(CrossTargetToolchainError::IncompleteArchive {
@@ -192,7 +192,9 @@ pub fn linux_gnu_linker_installed_in(vapor_root: &Path) -> bool {
     } else {
         return false;
     };
-    let root = vapor_root.join("tools/zig");
+    let root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .tools()
+        .join("zig");
     let marker = match fs::read_to_string(root.join(TOOLCHAIN_MARKER)) {
         Ok(marker) => marker,
         Err(_) => return false,
@@ -343,7 +345,9 @@ fn zig_executable(root: &Path) -> PathBuf {
 }
 
 fn linux_wrapper_installed_at(vapor_root: &Path) -> bool {
-    let bin = vapor_root.join("tools/cross/bin");
+    let bin = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .tools()
+        .join("cross/bin");
     #[cfg(windows)]
     {
         return wrapper_matches(

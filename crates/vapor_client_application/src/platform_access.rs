@@ -182,7 +182,8 @@ impl PlatformAccess {
 
     /// Construct access operations for an already resolved Vapor root root.
     pub fn new(vapor_root: PathBuf) -> Result<Self, PlatformAccessError> {
-        let access_root = vapor_root.join("platform/ssh-access");
+        let access_root =
+            vapor_core::VaporRootLayout::from_root(vapor_root.clone()).platform_ssh_access();
         Self::new_with_roots(vapor_root, access_root)
     }
 

@@ -397,11 +397,12 @@ pub fn clean_development_cache(
     let build_host = host_rust_target();
     let host_cache_root = vapor_core::cargo::cargo_host_targets_root(&vapor_root, &build_host)
         .map_err(|error| error.to_string())?;
-    let legacy_abbreviated_host_cache_root = vapor_root.join("targets").join(
+    let root_layout = vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf());
+    let legacy_abbreviated_host_cache_root = root_layout.cargo_targets().join(
         vapor_core::target::cargo_cache_component(&build_host)
             .ok_or_else(|| format!("unsupported Cargo build host `{build_host}`"))?,
     );
-    let legacy_host_cache_root = vapor_root.join("cache/build").join(&build_host);
+    let legacy_host_cache_root = root_layout.build_cache().join(&build_host);
     ensure_real_directory_chain(&vapor_root, &host_cache_root)?;
     let total = projects.len();
     for (index, project) in projects.iter().enumerate() {

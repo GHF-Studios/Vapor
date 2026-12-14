@@ -33,7 +33,11 @@ pub fn executable_for_installation(installation: &InstallationPaths) -> Result<P
     } else {
         vec!["steamcmd", "steamcmd.sh"]
     };
-    let roots = [vapor_root.join("tools/steamcmd")];
+    let roots = [
+        vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf())
+            .tools()
+            .join("steamcmd"),
+    ];
     let names = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
     vapor_core::managed_tool::find_executable_in_roots(roots, &names)
         .ok_or_else(|| "SteamCMD is not installed in Vapor root".to_owned())
