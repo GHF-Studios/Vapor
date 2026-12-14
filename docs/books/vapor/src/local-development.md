@@ -73,7 +73,9 @@ confirmation. A Workshop content release is another separate operation tied to
 the selected content artifact. Local success never implies that either remote
 publication happened.
 
-For scripts and automation, use the Vapor Shell grammar or a checked-in
-`resources/vapor/vapor-scripts/NAME.vapor` script. That keeps automation on the
-same typed operation path as an interactive session.
+For application startup automation, use a checked-in
+`resources/vapor/vapor-scripts/NAME.vapor` script. Repository build, test, and
+packaging operations belong in `tasks/NAME.vapor` and run with
+`vapor task run NAME --workspace PATH`. Both use the Vapor Shell grammar, so
+automation follows the same typed operation path as an interactive session.
 
