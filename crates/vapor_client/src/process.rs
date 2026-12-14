@@ -53,6 +53,7 @@ pub enum ClientError {
     ServiceStartupExited {
         code: Option<i32>,
         lines: Vec<String>,
+        connection_error: String,
     },
     Timeout(&'static str),
     ServiceStartupTimeout(Vec<String>),
@@ -72,10 +73,14 @@ impl std::fmt::Display for ClientError {
                 formatter,
                 "Vapor Client service exited unexpectedly ({code:?})"
             ),
-            Self::ServiceStartupExited { code, lines } => {
+            Self::ServiceStartupExited {
+                code,
+                lines,
+                connection_error,
+            } => {
                 write!(
                     formatter,
-                    "Vapor Client service exited during shared service startup ({code:?})"
+                    "Vapor Client service exited during shared service startup ({code:?}); last endpoint connection error: {connection_error}"
                 )?;
                 if !lines.is_empty() {
                     write!(formatter, "; recent service output: {}", lines.join(" | "))?;
@@ -696,7 +701,7 @@ fn ensure_service_with_timeout(
                     other => other,
                 });
             }
-            Err(_) => {
+            Err(connection_error) => {
                 if let Some(child) = spawned_service.as_mut()
                     && let Some(status) = child
                         .child
@@ -705,7 +710,11 @@ fn ensure_service_with_timeout(
                         .try_wait()
                         .map_err(|error| ClientError::Io(error.to_string()))?
                 {
-                    let error = startup_exit_error(status.code(), &child.log_path);
+                    let error = startup_exit_error(
+                        status.code(),
+                        &child.log_path,
+                        connection_error.to_string(),
+                    );
                     return Err(error);
                 }
                 thread::sleep(CONNECT_RETRY);
@@ -882,10 +891,11 @@ fn startup_diagnostics(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn startup_exit_error(code: Option<i32>, log_path: &Path) -> ClientError {
+fn startup_exit_error(code: Option<i32>, log_path: &Path, connection_error: String) -> ClientError {
     ClientError::ServiceStartupExited {
         code,
         lines: startup_diagnostics(log_path),
+        connection_error,
     }
 }
 
@@ -1216,12 +1226,21 @@ mod tests {
         fs::write(&path, "shared service listening for local clients\n")
             .expect("write service log");
 
-        let error = super::startup_exit_error(Some(0), &path);
+        let error = super::startup_exit_error(
+            Some(0),
+            &path,
+            "permission denied while connecting to the named pipe".to_owned(),
+        );
 
         assert!(matches!(
             error,
-            ClientError::ServiceStartupExited { code: Some(0), ref lines }
+            ClientError::ServiceStartupExited {
+                code: Some(0),
+                ref lines,
+                ref connection_error,
+            }
                 if lines == &["shared service listening for local clients"]
+                    && connection_error == "permission denied while connecting to the named pipe"
         ));
         let _ = fs::remove_file(path);
     }
