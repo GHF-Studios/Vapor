@@ -16,7 +16,6 @@ use vapor_telemetry::{
     TELEMETRY_ADDR_ENV, TELEMETRY_SESSION_ENV, TelemetryBroker, TelemetryPayload,
 };
 
-const SESSION_ROOT: &str = "development/sessions";
 const ACTIVE_SESSION_FILE: &str = "active.json";
 const SESSION_FILE: &str = "session.json";
 const EVENTS_FILE: &str = "events.ndjson";
@@ -51,7 +50,8 @@ impl DevelopmentSession {
         configuration: &str,
         profiling: bool,
     ) -> Result<Self, DevelopmentRunError> {
-        let root = toolchain.data_root.join(SESSION_ROOT);
+        let root =
+            crate::VaporRootLayout::from_root(toolchain.data_root.clone()).development_sessions();
         fs::create_dir_all(&root).map_err(|source| DevelopmentRunError::Io {
             path: root.clone(),
             source,
@@ -139,9 +139,8 @@ impl DevelopmentSession {
 pub fn active_development_session() -> Result<Option<ActiveDevelopmentSession>, DevelopmentRunError>
 {
     let installation = VaporInstallation::discover().map_err(DevelopmentRunError::Installation)?;
-    let path = installation
-        .vapor_root()
-        .join(SESSION_ROOT)
+    let path = crate::VaporRootLayout::from_root(installation.vapor_root())
+        .development_sessions()
         .join(ACTIVE_SESSION_FILE);
 
     let source = match fs::read_to_string(&path) {
@@ -160,7 +159,7 @@ pub fn active_development_session() -> Result<Option<ActiveDevelopmentSession>, 
 /// Persistent Development Session history, newest first.
 pub fn development_sessions() -> Result<Vec<ActiveDevelopmentSession>, DevelopmentRunError> {
     let installation = VaporInstallation::discover().map_err(DevelopmentRunError::Installation)?;
-    let root = installation.vapor_root().join(SESSION_ROOT);
+    let root = crate::VaporRootLayout::from_root(installation.vapor_root()).development_sessions();
 
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,

@@ -511,6 +511,10 @@ impl VaporRootLayout {
         self.root.join("steam")
     }
 
+    pub fn development_sessions(&self) -> PathBuf {
+        self.root.join("development/sessions")
+    }
+
     pub fn cargo_home(&self) -> PathBuf {
         self.root.join("tools/cargo/home")
     }
@@ -1486,6 +1490,10 @@ mod vapor_root_path_tests {
         );
         assert_eq!(layout.staging(), PathBuf::from("/mnt/Vapor/staging"));
         assert_eq!(layout.steam_home(), PathBuf::from("/mnt/Vapor/steam"));
+        assert_eq!(
+            layout.development_sessions(),
+            PathBuf::from("/mnt/Vapor/development/sessions")
+        );
         assert_eq!(
             layout.vapor_scripts(),
             PathBuf::from("/mnt/Vapor/resources/vapor/vapor-scripts")
