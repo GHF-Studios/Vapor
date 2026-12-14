@@ -71,6 +71,7 @@ pub fn run_local_service(
     let listener = vapor_client::local_socket::bind(&endpoint)
         .map_err(|error| format!("could not claim the Vapor Client service endpoint: {error}"))?;
     drop(lock);
+    eprintln!("shared service listening for local clients");
 
     serve_local(listener, bootstrap, host_context)
 }
@@ -128,6 +129,7 @@ fn serve_local(
                 }
                 let client_id = next_client_id;
                 next_client_id = next_client_id.saturating_add(1);
+                eprintln!("local client {client_id} connected");
                 let (reader, writer) = stream.split();
                 let (outbound, outbound_receiver) =
                     client_outbound_channel(MAX_PENDING_CLIENT_FRAMES, MAX_PENDING_CLIENT_BYTES);
@@ -175,6 +177,7 @@ fn serve_local(
                 if !clients.contains_key(&client_id) || authenticated.contains(&client_id) {
                     continue;
                 }
+                eprintln!("local client {client_id} negotiated protocol {protocol_version}");
                 send_to_client(
                     &mut clients,
                     &mut authenticated,
@@ -315,6 +318,10 @@ fn serve_local(
                 } else {
                     session.dispatch(request)
                 };
+                eprintln!(
+                    "local client {client_id} request {:?}: {:?}, operation {:?}",
+                    response.request_id, response.kind, response.operation_id
+                );
                 if response.kind == vapor_client_protocol::ClientResponseKind::Applied
                     && let Some(enabled) = telemetry_subscription
                 {
@@ -407,6 +414,7 @@ fn serve_local(
                 );
             }
             Ok(LocalInput::Disconnected(client_id)) => {
+                eprintln!("local client {client_id} disconnected");
                 stop_language_server(&mut language_servers, client_id);
                 disconnect_client(
                     &mut clients,
@@ -515,6 +523,9 @@ fn serve_local(
         if clients.is_empty() && !has_active_operation {
             let idle = idle_since.get_or_insert_with(Instant::now);
             if should_stop_when_idle(clients.is_empty(), has_active_operation, idle.elapsed()) {
+                eprintln!(
+                    "shared service stopping after idle grace; no clients or active operations"
+                );
                 return Ok(());
             }
         } else {
