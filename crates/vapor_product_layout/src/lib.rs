@@ -529,6 +529,11 @@ impl VaporRootLayout {
         self.root.join("content")
     }
 
+    /// Generated Vapor documentation published locally from the selected root.
+    pub fn documentation(&self) -> PathBuf {
+        self.root.join("docs")
+    }
+
     pub fn state(&self) -> Result<PathBuf, ProductLayoutError> {
         state_root_for(&self.root)
     }
@@ -675,6 +680,7 @@ fn initialize_root_skeleton(root: &Path) -> Result<(), ProductLayoutError> {
         "output",
         "config",
         "content",
+        "docs",
         "logs",
         "tmp",
     ] {
@@ -1370,6 +1376,7 @@ mod vapor_root_path_tests {
         assert_eq!(layout.cache(), PathBuf::from("/mnt/Vapor/cache"));
         assert_eq!(layout.config(), PathBuf::from("/mnt/Vapor/config"));
         assert_eq!(layout.content(), PathBuf::from("/mnt/Vapor/content"));
+        assert_eq!(layout.documentation(), PathBuf::from("/mnt/Vapor/docs"));
         assert_eq!(layout.data(), PathBuf::from("/mnt/Vapor/data"));
         assert_eq!(layout.keys(), PathBuf::from("/mnt/Vapor/keys"));
         assert_eq!(layout.logs(), PathBuf::from("/mnt/Vapor/logs"));
@@ -1752,6 +1759,7 @@ mod explicit_vapor_root_tests {
             "output",
             "config",
             "content",
+            "docs",
             "data/state",
             "logs",
             "tmp",

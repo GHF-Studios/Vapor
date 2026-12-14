@@ -16,7 +16,8 @@ use std::{
 pub fn build(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result<PathBuf, String> {
     let cargo = ApplicationCargo::discover(paths)?;
     let vapor_root = paths.installation().vapor_root();
-    let docs_root = vapor_root.join("docs");
+    let docs_root =
+        vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).documentation();
     ensure_contained(vapor_root, &docs_root)?;
     fs::create_dir_all(vapor_root).map_err(|error| error.to_string())?;
     let staged_docs = TemporaryDirectory::create(vapor_root, "docs-staging")?;
