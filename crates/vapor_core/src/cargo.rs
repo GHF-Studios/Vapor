@@ -43,9 +43,10 @@ pub fn stable_workspace_project_id(
         .collect())
 }
 
-/// Resolve the compact Cargo target root for one supported build host and
-/// runtime target. Exact triples remain part of the compatibility identity;
-/// Cargo creates its own target-triple subdirectories beneath this root.
+/// Resolve the shared Cargo target parent for one supported build host.
+/// `runtime_target` is validated but deliberately does not add another Vapor
+/// directory: the workspace target root is shared, and Cargo owns its
+/// explicit target-triple/profile layout beneath it.
 pub fn cargo_snapshot_parent(
     vapor_root: &Path,
     build_host: &str,
@@ -263,7 +264,9 @@ pub fn core_cargo_target_dir(
     Ok(cargo_snapshot_parent(vapor_root, build_host, runtime_target)?.join("core"))
 }
 
-/// Resolve one isolated Cargo target root within the shared snapshot parent.
+/// Resolve one isolated workspace Cargo target root within the shared snapshot
+/// parent. The root is shared across runtime targets and Cargo profiles; Cargo
+/// owns those dimensions beneath it.
 pub fn workspace_cargo_target_dir(
     vapor_root: &Path,
     build_host: &str,
@@ -1091,6 +1094,17 @@ mod tests {
             workspace_cargo_target_dir(vapor_root, windows_host, windows_runtime, &project_id)
                 .unwrap(),
             Path::new(&format!("/vapor-user-data/targets/windows/{project_id}"))
+        );
+        assert_eq!(
+            workspace_cargo_target_dir(
+                vapor_root,
+                windows_host,
+                crate::target::LINUX_GNU_TARGET,
+                &project_id
+            )
+            .unwrap(),
+            Path::new(&format!("/vapor-user-data/targets/windows/{project_id}")),
+            "cross-target builds reuse the workspace root; Cargo separates target triples"
         );
         assert_eq!(
             cargo_host_targets_root(vapor_root, windows_host).unwrap(),
