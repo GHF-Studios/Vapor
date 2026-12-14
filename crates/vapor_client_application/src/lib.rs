@@ -71,8 +71,8 @@ pub use publishing::{
     stage_workshop_preview, validate_application_release_request,
 };
 pub use tasks::{
-    WorkspaceTask, WorkspaceTaskStep, WorkspaceTaskTargets, parse_workspace_task,
-    run_workspace_task_with_context,
+    WorkspaceTask, WorkspaceTaskCatalogEntry, WorkspaceTaskStep, WorkspaceTaskTargets,
+    list_workspace_tasks, parse_workspace_task, run_workspace_task_with_context,
 };
 pub use vapor_client_domain::can_auto_install_library_item;
 

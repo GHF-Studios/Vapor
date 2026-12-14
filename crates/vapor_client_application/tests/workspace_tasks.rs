@@ -1,4 +1,49 @@
-use vapor_client_application::{WorkspaceTaskStep, parse_workspace_task};
+use vapor_client_application::{WorkspaceTaskStep, list_workspace_tasks, parse_workspace_task};
+
+#[test]
+fn shared_task_catalog_lists_sorted_recipes_and_reports_invalid_recipes() {
+    let root = std::env::temp_dir().join(format!("vapor-task-catalog-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let tasks = root.join("tasks");
+    std::fs::create_dir_all(tasks.join("nested")).unwrap();
+    std::fs::write(tasks.join("zeta.vapor"), "sdk --workspace . check\n").unwrap();
+    std::fs::write(tasks.join("alpha.vapor"), "sdk --workspace . fmt\n").unwrap();
+    std::fs::write(tasks.join("broken.vapor"), "sh -c 'not allowed'\n").unwrap();
+    std::fs::write(tasks.join("notes.md"), "not a task\n").unwrap();
+    std::fs::write(
+        tasks.join("nested/hidden.vapor"),
+        "sdk --workspace . test\n",
+    )
+    .unwrap();
+
+    let catalog = list_workspace_tasks(&root).unwrap();
+
+    assert_eq!(
+        catalog
+            .iter()
+            .map(|task| task.name.as_str())
+            .collect::<Vec<_>>(),
+        ["alpha", "broken", "zeta"]
+    );
+    assert!(catalog[0].summary.is_ok());
+    assert!(
+        catalog[1]
+            .summary
+            .as_ref()
+            .is_err_and(|error| error.contains("unsupported task step"))
+    );
+    assert!(catalog[2].summary.is_ok());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn task_catalog_is_empty_when_a_workspace_has_no_task_directory() {
+    let root =
+        std::env::temp_dir().join(format!("vapor-task-catalog-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+
+    assert!(list_workspace_tasks(&root).unwrap().is_empty());
+}
 
 #[test]
 fn release_task_parses_to_shared_build_and_stage_steps() {

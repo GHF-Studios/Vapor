@@ -1,13 +1,83 @@
 //! Repository-authored task recipes interpreted by Vapor's shared application layer.
 
 use crate::publishing::run_workspace_tool_with_context;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    fs,
+    path::{Component, Path, PathBuf},
+};
 use vapor_client_domain::{WorkspaceProjectSelection, WorkspaceToolOperation};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceTask {
     pub name: String,
     pub steps: Vec<WorkspaceTaskStep>,
+}
+
+/// A repository recipe listed for CLI and GUI surfaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceTaskCatalogEntry {
+    pub name: String,
+    /// Validated preview text, or the recipe's validation/read error.
+    pub summary: Result<String, String>,
+}
+
+/// Discover top-level `tasks/*.vapor` recipes and validate each one through
+/// Vapor's shared task grammar before presenting it to a user.
+pub fn list_workspace_tasks(root: &Path) -> Result<Vec<WorkspaceTaskCatalogEntry>, String> {
+    let task_directory = root.join("tasks");
+    let entries = match fs::read_dir(&task_directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(format!(
+                "could not list repository tasks in '{}': {error}",
+                task_directory.display()
+            ));
+        }
+    };
+    let mut tasks = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            format!(
+                "could not read repository task entry in '{}': {error}",
+                task_directory.display()
+            )
+        })?;
+        let path = entry.path();
+        if !entry
+            .file_type()
+            .map_err(|error| {
+                format!(
+                    "could not inspect repository task '{}': {error}",
+                    path.display()
+                )
+            })?
+            .is_file()
+            || !path
+                .extension()
+                .is_some_and(|extension| extension == "vapor")
+        {
+            continue;
+        }
+        let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        let summary = fs::read_to_string(&path)
+            .map_err(|error| {
+                format!(
+                    "could not read repository task '{}': {error}",
+                    path.display()
+                )
+            })
+            .and_then(|source| parse_workspace_task(name, &source))
+            .map(|task| task.preview_summary());
+        tasks.push(WorkspaceTaskCatalogEntry {
+            name: name.to_owned(),
+            summary,
+        });
+    }
+    tasks.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(tasks)
 }
 
 impl WorkspaceTask {
