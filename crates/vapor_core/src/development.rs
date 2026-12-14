@@ -353,7 +353,7 @@ fn build_workspace_deployment_inputs_with_authority(
                 &project.cargo_target_id,
             )
             .map_err(|source| DevelopmentError::Io {
-                path: toolchain.data_root.join("cache/build-locks"),
+                path: crate::VaporRootLayout::from_root(toolchain.data_root.clone()).build_locks(),
                 source,
             })
         })
@@ -562,7 +562,7 @@ fn run_project_operation_for_target(
         &project.cargo_target_id,
     )
     .map_err(|source| DevelopmentError::Io {
-        path: toolchain.data_root.join("cache/build-locks"),
+        path: crate::VaporRootLayout::from_root(toolchain.data_root.clone()).build_locks(),
         source,
     })?;
 
@@ -772,7 +772,7 @@ pub fn build_workspace_deployment_authority(
         &compiler_wrapper_target.project.cargo_target_id,
     )
     .map_err(|source| DevelopmentError::Io {
-        path: toolchain.data_root.join("cache/build-locks"),
+        path: crate::VaporRootLayout::from_root(toolchain.data_root.clone()).build_locks(),
         source,
     })?;
     build_binary(&toolchain, &compiler_wrapper_target, "vapor-cc")?;
@@ -808,7 +808,7 @@ pub fn build_workspace_deployment_authority(
         &vapor_target.project.cargo_target_id,
     )
     .map_err(|source| DevelopmentError::Io {
-        path: toolchain.data_root.join("cache/build-locks"),
+        path: crate::VaporRootLayout::from_root(toolchain.data_root.clone()).build_locks(),
         source,
     })?;
     build_binary(&toolchain, &vapor_target, "vapor")?;

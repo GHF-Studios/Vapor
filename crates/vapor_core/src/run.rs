@@ -278,7 +278,7 @@ fn run_workspace_configuration_with_callbacks(
         &project.cargo_target_id,
     )
     .map_err(|source| DevelopmentRunError::Io {
-        path: toolchain.data_root.join("cache/build-locks"),
+        path: crate::VaporRootLayout::from_root(toolchain.data_root.clone()).build_locks(),
         source,
     })?;
 

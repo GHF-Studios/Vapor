@@ -66,9 +66,9 @@ fn download_items(
         return Err("Steam provider staging ID is invalid".to_owned());
     }
     let installation = VaporInstallation::discover().map_err(|error| error.to_string())?;
-    let stage_root = installation
-        .vapor_root()
-        .join("cache/steam-workshop")
+    let stage_root = vapor_core::VaporRootLayout::from_root(installation.vapor_root())
+        .cache()
+        .join("steam-workshop")
         .join(stage_id);
     fs::create_dir_all(stage_root.parent().expect("stage root has parent"))
         .map_err(|error| format!("could not create Vapor Workshop staging root: {error}"))?;

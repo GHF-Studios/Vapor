@@ -66,9 +66,10 @@ fn rustup_command_with_root(
             "CARGO_HOME",
             crate::managed_process::external_process_path(cargo_home),
         );
+    let temporary = crate::VaporRootLayout::from_root(data_root.to_path_buf()).temporary();
     crate::managed_process::configure_vapor_temp_directory(&mut command, data_root).map_err(
         |source| ToolchainError::Io {
-            path: data_root.join("tmp"),
+            path: temporary,
             source,
         },
     )?;
@@ -111,10 +112,14 @@ impl RustToolchainCommandEnvironment {
         }
     }
 
+    fn temporary_directory(&self) -> PathBuf {
+        crate::VaporRootLayout::from_root(self.data_root.clone()).temporary()
+    }
+
     /// Ensure the selected root's temporary directory exists and is not a
     /// symlink that redirects compiler output outside Vapor.
     pub fn ensure_temporary_directory(&self) -> io::Result<PathBuf> {
-        let path = self.data_root.join("tmp");
+        let path = self.temporary_directory();
         match fs::symlink_metadata(&path) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
                 Err(io::Error::new(
@@ -157,7 +162,7 @@ impl RustToolchainCommandEnvironment {
         let target_directory =
             crate::cargo::core_cargo_target_dir(&self.data_root, host_target, runtime_target)
                 .expect("managed Cargo host and runtime target form a safe build-cache path");
-        let temporary = self.data_root.join("tmp");
+        let temporary = self.temporary_directory();
         command
             .env(
                 crate::VAPOR_HOME_ENV,
@@ -605,7 +610,7 @@ impl ManagedToolchain {
             environment
                 .ensure_temporary_directory()
                 .map_err(|source| ToolchainError::Io {
-                    path: self.data_root.join("tmp"),
+                    path: crate::VaporRootLayout::from_root(self.data_root.clone()).temporary(),
                     source,
                 })?;
         environment.apply_to(&mut command);
@@ -687,7 +692,7 @@ impl ManagedToolchain {
                 .env("CARGO_HOME", &self.cargo_home);
             crate::managed_process::configure_vapor_temp_directory(&mut install, &self.data_root)
                 .map_err(|source| ToolchainError::Io {
-                path: self.data_root.join("tmp"),
+                path: crate::VaporRootLayout::from_root(self.data_root.clone()).temporary(),
                 source,
             })?;
             let mut failure_output = String::new();

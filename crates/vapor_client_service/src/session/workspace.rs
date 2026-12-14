@@ -908,12 +908,12 @@ fn execute_workspace_operation(
 }
 
 pub(super) fn is_isolated_fixture_workspace(root: &Path) -> bool {
-    let selected_temp = vapor_core::product_layout::vapor_root().map(|root| root.join("tmp"));
+    let selected_temp = vapor_core::VaporRootLayout::discover().map(|layout| layout.temporary());
     is_isolated_fixture_workspace_under(root, selected_temp.as_deref(), &std::env::temp_dir())
 }
 
 pub(super) fn is_isolated_fixture_workspace_request(root: &Path) -> bool {
-    let selected_temp = vapor_core::product_layout::vapor_root().map(|root| root.join("tmp"));
+    let selected_temp = vapor_core::VaporRootLayout::discover().map(|layout| layout.temporary());
     is_isolated_fixture_workspace_request_under(
         root,
         selected_temp.as_deref(),

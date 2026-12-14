@@ -3468,8 +3468,8 @@ impl Drop for SnapshotSpoolGuard {
 }
 
 fn snapshot_activation_directory(vapor_root: &Path, build_host: &str) -> PathBuf {
-    vapor_root
-        .join("cache/build-locks")
+    crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .build_locks()
         .join(build_host)
         .join("activations")
 }
