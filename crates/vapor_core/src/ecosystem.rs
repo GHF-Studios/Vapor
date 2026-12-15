@@ -44,7 +44,7 @@ struct BootstrapDocument {
 
 #[derive(Debug, Deserialize)]
 struct BootstrapEcosystem {
-    id: String,
+    reference: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -229,7 +229,7 @@ fn load_bootstrap_file(path: &Path) -> Result<Option<EcosystemBootstrap>, Ecosys
         return Ok(None);
     };
 
-    split_ecosystem_id(&ecosystem.id)?;
+    split_ecosystem_id(&ecosystem.reference)?;
 
     if registry.endpoint.trim().is_empty() {
         return Err(EcosystemError::InvalidBootstrap {
@@ -239,7 +239,7 @@ fn load_bootstrap_file(path: &Path) -> Result<Option<EcosystemBootstrap>, Ecosys
     }
 
     Ok(Some(EcosystemBootstrap {
-        ecosystem_id: ecosystem.id,
+        ecosystem_id: ecosystem.reference,
         registry_endpoint: registry.endpoint,
     }))
 }
@@ -621,7 +621,7 @@ impl fmt::Display for EcosystemError {
             Self::IncompleteBootstrap { path } => {
                 write!(
                     formatter,
-                    "ecosystem bootstrap `{}` does not declare ecosystem and Registry identity",
+                    "ecosystem bootstrap `{}` does not declare an ecosystem reference and Registry endpoint",
                     path.display()
                 )
             }
@@ -773,3 +773,41 @@ impl fmt::Display for EcosystemError {
 }
 
 impl std::error::Error for EcosystemError {}
+
+#[cfg(test)]
+mod tests {
+    use super::load_bootstrap_file;
+    use std::fs;
+
+    #[test]
+    fn ecosystem_bootstrap_reads_ecosystem_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Vapor-Standalone.toml");
+        fs::write(
+            &path,
+            "schema = 1\n\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",
+        )
+        .unwrap();
+
+        let bootstrap = load_bootstrap_file(&path).unwrap().unwrap();
+
+        assert_eq!(bootstrap.ecosystem_id, "ghf-studios/vapor");
+        assert_eq!(
+            bootstrap.registry_endpoint,
+            "https://vapor.example/api/registry"
+        );
+    }
+
+    #[test]
+    fn ecosystem_bootstrap_rejects_declaration_side_id_field() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("Vapor-Standalone.toml");
+        fs::write(
+            &path,
+            "schema = 1\n\n[ecosystem]\nid = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",
+        )
+        .unwrap();
+
+        assert!(load_bootstrap_file(&path).is_err());
+    }
+}
