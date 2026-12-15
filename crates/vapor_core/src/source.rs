@@ -440,8 +440,8 @@ pub fn migrate_source_home(
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_nanos();
-        let staging = root
-            .join("tmp")
+        let staging = crate::VaporRootLayout::from_root(root.to_path_buf())
+            .temporary()
             .join(format!(".source-home-{}-{nonce}", std::process::id()));
         fs::create_dir_all(staging.parent().expect("Vapor tmp has parent")).map_err(|source| {
             SourceError::Io {

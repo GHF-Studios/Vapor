@@ -5,7 +5,7 @@
 //! requirement; external providers must be selected deliberately by a
 //! tool-specific API and cannot satisfy clean setup, release, or CI readiness.
 
-use crate::{HostCapability, HostEnvironment};
+use crate::{HostCapability, HostEnvironment, VaporRootLayout};
 use reqwest::StatusCode;
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -444,8 +444,8 @@ impl ManagedToolRequest {
     }
 
     pub fn install_root(&self, vapor_root: &Path, environment: &HostEnvironment) -> PathBuf {
-        vapor_root
-            .join("tools")
+        VaporRootLayout::from_root(vapor_root.to_path_buf())
+            .tools()
             .join(&self.name)
             .join(&self.version)
             .join(environment.target.triple())

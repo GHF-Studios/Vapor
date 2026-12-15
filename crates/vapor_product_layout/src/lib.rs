@@ -539,6 +539,14 @@ impl VaporRootLayout {
         self.cache().join("build")
     }
 
+    pub fn build_snapshots(&self) -> PathBuf {
+        self.cache().join("build-snapshots")
+    }
+
+    pub fn local_build_snapshot_candidates(&self) -> PathBuf {
+        self.build_snapshots().join("candidates/local")
+    }
+
     pub fn build_locks(&self) -> PathBuf {
         self.cache().join("build-locks")
     }
@@ -1438,6 +1446,14 @@ mod vapor_root_path_tests {
         assert_eq!(layout.applications(), PathBuf::from("/mnt/Vapor/apps"));
         assert_eq!(layout.bin(), PathBuf::from("/mnt/Vapor/bin"));
         assert_eq!(layout.cache(), PathBuf::from("/mnt/Vapor/cache"));
+        assert_eq!(
+            layout.build_snapshots(),
+            PathBuf::from("/mnt/Vapor/cache/build-snapshots")
+        );
+        assert_eq!(
+            layout.local_build_snapshot_candidates(),
+            PathBuf::from("/mnt/Vapor/cache/build-snapshots/candidates/local")
+        );
         assert_eq!(
             layout.build_locks(),
             PathBuf::from("/mnt/Vapor/cache/build-locks")

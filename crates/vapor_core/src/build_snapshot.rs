@@ -2028,8 +2028,8 @@ fn local_snapshot_candidate_directory(
             )));
         }
     }
-    Ok(vapor_root
-        .join("cache/build-snapshots/candidates/local")
+    Ok(crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .local_build_snapshot_candidates()
         .join(build_host)
         .join(target))
 }
