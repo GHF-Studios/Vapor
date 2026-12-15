@@ -513,6 +513,9 @@ fn promote_workspace_build(
             })?);
     promote_file(&build.launch_script, &launch_script)?;
 
+    crate::standalone_manifests::advance_local_instance_receipt(&build.installation_root)
+        .map_err(DevelopmentError::Workspace)?;
+
     Ok(EcosystemDeploymentReport {
         installation_root: build.installation_root,
         binaries,

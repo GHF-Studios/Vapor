@@ -2,7 +2,7 @@
 
 use crate::{
     discovery::{EnvironmentPaths, InstallationPaths},
-    distribution::{self, DistributionManifest, StageOptions, SteamDepotKind},
+    distribution::{self, DistributionManifest, StageOptions, SteamDepotKind, SteamProductKind},
     manifest,
 };
 use std::{
@@ -280,6 +280,46 @@ pub fn smoke(
     let common = stage
         .depot(SteamDepotKind::Common)
         .ok_or_else(|| "staged application has no common depot".to_owned())?;
+    if manifest.application().product() == SteamProductKind::Packagepack {
+        let manifest_path = common.root().join(manifest::PACKAGEPACK_FILE_NAME);
+        let source = fs::read_to_string(&manifest_path).map_err(|error| {
+            format!(
+                "failed to read staged Packagepack manifest '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+        let parsed: toml::Value = toml::from_str(&source).map_err(|error| {
+            format!(
+                "failed to parse staged Packagepack manifest '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+        let binaries = parsed
+            .get("packagepack")
+            .and_then(|packagepack| packagepack.get("binaries"))
+            .and_then(toml::Value::as_array)
+            .ok_or("staged Packagepack manifest has no packagepack.binaries list")?
+            .iter()
+            .map(|binary| {
+                binary
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "staged Packagepack binary names must be strings".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let depot_roots = stage
+            .depots()
+            .iter()
+            .map(|depot| (depot.kind(), depot.root().to_path_buf()))
+            .collect::<Vec<_>>();
+        return smoke_standalone_packagepack_payload(
+            common.root(),
+            &depot_roots,
+            &binaries,
+            options.runtime_targets(),
+        );
+    }
+
     let path = common.root().join(manifest::APP_FILE_NAME);
     if !path.exists() {
         return Err(format!(
@@ -435,6 +475,48 @@ pub fn smoke(
     }
     Ok(())
 }
+fn smoke_standalone_packagepack_payload(
+    common: &Path,
+    depots: &[(SteamDepotKind, PathBuf)],
+    binaries: &[String],
+    targets: &[String],
+) -> Result<(), String> {
+    if !common.join(manifest::PACKAGEPACK_FILE_NAME).is_file() {
+        return Err(format!(
+            "staged common depot has no {}",
+            manifest::PACKAGEPACK_FILE_NAME
+        ));
+    }
+    if binaries.is_empty() {
+        return Err("staged Packagepack declares no launch binaries".to_owned());
+    }
+    for binary in binaries {
+        let path = Path::new(binary);
+        if path.file_name().and_then(|name| name.to_str()) != Some(binary.as_str()) {
+            return Err(format!("Packagepack binary must be a basename: {binary}"));
+        }
+    }
+    for target in targets {
+        let kind = SteamDepotKind::for_runtime_target(target)?;
+        let root = depots
+            .iter()
+            .find_map(|(depot_kind, root)| (*depot_kind == kind).then_some(root))
+            .ok_or_else(|| format!("staged application has no {} depot", kind.label()))?;
+        for binary in binaries {
+            let name = if kind == SteamDepotKind::Windows {
+                format!("{binary}.exe")
+            } else {
+                binary.clone()
+            };
+            require_file(
+                root.join(name),
+                "staged Packagepack depot is missing a declared launch binary",
+            )?;
+        }
+    }
+    Ok(())
+}
+
 fn write_build_script(
     paths: &EnvironmentPaths,
     manifest: &DistributionManifest,
@@ -556,6 +638,41 @@ mod tests {
             "vapor-steam-fingerprint-{label}-{}-{unique}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn standalone_packagepack_smoke_requires_the_declared_binary_for_each_target() {
+        use super::{SteamDepotKind, smoke_standalone_packagepack_payload};
+        use std::fs;
+
+        let root = temporary_root("packagepack-smoke");
+        let common = root.join("common");
+        let linux = root.join("linux");
+        let windows = root.join("windows");
+        fs::create_dir_all(&common).unwrap();
+        fs::create_dir_all(&linux).unwrap();
+        fs::create_dir_all(&windows).unwrap();
+        fs::write(common.join("Packagepack.vapor.toml"), "manifest").unwrap();
+        fs::write(linux.join("loo-cast-packagepack"), "linux").unwrap();
+        fs::write(windows.join("loo-cast-packagepack.exe"), "windows").unwrap();
+        let depots = [
+            (SteamDepotKind::Linux, linux.clone()),
+            (SteamDepotKind::Windows, windows.clone()),
+        ];
+        let binaries = ["loo-cast-packagepack".to_owned()];
+        let targets = [
+            "x86_64-unknown-linux-gnu".to_owned(),
+            "x86_64-pc-windows-gnullvm".to_owned(),
+        ];
+
+        assert!(
+            smoke_standalone_packagepack_payload(&common, &depots, &binaries, &targets).is_ok()
+        );
+        fs::remove_file(windows.join("loo-cast-packagepack.exe")).unwrap();
+        assert!(
+            smoke_standalone_packagepack_payload(&common, &depots, &binaries, &targets).is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -569,14 +569,32 @@ pub fn stage_with_options(
         }
     }
 
-    project_default_app_manifests(&depots, options.runtime_targets())?;
-    validate_default_app_payload(&depots, options.runtime_targets())?;
+    validate_application_payload(
+        manifest.application().product(),
+        &depots,
+        options.runtime_targets(),
+    )?;
 
     Ok(StageReport {
         root,
         depots,
         files,
     })
+}
+
+/// Only Vapor Runtime is itself a Vapor App with a default App payload.
+/// Standalone Steam Packagepacks are already complete at their declared depot
+/// paths and must not be forced into the App-root launch contract.
+fn validate_application_payload(
+    product: SteamProductKind,
+    depots: &[DepotStage],
+    targets: &[String],
+) -> Result<(), String> {
+    if product == SteamProductKind::VaporRuntime {
+        project_default_app_manifests(depots, targets)?;
+        validate_default_app_payload(depots, targets)?;
+    }
+    Ok(())
 }
 
 /// Workshop packages may include static Rust archives for creators. The
@@ -1022,6 +1040,37 @@ development-branch = "dev"
 product = "packagepack"
 "#;
         assert!(DistributionManifest::parse(old_shape, Path::new(FILE_NAME)).is_err());
+    }
+
+    #[test]
+    fn standalone_packagepack_depot_does_not_require_an_app_manifest() {
+        let root = std::env::temp_dir().join(format!(
+            "vapor-standalone-steam-depot-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("test")
+        ));
+        let common = root.join("common");
+        fs::create_dir_all(&common).unwrap();
+        fs::write(
+            common.join("Packagepack.vapor.toml"),
+            "schema = 1\n[packagepack]\nname = \"Loo Cast\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        let depots = [DepotStage {
+            kind: SteamDepotKind::Common,
+            root: common,
+        }];
+        let targets = ["x86_64-unknown-linux-gnu".to_owned()];
+
+        assert!(
+            super::validate_application_payload(
+                super::SteamProductKind::Packagepack,
+                &depots,
+                &targets,
+            )
+            .is_ok()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

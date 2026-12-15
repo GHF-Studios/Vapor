@@ -2,7 +2,7 @@
 //! versioned installed-instance receipt.
 
 use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 pub const PRODUCT_FILE_NAME: &str = "Product.vapor.toml";
 pub const RELEASE_FILE_NAME: &str = "Standalone-Release.vapor.toml";
@@ -283,6 +283,57 @@ pub fn read_bundle_manifests(root: &Path) -> Result<StandaloneBundleManifests, S
     })
 }
 
+/// Return the next local-only instance version, preserving the public version.
+/// Build metadata deliberately distinguishes a developer installation without
+/// implying that it is a release candidate or changing SemVer precedence.
+pub fn next_local_instance_version(current: &str) -> Result<String, String> {
+    let mut version = semver::Version::parse(current)
+        .map_err(|error| format!("invalid Vapor instance version '{current}': {error}"))?;
+    if !current.starts_with("0.5.0-pre-alpha-") {
+        return Err(format!("invalid Vapor instance version '{current}'"));
+    }
+    let current_number = version
+        .build
+        .as_str()
+        .strip_prefix("local.")
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or(0);
+    let next_number = current_number
+        .checked_add(1)
+        .ok_or_else(|| "local Vapor instance version counter is exhausted".to_owned())?;
+    let local_metadata = format!("local.{next_number}");
+    version.build = semver::BuildMetadata::new(&local_metadata)
+        .map_err(|error| format!("invalid local instance version metadata: {error}"))?;
+    Ok(version.to_string())
+}
+
+/// Increment and atomically replace the local App Instance receipt after a
+/// source deployment. Release archives keep their original public version.
+pub fn advance_local_instance_receipt(root: &Path) -> Result<String, String> {
+    let current = read_instance_receipt(root)?;
+    let release = read_release_inputs(root)?;
+    let version = next_local_instance_version(&current.version)?;
+    let rendered = render_instance_receipt(&release, &version, &current.target)?;
+    let path = root.join(INSTANCE_FILE_NAME);
+    let mut temporary = tempfile::NamedTempFile::new_in(root).map_err(|error| {
+        format!("failed to create a temporary local Vapor instance receipt: {error}")
+    })?;
+    temporary
+        .write_all(rendered.as_bytes())
+        .map_err(|error| format!("failed to write local Vapor instance receipt: {error}"))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| format!("failed to sync local Vapor instance receipt: {error}"))?;
+    temporary.persist(&path).map_err(|error| {
+        format!(
+            "failed to promote local Vapor instance receipt: {}",
+            error.error
+        )
+    })?;
+    Ok(version)
+}
+
 /// Read a generated Vapor instance receipt from a signed release payload.
 pub fn read_instance_receipt(root: &Path) -> Result<VaporInstanceReceipt, String> {
     let instance_path = root.join(INSTANCE_FILE_NAME);
@@ -378,4 +429,71 @@ fn has_duplicates(values: &[String]) -> bool {
         .iter()
         .enumerate()
         .any(|(index, value)| values[..index].contains(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::next_local_instance_version;
+
+    #[test]
+    fn local_deployment_advances_only_the_instance_receipt() {
+        use super::{INSTANCE_FILE_NAME, advance_local_instance_receipt, read_instance_receipt};
+        use std::fs;
+
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("Product.vapor.toml"),
+            "schema = 1\n[product]\nname = \"vapor\"\norganization = \"ghf-studios\"\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Standalone-Release.vapor.toml"),
+            "schema = 1\n[release]\nproduct = \"ghf-studios/vapor\"\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n[registry]\nendpoint = \"https://vapor.ghf-studios.site/api/registry\"\n[payload]\ntargets = [\"x86_64-unknown-linux-gnu\"]\ndirectories = [\"bin\", \"docs\", \"examples\", \"metadata\", \"resources\"]\n",
+        )
+        .unwrap();
+        fs::write(
+            root.path().join("Vapor-Home.toml"),
+            "schema = 1\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        )
+        .unwrap();
+        let release_manifest = root.path().join("Standalone-Release.vapor.toml");
+        let public_release_bytes = fs::read(&release_manifest).unwrap();
+        fs::write(
+            root.path().join(INSTANCE_FILE_NAME),
+            "schema = 1\n[instance]\nproduct = \"ghf-studios/vapor\"\nversion = \"0.5.0-pre-alpha-0.1.19\"\ntarget = \"x86_64-unknown-linux-gnu\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(
+            advance_local_instance_receipt(root.path()).unwrap(),
+            "0.5.0-pre-alpha-0.1.19+local.1"
+        );
+        assert_eq!(
+            advance_local_instance_receipt(root.path()).unwrap(),
+            "0.5.0-pre-alpha-0.1.19+local.2"
+        );
+        assert_eq!(
+            read_instance_receipt(root.path()).unwrap().target,
+            "x86_64-unknown-linux-gnu"
+        );
+        assert_eq!(
+            read_instance_receipt(root.path()).unwrap().version,
+            "0.5.0-pre-alpha-0.1.19+local.2"
+        );
+        assert_eq!(fs::read(release_manifest).unwrap(), public_release_bytes);
+    }
+
+    #[test]
+    fn local_instance_version_increments_without_changing_the_release_version() {
+        let first = next_local_instance_version("0.5.0-pre-alpha-0.1.19").unwrap();
+        assert_eq!(first, "0.5.0-pre-alpha-0.1.19+local.1");
+        assert_eq!(
+            next_local_instance_version(&first).unwrap(),
+            "0.5.0-pre-alpha-0.1.19+local.2"
+        );
+        assert_eq!(
+            next_local_instance_version("0.5.0-pre-alpha-0.1.20").unwrap(),
+            "0.5.0-pre-alpha-0.1.20+local.1"
+        );
+    }
 }
