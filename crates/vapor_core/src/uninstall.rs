@@ -1159,7 +1159,7 @@ fn remove_runtime_payload(installation: &VaporInstallation) -> Result<(), Uninst
 fn remove_machine_integration(
     installation: &VaporInstallation,
 ) -> Result<Vec<String>, UninstallError> {
-    let mut removed = Vec::new();
+    let mut removed = remove_standalone_machine_integration_at(&installation.vapor_root())?;
     if remove_stable_launcher_integration_for_root(&installation.root)? {
         removed.push("removed Vapor stable launcher and its PATH registration".to_owned());
     }
@@ -1353,6 +1353,9 @@ fn remove_managed_profile_blocks_under_root(
                     entry
                         .strip_prefix(&format!("export {VAPOR_HOME_ENV}="))
                         .is_some_and(|value| vapor_home_is_within(value, &canonical_root))
+                        || entry
+                            .strip_prefix("export VAPOR_ROOT=")
+                            .is_some_and(|value| vapor_home_is_within(value, &canonical_root))
                 });
                 if targets_product {
                     changed = true;
@@ -1424,7 +1427,7 @@ if ($null -ne $current) {
         $changed = $true
     }
 }
-foreach ($name in @('VAPOR_HOME', 'LOO_CAST_APP_ROOT')) {
+foreach ($name in @('VAPOR_HOME', 'VAPOR_ROOT', 'LOO_CAST_APP_ROOT')) {
     $value = [Environment]::GetEnvironmentVariable($name, 'User')
     if (Test-InVaporRoot $value) {
         [Environment]::SetEnvironmentVariable($name, $null, 'User')
@@ -2351,6 +2354,25 @@ mod tests {
 
         assert!(managed_profile_block_targets(&profile, primary));
         assert!(!managed_profile_block_targets(&profile, other));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_profile_cleanup_removes_the_selected_vapor_root_registration() {
+        let home = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let profile = home.path().join(".bashrc");
+        let original = format!(
+            "user setting\n{PROFILE_BLOCK_START}\nexport VAPOR_ROOT='{}'\nexport PATH=\"$VAPOR_ROOT/bin:$PATH\"\n{PROFILE_BLOCK_END}\nuser setting 2\n",
+            root.path().display()
+        );
+        fs::write(&profile, &original).unwrap();
+
+        assert!(super::remove_managed_profile_blocks_under_root(&profile, root.path()).unwrap());
+        assert_eq!(
+            fs::read_to_string(profile).unwrap(),
+            "user setting\nuser setting 2\n"
+        );
     }
 
     #[test]

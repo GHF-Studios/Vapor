@@ -194,9 +194,18 @@ pub fn deploy_client_locally() -> Result<LocalClientDeploymentOutcome, Developme
 }
 
 fn client_workspace() -> Result<VaporWorkspace, DevelopmentError> {
+    // An explicitly opened source is the user's current work context. Prefer
+    // it over a Superworkspace marker found beside the installed app, which
+    // may describe an older layout or a different checkout.
+    if let Ok(installation) = VaporInstallation::discover()
+        && let Ok(source) = resolve_source_context(&installation, None)
+        && let Ok(Some(workspace)) = client_workspace_candidate(&source.root)
+    {
+        return Ok(workspace);
+    }
+
     if let Ok(workspace) = VaporWorkspace::discover()
-        && workspace.manifest.workspace.organization == CLIENT_WORKSPACE_ORGANIZATION
-        && workspace.manifest.workspace.name == CLIENT_WORKSPACE_NAME
+        && is_vapor_client_workspace(&workspace)
     {
         return Ok(workspace);
     }
@@ -220,6 +229,17 @@ fn client_workspace() -> Result<VaporWorkspace, DevelopmentError> {
             root.display()
         ))
     })
+}
+
+fn client_workspace_candidate(root: &Path) -> Result<Option<VaporWorkspace>, DevelopmentError> {
+    let workspace = VaporWorkspace::load(root)
+        .map_err(|error| DevelopmentError::Workspace(error.to_string()))?;
+    Ok(is_vapor_client_workspace(&workspace).then_some(workspace))
+}
+
+fn is_vapor_client_workspace(workspace: &VaporWorkspace) -> bool {
+    workspace.manifest.workspace.organization == CLIENT_WORKSPACE_ORGANIZATION
+        && workspace.manifest.workspace.name == CLIENT_WORKSPACE_NAME
 }
 
 fn first_party_superworkspace() -> Result<VaporSuperworkspace, DevelopmentError> {
@@ -1694,12 +1714,29 @@ impl std::error::Error for DevelopmentError {
 mod operation_tests {
     use super::{
         CargoLockPolicy, DevelopmentBuildProfile, DevelopmentError, DevelopmentOperation,
-        local_deployment_handoff_paths, managed_build_arguments, run_workspace_operation_at,
-        write_activation_script,
+        client_workspace_candidate, local_deployment_handoff_paths, managed_build_arguments,
+        run_workspace_operation_at, write_activation_script,
     };
     use crate::{InstallationRootSource, ManagedToolchain, ToolchainPin};
     use std::fs;
     use std::path::Path;
+
+    #[test]
+    fn active_client_workspace_is_a_valid_deploy_candidate() {
+        let client_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let workspace = client_workspace_candidate(&client_root)
+            .expect("the active Client workspace should load")
+            .expect("the active Client workspace should be selected");
+
+        assert_eq!(
+            workspace.manifest.workspace.organization,
+            super::CLIENT_WORKSPACE_ORGANIZATION
+        );
+        assert_eq!(
+            workspace.manifest.workspace.name,
+            super::CLIENT_WORKSPACE_NAME
+        );
+    }
 
     #[test]
     fn explicit_workspace_root_is_used_for_discovery() {

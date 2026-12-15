@@ -8,9 +8,14 @@ use crate::{
     SourceError, SuperworkspaceError, VaporInstallation, VaporSuperworkspace,
     repair_canonical_superworkspace,
 };
+use std::env;
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+
+const PROFILE_BLOCK_START: &str = "# >>> Vapor managed PATH >>>";
+const PROFILE_BLOCK_END: &str = "# <<< Vapor managed PATH <<<";
 
 #[derive(Debug, Clone)]
 pub struct InstallReport {
@@ -49,10 +54,185 @@ pub fn install_installation_for(
         data_root,
         superworkspace_root: superworkspace.root,
         integration: vec![
-            "Vapor commands are available inside the selected root; no machine-wide PATH or profile changes were made."
+            "Player setup is ready; Vapor command registration remains part of the app installation lifecycle."
                 .to_owned(),
         ],
     })
+}
+
+/// Register the command launcher for an installed Vapor root. This is owned by
+/// Vapor's installation lifecycle and is independent of Player/Developer setup.
+pub fn register_standalone_machine_integration_at(
+    vapor_root: &Path,
+) -> Result<Vec<String>, InstallError> {
+    let root = fs::canonicalize(vapor_root).map_err(|source| InstallError::Io {
+        path: vapor_root.to_path_buf(),
+        source,
+    })?;
+    if !vapor_product_layout::has_valid_vapor_root_marker(&root) {
+        return Err(InstallError::InvalidVaporRoot { path: root });
+    }
+
+    #[cfg(windows)]
+    let launcher = root.join("bin/vapor.cmd");
+    #[cfg(not(windows))]
+    let launcher = root.join("bin/vapor");
+    if !launcher.is_file() {
+        return Err(InstallError::MissingLauncher { path: launcher });
+    }
+
+    #[cfg(windows)]
+    register_windows_command(&root)?;
+    #[cfg(not(windows))]
+    register_unix_command(&root)?;
+
+    Ok(vec![
+        "registered the selected Vapor root so new terminals can run `vapor`".to_owned(),
+    ])
+}
+
+#[cfg(not(windows))]
+fn register_unix_command(root: &Path) -> Result<(), InstallError> {
+    let home = vapor_product_layout::user_home_directory()
+        .or_else(|| env::var_os("HOME").map(PathBuf::from))
+        .ok_or(InstallError::HomeUnavailable)?;
+    register_unix_command_for_home(root, &home)
+}
+
+#[cfg(not(windows))]
+fn register_unix_command_for_home(root: &Path, home: &Path) -> Result<(), InstallError> {
+    let candidates = [".profile", ".bash_profile", ".bashrc", ".zshrc"]
+        .into_iter()
+        .map(|name| home.join(name))
+        .collect::<Vec<_>>();
+    let mut profiles = Vec::new();
+    for path in candidates {
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
+                return Err(InstallError::UnsafeProfile { path });
+            }
+            Ok(_) => profiles.push(path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) => return Err(InstallError::Io { path, source }),
+        }
+    }
+    if profiles.is_empty() {
+        profiles.push(home.join(".profile"));
+    }
+
+    let block = render_vapor_path_profile_block(root);
+    let mut updates = Vec::new();
+    for path in profiles {
+        let contents = match fs::read_to_string(&path) {
+            Ok(contents) => contents,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
+            Err(source) => return Err(InstallError::Io { path, source }),
+        };
+        let updated = replace_managed_profile_blocks(&contents, &block)
+            .map_err(|()| InstallError::MalformedProfileBlock { path: path.clone() })?;
+        if updated != contents {
+            updates.push((path, updated));
+        }
+    }
+    for (path, contents) in updates {
+        fs::write(&path, contents).map_err(|source| InstallError::Io { path, source })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn render_vapor_path_profile_block(root: &Path) -> String {
+    let root = root.to_string_lossy();
+    format!(
+        "{PROFILE_BLOCK_START}\nexport VAPOR_ROOT={}\ncase \":$PATH:\" in *\":$VAPOR_ROOT/bin:\"*) ;; *) export PATH=\"$VAPOR_ROOT/bin:$PATH\" ;; esac\n{PROFILE_BLOCK_END}\n",
+        shell_single_quote(&root),
+    )
+}
+
+#[cfg(not(windows))]
+fn replace_managed_profile_blocks(source: &str, block: &str) -> Result<String, ()> {
+    let mut output = String::new();
+    let mut inside = false;
+    let mut inserted = false;
+    for raw_line in source.split_inclusive('\n') {
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line == PROFILE_BLOCK_START {
+            if inside {
+                return Err(());
+            }
+            if !inserted {
+                output.push_str(block);
+                inserted = true;
+            }
+            inside = true;
+        } else if inside {
+            if line == PROFILE_BLOCK_END {
+                inside = false;
+            }
+        } else {
+            output.push_str(raw_line);
+        }
+    }
+    if inside {
+        return Err(());
+    }
+    if !inserted {
+        if !output.is_empty() && !output.ends_with('\n') {
+            output.push('\n');
+        }
+        output.push_str(block);
+    }
+    Ok(output)
+}
+
+#[cfg(not(windows))]
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+#[cfg(windows)]
+fn register_windows_command(root: &Path) -> Result<(), InstallError> {
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$root = [IO.Path]::GetFullPath($env:VAPOR_ROOT_TO_REGISTER)
+$bin = [IO.Path]::GetFullPath((Join-Path $root 'bin')).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+$previous = [Environment]::GetEnvironmentVariable('VAPOR_ROOT', 'User')
+$managed = @($bin)
+if (-not [string]::IsNullOrWhiteSpace($previous)) {
+    try { $managed += [IO.Path]::GetFullPath((Join-Path $previous 'bin')).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)) } catch { }
+}
+$path = [Environment]::GetEnvironmentVariable('Path', 'User')
+$entries = @($path -split ';' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+$kept = @($entries | Where-Object {
+    $entry = $_
+    try { $entry = [IO.Path]::GetFullPath($_).TrimEnd([char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar)) } catch { }
+    $match = $false
+    foreach ($candidate in $managed) { if ([string]::Equals($entry, $candidate, [StringComparison]::OrdinalIgnoreCase)) { $match = $true; break } }
+    -not $match
+})
+[Environment]::SetEnvironmentVariable('Path', (@($bin) + $kept -join ';'), 'User')
+[Environment]::SetEnvironmentVariable('VAPOR_ROOT', $root, 'User')
+Write-Output 'registered'
+"#;
+    let output = crate::managed_process::background_command(
+        crate::managed_process::windows_powershell_executable(),
+    )
+    .args(["-NoProfile", "-NonInteractive", "-Command"])
+    .arg(script)
+    .env("VAPOR_ROOT_TO_REGISTER", windows_environment_path(root))
+    .output()
+    .map_err(|source| InstallError::CommandStart {
+        command: "PowerShell Vapor command registration".to_owned(),
+        source,
+    })?;
+    if !output.status.success() {
+        return Err(InstallError::CommandFailed {
+            command: "PowerShell Vapor command registration".to_owned(),
+            status: output.status.to_string(),
+        });
+    }
+    Ok(())
 }
 
 pub fn ensure_canonical_superworkspace(
@@ -81,6 +261,27 @@ pub enum InstallError {
     },
     MissingBinaryDirectory {
         path: PathBuf,
+    },
+    InvalidVaporRoot {
+        path: PathBuf,
+    },
+    MissingLauncher {
+        path: PathBuf,
+    },
+    UnsafeProfile {
+        path: PathBuf,
+    },
+    MalformedProfileBlock {
+        path: PathBuf,
+    },
+    HomeUnavailable,
+    CommandStart {
+        command: String,
+        source: io::Error,
+    },
+    CommandFailed {
+        command: String,
+        status: String,
     },
     Io {
         path: PathBuf,
@@ -111,6 +312,35 @@ impl fmt::Display for InstallError {
                 "Vapor Installation is missing its host binary directory `{}`",
                 path.display()
             ),
+            Self::InvalidVaporRoot { path } => write!(
+                formatter,
+                "{} is not a valid selected Vapor root",
+                path.display()
+            ),
+            Self::MissingLauncher { path } => write!(
+                formatter,
+                "Vapor's root launcher is missing at {}",
+                path.display()
+            ),
+            Self::UnsafeProfile { path } => write!(
+                formatter,
+                "refusing to modify non-regular shell profile {}",
+                path.display()
+            ),
+            Self::MalformedProfileBlock { path } => write!(
+                formatter,
+                "Vapor's managed PATH block is malformed in {}",
+                path.display()
+            ),
+            Self::HomeUnavailable => formatter.write_str(
+                "could not find the current user's home directory for Vapor command registration",
+            ),
+            Self::CommandStart { command, source } => {
+                write!(formatter, "could not start {command}: {source}")
+            }
+            Self::CommandFailed { command, status } => {
+                write!(formatter, "{command} failed with {status}")
+            }
             Self::Io { path, source } => {
                 write!(formatter, "failed to modify `{}`: {source}", path.display())
             }
@@ -125,7 +355,62 @@ impl std::error::Error for InstallError {
             Self::Source(error) => Some(error),
             Self::Superworkspace(error) => Some(error),
             Self::Io { source, .. } => Some(source),
+            Self::CommandStart { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod tests {
+    use super::{
+        PROFILE_BLOCK_END, PROFILE_BLOCK_START, register_unix_command_for_home,
+        render_vapor_path_profile_block, replace_managed_profile_blocks,
+    };
+    use std::fs;
+    use std::path::Path;
+    use tempfile::tempdir;
+
+    #[test]
+    fn root_path_profile_block_exports_selected_root_and_adds_its_bin() {
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor"));
+        assert!(block.contains("export VAPOR_ROOT='/mnt/Big Fat/Vapor'"));
+        assert!(block.contains("export PATH=\"$VAPOR_ROOT/bin:$PATH\""));
+    }
+
+    #[test]
+    fn root_path_profile_block_quotes_shell_metacharacters() {
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Leslie's Vapor"));
+        assert!(block.contains("'/mnt/Leslie'\\''s Vapor'"));
+    }
+
+    #[test]
+    fn replacing_managed_profile_block_preserves_user_lines_and_is_idempotent() {
+        let existing = "user setting\n# >>> Vapor managed PATH >>>\nold Vapor lines\n# <<< Vapor managed PATH <<<\n";
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor"));
+        let updated = replace_managed_profile_blocks(existing, &block).unwrap();
+        assert!(updated.starts_with("user setting\n"));
+        assert!(updated.contains("export VAPOR_ROOT='/mnt/Big Fat/Vapor'"));
+        assert_eq!(
+            replace_managed_profile_blocks(&updated, &block).unwrap(),
+            updated
+        );
+    }
+
+    #[test]
+    fn command_registration_updates_existing_shell_profile_idempotently() {
+        let home = tempdir().unwrap();
+        let root = tempdir().unwrap();
+        let profile = home.path().join(".bashrc");
+        fs::write(&profile, "# user shell settings\n").unwrap();
+
+        register_unix_command_for_home(root.path(), home.path()).unwrap();
+        register_unix_command_for_home(root.path(), home.path()).unwrap();
+
+        let contents = fs::read_to_string(profile).unwrap();
+        assert!(contents.starts_with("# user shell settings\n"));
+        assert_eq!(contents.matches(PROFILE_BLOCK_START).count(), 1);
+        assert_eq!(contents.matches(PROFILE_BLOCK_END).count(), 1);
+        assert!(contents.contains(&format!("export VAPOR_ROOT='{}'", root.path().display())));
     }
 }

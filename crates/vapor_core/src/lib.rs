@@ -118,7 +118,7 @@ pub use host::{
 
 pub use install::{
     InstallError, InstallReport, ensure_canonical_superworkspace, install_installation,
-    install_installation_for,
+    install_installation_for, register_standalone_machine_integration_at,
 };
 
 pub use installation::{
