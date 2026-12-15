@@ -53,7 +53,7 @@ the explicit full-wipe operation.
 - `vapor-all` → both Vapor operational roots
 - `first-party-all` → all three
 
-Registry data remains authoritative for acquisition URLs and checkout paths. Loo Cast is an ordinary content Workspace and therefore uses `Workspace.vapor.toml`; special operational/topology manifests stay in the same Vapor/TOML family but use repository-specific names where useful, including `App-Source.vapor.toml`, `Vapor-Standalone.toml`, and `Vapor-Platform-Server.vapor.toml`.
+Registry data remains authoritative for acquisition URLs and checkout paths. Loo Cast is an ordinary content Workspace and therefore uses `Workspace.vapor.toml`; special operational/topology manifests stay in the same Vapor/TOML family but use repository-specific names where useful, including `Steam-Delivery.vapor.toml`, `Vapor-Standalone.toml`, and `Vapor-Platform-Server.vapor.toml`.
 
 ## Product and mutable-state boundary
 

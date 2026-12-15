@@ -12,7 +12,7 @@ target matrix before root staging; missing runtime inputs fail the package.
 The Packagepack executable composes the Spacetime Engine and Loo Cast Game and
 launches directly from Steam. The Steam payload excludes `App.vapor.toml`, the
 Vapor runtime, Vapor state, source checkouts, tools, and loose Engine/Game
-directories. The Loo Cast app source manifest is `App-Source.vapor.toml` in the
+directories. Loo Cast's Steam delivery policy is `Steam-Delivery.vapor.toml` in the
 Loo Cast source checkout.
 
 Preview the actual allowlist before uploading:

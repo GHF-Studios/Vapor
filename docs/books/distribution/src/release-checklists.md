@@ -2,7 +2,7 @@
 
 ## Loo Cast Packagepack Steam depot
 
-- Confirm the Loo Cast source branch and `App-Source.vapor.toml` are current.
+- Confirm the Loo Cast source branch and `Steam-Delivery.vapor.toml` are current.
 - Run the managed validation workflow.
 - Build the Packagepack for the full Linux and Windows target matrix.
 - Run the Steam depot dry-run and inspect `Packagepack.vapor.toml`, each

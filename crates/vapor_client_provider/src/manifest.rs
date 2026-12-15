@@ -12,8 +12,6 @@ use std::{
 };
 pub use vapor_content::ContentKind;
 
-/// Canonical filename for the Vapor application source/depot authority.
-pub const APP_SOURCE_FILE_NAME: &str = "App-Source.vapor.toml";
 /// Canonical filename for Vapor Client's standalone source-root identity.
 pub const STANDALONE_APP_FILE_NAME: &str = "Standalone-App.vapor.toml";
 /// Canonical filename for the installed Vapor application runtime manifest.
@@ -165,9 +163,9 @@ fn read_source_prefix(source_root: &Path) -> Result<String, String> {
 
 /// Resolve the manifest that identifies a source root.
 ///
-/// Application source roots use [`APP_SOURCE_FILE_NAME`] or
-/// [`STANDALONE_APP_FILE_NAME`], normal workspaces use [`WORKSPACE_FILE_NAME`],
-/// and registry roots use [`REGISTRY_FILE_NAME`].
+/// Application source roots use [`STANDALONE_APP_FILE_NAME`], normal
+/// workspaces use [`WORKSPACE_FILE_NAME`], and registry roots use
+/// [`REGISTRY_FILE_NAME`]. Delivery policy files do not declare source identity.
 /// Installed app roots use [`APP_FILE_NAME`] and are intentionally not source
 /// roots.
 ///
@@ -180,9 +178,8 @@ pub fn source_root_marker(root: &Path) -> Result<PathBuf, String> {
         .find(|marker| marker.is_file())
         .ok_or_else(|| {
             format!(
-                "no Vapor source-root manifest found in '{}'; expected {}, {}, {}, or {}",
+                "no Vapor source-root manifest found in '{}'; expected {}, {}, or {}",
                 root.display(),
-                APP_SOURCE_FILE_NAME,
                 STANDALONE_APP_FILE_NAME,
                 WORKSPACE_FILE_NAME,
                 REGISTRY_FILE_NAME
@@ -193,7 +190,6 @@ pub fn source_root_marker(root: &Path) -> Result<PathBuf, String> {
 /// Recognized source-root manifest paths in precedence order.
 pub fn source_root_marker_candidates(root: &Path) -> Vec<PathBuf> {
     [
-        APP_SOURCE_FILE_NAME,
         STANDALONE_APP_FILE_NAME,
         WORKSPACE_FILE_NAME,
         REGISTRY_FILE_NAME,
@@ -206,7 +202,6 @@ pub fn source_root_marker_candidates(root: &Path) -> Vec<PathBuf> {
 /// Recognized root-level manifest paths in precedence order.
 pub fn root_marker_candidates(root: &Path) -> Vec<PathBuf> {
     [
-        APP_SOURCE_FILE_NAME,
         STANDALONE_APP_FILE_NAME,
         APP_FILE_NAME,
         WORKSPACE_FILE_NAME,
@@ -251,7 +246,6 @@ fn shell_safe_path(path: PathBuf) -> PathBuf {
 
 #[derive(Debug, Clone, Copy)]
 enum ManifestRole {
-    AppSource,
     StandaloneApp,
     App,
     Registry,
@@ -265,7 +259,6 @@ impl ManifestRole {
             return Err(format!("manifest path has no filename: {}", path.display()));
         };
         match file_name {
-            APP_SOURCE_FILE_NAME => Ok(Self::AppSource),
             STANDALONE_APP_FILE_NAME => Ok(Self::StandaloneApp),
             APP_FILE_NAME => Ok(Self::App),
             REGISTRY_FILE_NAME => Ok(Self::Registry),
@@ -290,7 +283,7 @@ impl ManifestRole {
 
     fn expected_section(self) -> &'static str {
         match self {
-            Self::AppSource | Self::StandaloneApp | Self::App => "root",
+            Self::StandaloneApp | Self::App => "root",
             Self::Registry => "registry",
             Self::Workspace => "workspace",
             Self::Content(kind) => kind.as_str(),
@@ -323,7 +316,7 @@ impl VaporToml {
     fn source_identity(&self, role: ManifestRole, path: &Path) -> Result<String, String> {
         self.reject_extra_sections(role, path)?;
         match role {
-            ManifestRole::AppSource | ManifestRole::StandaloneApp => {
+            ManifestRole::StandaloneApp => {
                 let metadata = self.required_global("root", path)?;
                 let (name, organization) = validate_global(metadata, "[root]", path)?;
                 Ok(format!("{organization}/{name}"))
@@ -339,9 +332,8 @@ impl VaporToml {
                 Ok(format!("{organization}/{name}"))
             }
             ManifestRole::App | ManifestRole::Content(_) => Err(format!(
-                "'{}' cannot identify a source root; expected {}, {}, {}, or {}",
+                "'{}' cannot identify a source root; expected {}, {}, or {}",
                 path.display(),
-                APP_SOURCE_FILE_NAME,
                 STANDALONE_APP_FILE_NAME,
                 WORKSPACE_FILE_NAME,
                 REGISTRY_FILE_NAME
@@ -357,7 +349,7 @@ impl VaporToml {
     ) -> Result<VaporEntity, String> {
         self.reject_extra_sections(role, path)?;
         match role {
-            ManifestRole::AppSource | ManifestRole::StandaloneApp | ManifestRole::App => {
+            ManifestRole::StandaloneApp | ManifestRole::App => {
                 let metadata = self.required_global("root", path)?;
                 let (name, organization) = validate_global(metadata, "[root]", path)?;
                 Ok(VaporEntity::Root {
@@ -537,7 +529,7 @@ fn require_prefix<'a>(
         format!(
             "{section} in '{}' cannot be the source root identity; declare [root] in {}, or [workspace] in {}, and move {section} into a Cargo package directory",
             path.display(),
-            APP_SOURCE_FILE_NAME,
+            STANDALONE_APP_FILE_NAME,
             WORKSPACE_FILE_NAME
         )
     })

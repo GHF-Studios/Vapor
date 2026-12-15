@@ -643,7 +643,7 @@ mod tests {
                 .any(|path| path == "./client/Vapor-Standalone.toml")
         );
         assert!(!listing.lines().any(|path| {
-            path == "./client/App-Source.vapor.toml" || path == "./client/App.vapor.toml"
+            path == "./client/Steam-Delivery.vapor.toml" || path == "./client/App.vapor.toml"
         }));
         assert!(listing.lines().any(|path| path == "./shell/commands.md"));
         assert!(!listing.contains(".agents"));

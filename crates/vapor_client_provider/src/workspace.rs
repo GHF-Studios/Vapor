@@ -797,12 +797,23 @@ mod tests {
     }
 
     #[test]
+    fn steam_delivery_policy_is_not_a_source_identity_marker() {
+        let candidates = crate::manifest::source_root_marker_candidates(Path::new("/repo"));
+        assert!(candidates.iter().all(|path| {
+            path.file_name().and_then(|name| name.to_str()) != Some("Steam-Delivery.vapor.toml")
+        }));
+        assert!(candidates.iter().all(|path| {
+            path.file_name().and_then(|name| name.to_str()) != Some("App-Source.vapor.toml")
+        }));
+    }
+
+    #[test]
     fn root_and_registered_workspace_share_the_same_cargo_target_identity() {
         let root = temporary_root("vapor-root-cache-identity");
         let workspace = root.join("Vapor");
         fs::create_dir_all(&workspace).expect("temporary workspace root");
         fs::write(
-            root.join("App-Source.vapor.toml"),
+            root.join("Standalone-App.vapor.toml"),
             "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
         )
         .expect("root identity marker");
@@ -843,7 +854,7 @@ mod tests {
         let child = root.join("legacy-tool");
         fs::create_dir_all(&child).expect("temporary child root");
         fs::write(
-            root.join("App-Source.vapor.toml"),
+            root.join("Standalone-App.vapor.toml"),
             "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
         )
         .expect("root identity marker");

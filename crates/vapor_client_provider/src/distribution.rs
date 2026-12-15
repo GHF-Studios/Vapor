@@ -9,8 +9,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
-/// Distribution manifest filename at the app source root.
-pub const FILE_NAME: &str = crate::manifest::APP_SOURCE_FILE_NAME;
+/// Distribution policy filename at the app source root.
+pub const FILE_NAME: &str = "Steam-Delivery.vapor.toml";
 
 /// Parsed application and payload policy.
 #[derive(Debug, Clone, Deserialize)]
@@ -135,18 +135,33 @@ pub struct StageOptions {
     runtime_targets: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliveryPolicy {
+    schema: u32,
+    steam: Option<Application>,
+    #[serde(default)]
+    runtime: Option<RuntimePolicy>,
+}
+
+#[derive(Default, Deserialize)]
+struct RuntimePolicy {
+    #[serde(default)]
+    targets: Vec<String>,
+}
+
 impl DistributionManifest {
     /// Load and validate the umbrella distribution manifest.
     pub fn load(paths: &EnvironmentPaths) -> Result<Self, String> {
         Self::load_optional(paths)?.ok_or_else(|| {
             format!(
-                "source root '{}' does not declare [root.steam]",
+                "source root '{}' does not declare [steam]",
                 paths.source().root().display()
             )
         })
     }
 
-    /// Load the root Steam policy when one is declared.
+    /// Load Steam delivery policy when it is declared.
     ///
     /// A source root does not need to be a self-hosting Steam application,
     /// so absence is distinct from malformed distribution policy.
@@ -157,30 +172,22 @@ impl DistributionManifest {
         }
         let text = fs::read_to_string(&path)
             .map_err(|error| format!("failed to read '{}': {error}", path.display()))?;
-        #[derive(Deserialize)]
-        struct Root {
-            root: Option<RootPolicy>,
-        }
-        #[derive(Deserialize)]
-        struct RootPolicy {
-            steam: Option<Application>,
-            #[serde(default)]
-            runtime: Option<RootRuntime>,
-        }
-        #[derive(Default, Deserialize)]
-        struct RootRuntime {
-            #[serde(default)]
-            targets: Vec<String>,
-        }
-        let manifest = toml::from_str::<Root>(&text)
+        Self::parse(&text, &path)
+    }
+
+    fn parse(text: &str, path: &Path) -> Result<Option<Self>, String> {
+        let manifest = toml::from_str::<DeliveryPolicy>(text)
             .map_err(|error| format!("failed to parse '{}': {error}", path.display()))?;
-        let Some(root) = manifest.root else {
+        if manifest.schema != 1 {
+            return Err(format!(
+                "unsupported Steam delivery schema {}; expected 1",
+                manifest.schema
+            ));
+        }
+        let Some(application) = manifest.steam else {
             return Ok(None);
         };
-        let Some(application) = root.steam else {
-            return Ok(None);
-        };
-        let runtime_targets = root.runtime.unwrap_or_default().targets;
+        let runtime_targets = manifest.runtime.unwrap_or_default().targets;
         let manifest = DistributionManifest {
             _private: (),
             application,
@@ -190,20 +197,18 @@ impl DistributionManifest {
             return Err("Steam AppID must be non-zero".to_owned());
         }
         let Some(depots) = manifest.application.depots.as_ref() else {
-            return Err(
-                "root.steam.depots is required; configure a common content depot".to_owned(),
-            );
+            return Err("steam.depots is required; configure a common content depot".to_owned());
         };
         depots.validate()?;
         if manifest.runtime_targets.is_empty() {
             return Err(
-                "root.runtime.targets is required for ABI-specific product distribution".to_owned(),
+                "runtime.targets is required for ABI-specific product distribution".to_owned(),
             );
         }
         let configured_depot_count =
             1 + usize::from(depots.linux.is_some()) + usize::from(depots.windows.is_some());
         if depots.ids().len() != configured_depot_count {
-            return Err("configured root.steam.depots IDs must be unique".to_owned());
+            return Err("configured steam.depots IDs must be unique".to_owned());
         }
         if manifest.application.development_branch.trim().is_empty()
             || manifest.application.development_branch == "default"
@@ -216,13 +221,13 @@ impl DistributionManifest {
             validate_runtime_target(target)?;
             if !unique_targets.insert(target) {
                 return Err(format!(
-                    "root.runtime.targets contains a duplicate target: {target}"
+                    "runtime.targets contains a duplicate target: {target}"
                 ));
             }
             let kind = SteamDepotKind::for_runtime_target(target)?;
             let depot = depots.depot(kind).ok_or_else(|| {
                 format!(
-                    "root.runtime.targets lists {target}, but the {} product depot is not configured",
+                    "runtime.targets lists {target}, but the {} product depot is not configured",
                     kind.label()
                 )
             })?;
@@ -232,7 +237,7 @@ impl DistributionManifest {
                 .any(|include| include.target.as_deref() == Some(target.as_str()))
             {
                 return Err(format!(
-                    "root.runtime.targets lists {target}, but no {} depot include stages files for it",
+                    "runtime.targets lists {target}, but no {} depot include stages files for it",
                     kind.label()
                 ));
             }
@@ -251,14 +256,14 @@ impl DistributionManifest {
     }
 
     /// Validate that a staged payload uses only ABI targets declared by this
-    /// application's source manifest.
+    /// application's delivery policy.
     pub fn validate_runtime_targets(&self, selected: &[String]) -> Result<(), String> {
         if selected.is_empty() {
             return Err("select at least one ABI target for product staging".to_owned());
         }
         if self.runtime_targets.is_empty() {
             return Err(
-                "App-Source.vapor.toml must declare root.runtime.targets for product release"
+                "Steam-Delivery.vapor.toml must declare runtime.targets for product release"
                     .to_owned(),
             );
         }
@@ -274,7 +279,7 @@ impl DistributionManifest {
                 .any(|declared| declared == target)
             {
                 return Err(format!(
-                    "ABI target {target} is not declared by App-Source.vapor.toml"
+                    "ABI target {target} is not declared by Steam-Delivery.vapor.toml"
                 ));
             }
         }
@@ -344,7 +349,7 @@ impl SteamDepots {
         }
         for (name, id) in configured {
             if id == 0 {
-                return Err(format!("root.steam.depots.{name} must be non-zero"));
+                return Err(format!("steam.depots.{name} must be non-zero"));
             }
         }
         Ok(())
@@ -361,7 +366,7 @@ impl SteamDepots {
             };
             if depot.include.is_empty() {
                 return Err(format!(
-                    "root.steam.depots.{}.include must not be empty",
+                    "steam.depots.{}.include must not be empty",
                     kind.label()
                 ));
             }
@@ -371,7 +376,7 @@ impl SteamDepots {
                     let target_kind = SteamDepotKind::for_runtime_target(target)?;
                     if target_kind != SteamDepotKind::Common && self.depot(target_kind).is_none() {
                         return Err(format!(
-                            "root.steam.depots.{}.include targets {target}, but the {} depot is not configured",
+                            "steam.depots.{}.include targets {target}, but the {} depot is not configured",
                             kind.label(),
                             target_kind.label()
                         ));
@@ -413,12 +418,12 @@ impl SteamDepot {
                 let target_depot = SteamDepotKind::for_runtime_target(target)?;
                 if kind == SteamDepotKind::Common {
                     return Err(format!(
-                        "root.steam.depots.common.include cannot be target-scoped: {target}"
+                        "steam.depots.common.include cannot be target-scoped: {target}"
                     ));
                 }
                 if target_depot != kind {
                     return Err(format!(
-                        "root.steam.depots.{}.include target {target} belongs to the {} depot",
+                        "steam.depots.{}.include target {target} belongs to the {} depot",
                         kind.label(),
                         target_depot.label()
                     ));
@@ -960,8 +965,63 @@ fn io<'a>(action: &'a str, path: &'a Path) -> impl Fn(std::io::Error) -> String 
 
 #[cfg(test)]
 mod tests {
-    use super::{DepotStage, SteamDepotKind, validate_default_app_payload};
-    use std::fs;
+    use super::{
+        DepotStage, DistributionManifest, FILE_NAME, SteamDepotKind, validate_default_app_payload,
+    };
+    use std::{fs, path::Path};
+
+    #[test]
+    fn steam_delivery_manifest_uses_independent_top_level_policy() {
+        let text = r#"
+schema = 1
+
+[steam]
+app-id = 10
+development-branch = "vapor-dev"
+product = "packagepack"
+
+[steam.depots.common]
+id = 11
+
+[[steam.depots.common.include]]
+root = "source"
+from = "Packagepack.vapor.toml"
+to = "Packagepack.vapor.toml"
+
+[steam.depots.linux]
+id = 12
+
+[[steam.depots.linux.include]]
+root = "installation"
+from = "bin/app"
+to = "app"
+target = "x86_64-unknown-linux-gnu"
+
+[runtime]
+targets = ["x86_64-unknown-linux-gnu"]
+"#;
+        let manifest = DistributionManifest::parse(text, Path::new(FILE_NAME))
+            .expect("parse delivery policy")
+            .expect("Steam policy is present");
+        assert_eq!(manifest.application().app_id(), 10);
+        assert_eq!(manifest.runtime_targets(), ["x86_64-unknown-linux-gnu"]);
+    }
+
+    #[test]
+    fn previous_root_nested_delivery_shape_is_rejected() {
+        let old_shape = r#"
+schema = 1
+
+[root]
+name = "loo-cast"
+
+[root.steam]
+app-id = 10
+development-branch = "vapor-dev"
+product = "packagepack"
+"#;
+        assert!(DistributionManifest::parse(old_shape, Path::new(FILE_NAME)).is_err());
+    }
 
     #[test]
     fn default_app_release_requires_its_declared_runtime_binary() {
