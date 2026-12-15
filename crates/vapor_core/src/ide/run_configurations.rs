@@ -1,9 +1,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::VaporSuperworkspace;
 #[cfg(not(windows))]
 use super::xml_escape;
+use crate::VaporSuperworkspace;
 #[cfg(not(windows))]
 use crate::{SuperworkspaceRepositoryKind, VaporWorkspace};
 #[cfg(not(windows))]
