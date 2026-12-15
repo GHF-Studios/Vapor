@@ -7,17 +7,21 @@ use super::xml_escape;
 use crate::VaporWorkspace;
 #[cfg(not(windows))]
 use serde::Deserialize;
-pub(super) fn build(project_root: &Path, installation_root: &Path) -> Vec<(PathBuf, String)> {
+pub(super) fn build(
+    project_root: &Path,
+    vapor_root: &Path,
+    installation_root: &Path,
+) -> Vec<(PathBuf, String)> {
     #[cfg(windows)]
     {
-        let _ = (project_root, installation_root);
+        let _ = (project_root, vapor_root, installation_root);
         Vec::new()
     }
 
     #[cfg(not(windows))]
     {
         let run_root = project_root.join(".run/Vapor");
-        let vapor = vapor_executable(installation_root);
+        let vapor = vapor_executable(project_root, vapor_root, installation_root);
         let mut configurations = Vec::new();
 
         for (directory, folder, filename, name, arguments, terminal) in [
@@ -405,7 +409,14 @@ fn cargo_binaries(vapor: &Path, root: &Path) -> Vec<(PathBuf, String)> {
 }
 
 #[cfg(not(windows))]
-fn vapor_executable(installation_root: &Path) -> PathBuf {
+fn vapor_executable(project_root: &Path, vapor_root: &Path, installation_root: &Path) -> PathBuf {
+    let project_is_selected_root = project_root == vapor_root
+        || fs::canonicalize(project_root)
+            .is_ok_and(|project| fs::canonicalize(vapor_root).is_ok_and(|root| project == root));
+    if project_is_selected_root {
+        return PathBuf::from("$PROJECT_DIR$/bin/vapor");
+    }
+
     let bin = installation_root.join("bin");
 
     if cfg!(all(
@@ -588,4 +599,34 @@ fn xml_script(value: &str) -> String {
 #[cfg(not(windows))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::vapor_executable;
+    use std::path::Path;
+
+    #[test]
+    fn run_configurations_use_the_selected_roots_stable_launcher() {
+        let selected_root = Path::new("/mnt/storage_alpha/Vapor");
+        let versioned_release =
+            Path::new("/mnt/storage_alpha/Vapor/apps/vapor/releases/0.5.0-pre-alpha-0.1.18");
+
+        assert_eq!(
+            vapor_executable(selected_root, selected_root, versioned_release),
+            Path::new("$PROJECT_DIR$/bin/vapor")
+        );
+    }
+
+    #[test]
+    fn external_workspace_run_configurations_use_the_selected_installation() {
+        let project_root = Path::new("/home/leslieghf/External-Project");
+        let selected_root = Path::new("/mnt/storage_alpha/Vapor");
+        let versioned_release = selected_root.join("apps/vapor/releases/0.5.0-pre-alpha-0.1.18");
+
+        assert_eq!(
+            vapor_executable(project_root, selected_root, &versioned_release),
+            versioned_release.join("bin/x86_64-unknown-linux-gnu/vapor")
+        );
+    }
 }
