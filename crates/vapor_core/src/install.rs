@@ -1,8 +1,7 @@
-//! Vapor Installation bootstrap and machine integration.
+//! Vapor setup foundations and machine integration.
 //!
-//! This is the ordinary post-acquisition setup path. It establishes persistent
-//! local state and global command discovery without installing developer-role
-//! tooling or authored source.
+//! This module establishes the Player workspace foundation and, separately,
+//! registers the installed app's command launcher with the host.
 
 use crate::{
     SourceError, SuperworkspaceError, VaporInstallation, VaporSuperworkspace,
@@ -18,22 +17,23 @@ const PROFILE_BLOCK_START: &str = "# >>> Vapor managed PATH >>>";
 const PROFILE_BLOCK_END: &str = "# <<< Vapor managed PATH <<<";
 
 #[derive(Debug, Clone)]
-pub struct InstallReport {
+pub struct PlayerSetupReport {
     pub installation_root: PathBuf,
     pub data_root: PathBuf,
     pub superworkspace_root: PathBuf,
     pub integration: Vec<String>,
 }
 
-pub fn install_installation() -> Result<InstallReport, InstallError> {
+pub fn prepare_player_setup() -> Result<PlayerSetupReport, InstallError> {
     let installation = VaporInstallation::discover().map_err(InstallError::Installation)?;
-    install_installation_for(&installation)
+    prepare_player_setup_for(&installation)
 }
 
-/// Install Vapor's machine integration for a specific Vapor home.
-pub fn install_installation_for(
+/// Prepare the Player workspace foundation for a specific Vapor home.
+/// App installation and launcher registration are separate lifecycle steps.
+pub fn prepare_player_setup_for(
     installation: &VaporInstallation,
-) -> Result<InstallReport, InstallError> {
+) -> Result<PlayerSetupReport, InstallError> {
     let data_root = installation.vapor_root();
 
     let target = crate::HostTarget::current()
@@ -49,7 +49,7 @@ pub fn install_installation_for(
         .map_err(InstallError::Installation)?;
 
     let superworkspace = ensure_canonical_superworkspace(installation)?;
-    Ok(InstallReport {
+    Ok(PlayerSetupReport {
         installation_root: installation.root.clone(),
         data_root,
         superworkspace_root: superworkspace.root,
@@ -120,7 +120,7 @@ fn register_unix_command_for_home(root: &Path, home: &Path) -> Result<(), Instal
         profiles.push(home.join(".profile"));
     }
 
-    let block = render_vapor_path_profile_block(root);
+    let block = render_vapor_path_profile_block(root)?;
     let mut updates = Vec::new();
     for path in profiles {
         let contents = match fs::read_to_string(&path) {
@@ -141,12 +141,14 @@ fn register_unix_command_for_home(root: &Path, home: &Path) -> Result<(), Instal
 }
 
 #[cfg(not(windows))]
-fn render_vapor_path_profile_block(root: &Path) -> String {
-    let root = root.to_string_lossy();
-    format!(
+fn render_vapor_path_profile_block(root: &Path) -> Result<String, InstallError> {
+    let root_text = root.to_str().ok_or_else(|| InstallError::NonUtf8Root {
+        path: root.to_path_buf(),
+    })?;
+    Ok(format!(
         "{PROFILE_BLOCK_START}\nexport VAPOR_ROOT={}\ncase \":$PATH:\" in *\":$VAPOR_ROOT/bin:\"*) ;; *) export PATH=\"$VAPOR_ROOT/bin:$PATH\" ;; esac\n{PROFILE_BLOCK_END}\n",
-        shell_single_quote(&root),
-    )
+        shell_single_quote(root_text),
+    ))
 }
 
 #[cfg(not(windows))]
@@ -281,6 +283,9 @@ pub enum InstallError {
     MissingLauncher {
         path: PathBuf,
     },
+    NonUtf8Root {
+        path: PathBuf,
+    },
     UnsafeProfile {
         path: PathBuf,
     },
@@ -335,6 +340,11 @@ impl fmt::Display for InstallError {
                 "Vapor's root launcher is missing at {}",
                 path.display()
             ),
+            Self::NonUtf8Root { path } => write!(
+                formatter,
+                "Vapor root `{}` cannot be registered in a shell profile because its path is not valid UTF-8",
+                path.display()
+            ),
             Self::UnsafeProfile { path } => write!(
                 formatter,
                 "refusing to modify non-regular shell profile {}",
@@ -377,7 +387,7 @@ impl std::error::Error for InstallError {
 #[cfg(all(test, not(windows)))]
 mod tests {
     use super::{
-        PROFILE_BLOCK_END, PROFILE_BLOCK_START, register_unix_command_for_home,
+        InstallError, PROFILE_BLOCK_END, PROFILE_BLOCK_START, register_unix_command_for_home,
         render_vapor_path_profile_block, replace_managed_profile_blocks,
     };
     use std::fs;
@@ -386,21 +396,21 @@ mod tests {
 
     #[test]
     fn root_path_profile_block_exports_selected_root_and_adds_its_bin() {
-        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor"));
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor")).unwrap();
         assert!(block.contains("export VAPOR_ROOT='/mnt/Big Fat/Vapor'"));
         assert!(block.contains("export PATH=\"$VAPOR_ROOT/bin:$PATH\""));
     }
 
     #[test]
     fn root_path_profile_block_quotes_shell_metacharacters() {
-        let block = render_vapor_path_profile_block(Path::new("/mnt/Leslie's Vapor"));
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Leslie's Vapor")).unwrap();
         assert!(block.contains("'/mnt/Leslie'\\''s Vapor'"));
     }
 
     #[test]
     fn replacing_managed_profile_block_preserves_user_lines_and_is_idempotent() {
         let existing = "user setting\n# >>> Vapor managed PATH >>>\nold Vapor lines\n# <<< Vapor managed PATH <<<\n";
-        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor"));
+        let block = render_vapor_path_profile_block(Path::new("/mnt/Big Fat/Vapor")).unwrap();
         let updated = replace_managed_profile_blocks(existing, &block).unwrap();
         assert!(updated.starts_with("user setting\n"));
         assert!(updated.contains("export VAPOR_ROOT='/mnt/Big Fat/Vapor'"));
@@ -408,6 +418,18 @@ mod tests {
             replace_managed_profile_blocks(&updated, &block).unwrap(),
             updated
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_path_profile_block_rejects_non_utf8_roots_without_lossy_rewriting() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let root = Path::new(std::ffi::OsStr::from_bytes(b"/mnt/vapor-\xff"));
+        assert!(matches!(
+            render_vapor_path_profile_block(root),
+            Err(InstallError::NonUtf8Root { path }) if path == root
+        ));
     }
 
     #[test]
