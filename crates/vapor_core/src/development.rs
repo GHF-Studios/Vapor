@@ -243,23 +243,48 @@ fn is_vapor_client_workspace(workspace: &VaporWorkspace) -> bool {
 }
 
 fn first_party_superworkspace() -> Result<VaporSuperworkspace, DevelopmentError> {
-    if let Ok(current_directory) = env::current_dir()
-        && let Ok(superworkspace) = VaporSuperworkspace::discover_from(&current_directory)
+    let installation = VaporInstallation::discover()
+        .map_err(|error| DevelopmentError::Workspace(error.to_string()))?;
+
+    // The launcher runs CLI commands from the installed app directory, which
+    // may itself contain a Superworkspace marker but not the source checkouts.
+    // Prefer the selected root's canonical `sources/` tree so local deploy
+    // remains independent of the launcher's working directory.
+    let canonical_sources = installation.vapor_root().join("sources");
+    if canonical_sources.is_dir()
+        && let Ok(superworkspace) = VaporSuperworkspace::discover_from(&canonical_sources)
+        && superworkspace
+            .repositories
+            .iter()
+            .any(|repository| repository.name == CLIENT_WORKSPACE_REPOSITORY)
     {
         return Ok(superworkspace);
     }
 
-    let installation = VaporInstallation::discover()
-        .map_err(|error| DevelopmentError::Workspace(error.to_string()))?;
     let source = resolve_source_context(&installation, None)
         .map_err(|error| DevelopmentError::Workspace(error.to_string()))?;
+    if let Ok(superworkspace) = VaporSuperworkspace::discover_from(&source.root)
+        && superworkspace
+            .repositories
+            .iter()
+            .any(|repository| repository.name == CLIENT_WORKSPACE_REPOSITORY)
+    {
+        return Ok(superworkspace);
+    }
 
-    VaporSuperworkspace::discover_from(&source.root).map_err(|error| {
-        DevelopmentError::Workspace(format!(
-            "failed to resolve Vapor Superworkspace from source `{}`: {error}",
-            source.root.display()
-        ))
-    })
+    if let Ok(current_directory) = env::current_dir()
+        && let Ok(superworkspace) = VaporSuperworkspace::discover_from(&current_directory)
+        && superworkspace
+            .repositories
+            .iter()
+            .any(|repository| repository.name == CLIENT_WORKSPACE_REPOSITORY)
+    {
+        return Ok(superworkspace);
+    }
+
+    Err(DevelopmentError::Workspace(format!(
+        "Vapor Client source `{CLIENT_WORKSPACE_REPOSITORY}` is not registered under the selected Vapor root or active source context"
+    )))
 }
 
 pub fn run_workspace_operation(

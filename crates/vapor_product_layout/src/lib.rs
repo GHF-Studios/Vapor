@@ -1461,6 +1461,10 @@ mod vapor_root_path_tests {
         assert!(launcher.contains("set \"VAPOR_CHECK_PATH=%VAPOR%\""));
         assert!(launcher.contains("set \"VAPOR_CHECK_PATH=%INSTALLER%\""));
         assert!(launcher.contains("set \"VAPOR_CHECK_PATH=%ENTRYPOINT%\""));
+        assert!(launcher.contains("if /I \"%LAUNCH_TARGET%\"==\"ide\" ("));
+        for operation in ["status", "repair", "sync", "run"] {
+            assert!(launcher.contains(&format!("if /I \"%~1\"==\"{operation}\" goto command")));
+        }
         assert!(
             !launcher
                 .contains("if not defined APP_ROOT if exist \"%STEAM_ROOT%\\Vapor-Home.toml\"")
@@ -1482,6 +1486,9 @@ mod vapor_root_path_tests {
         assert!(launcher.contains("\"%STEAM_ROOT%\\bin\\%TARGET%\\vapor-entrypoint.exe\" chooser"));
         assert!(launcher.contains("chooser\r\nexit /b %ERRORLEVEL%"));
         assert!(!linux_launcher.contains("if [ -f \"$steam_root/Vapor-Home.toml\" ]"));
+        assert!(linux_launcher.contains("ide)\n        case \"${1:-}\" in"));
+        assert!(linux_launcher.contains("status|repair|sync|run)"));
+        assert!(!linux_launcher.contains("play|launcher|studio|ide|chooser)"));
         assert!(linux_launcher.contains("root_file_valid \"$executable\""));
         assert!(linux_launcher.contains("root_file_valid \"$launch_log\""));
         assert!(core_activation.contains("VAPOR_ROOT=%VAPOR_ROOT:/="));

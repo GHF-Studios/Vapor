@@ -157,7 +157,7 @@ pub fn copy_windows_runtime_dlls(
         let source = source_directory.join(dll);
         if !source.is_file() {
             return Err(format!(
-                "cannot stage Windows runtime DLL '{dll}': missing {}\nhelp: run `vapor-installer dev-env install` to install Vapor-owned llvm-mingw",
+                "cannot stage Windows runtime DLL '{dll}': missing {}\nhelp: run `vapor setup developer install` to install Vapor-owned llvm-mingw",
                 source.display()
             ));
         }
@@ -252,7 +252,7 @@ fn require_target_tools(target: &str, paths: &[&PathBuf]) -> Result<(), String> 
         Ok(())
     } else {
         Err(format!(
-            "cannot build target {target}: Vapor root cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run `vapor-installer dev-env install`",
+            "cannot build target {target}: Vapor root cross toolchain is incomplete\nmissing entries:\n  - {}\nhelp: run `vapor setup developer install`",
             missing.join("\n  - ")
         ))
     }

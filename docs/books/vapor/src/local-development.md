@@ -29,7 +29,7 @@ profiles, registry, XDG, or home-directory locator files. A Steam/depot
 launcher cannot discover a root on another drive merely by walking up from its
 directory; its root handoff belongs to that product's integration. After
 manually moving the whole root, `bin/vapor` resolves the moved root from its
-own location. If that launcher is missing, use `vapor-installer app
+own location. If that launcher is missing, use `vapor app
 ensure-launcher --root <absolute-path>` to validate the installation and
 recreate it inside the root.
 

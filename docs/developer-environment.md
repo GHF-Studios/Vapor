@@ -42,7 +42,7 @@ the higher role. Demotion is non-destructive and preserves installed tooling.
 
 `BuildToolchain::reconcile` owns build-only capabilities: the pinned,
 Vapor-managed Rust/Cargo toolchain, its declared targets, and both managed
-cross-linker toolsets. `vapor-installer toolchain install` uses this operation
+cross-linker toolsets. `vapor setup toolchain install` uses this operation
 without changing the installed role or acquiring Git, SteamCMD, or Tracy.
 Rustup's shared installation command also installs Rust Analyzer, but
 build-toolchain readiness does not depend on it; the Developer role does.
