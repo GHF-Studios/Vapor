@@ -23,14 +23,15 @@ LocalAppData, or UserProfile and does not move existing data.
 Vapor's canonical Superworkspace and its cloned first-party repositories live
 under `<root>/sources`. A user may explicitly open another authored project
 outside it; that project remains user-owned and is not included in the root's
-move/restore guarantee. Host OS registrations (PATH/profile/registry/desktop
-links), host-owned dependencies, Steam-owned product payloads, and the website
-bootstrap executable remain outside by ownership; they are pointers or
-independent products, not alternate Vapor data roots. A Steam/depot launcher
-cannot discover a root on another drive merely by walking up from its own
-directory. After manually moving the whole root, use `vapor-installer app
-select-root --root <absolute-path>` to validate the active release and refresh
-the external launcher pointer without moving or deleting files.
+move/restore guarantee. Host-owned dependencies and Steam-owned product
+payloads remain outside by ownership; Vapor does not add itself to PATH,
+profiles, registry, XDG, or home-directory locator files. A Steam/depot
+launcher cannot discover a root on another drive merely by walking up from its
+directory; its root handoff belongs to that product's integration. After
+manually moving the whole root, `bin/vapor` resolves the moved root from its
+own location. If that launcher is missing, use `vapor-installer app
+ensure-launcher --root <absolute-path>` to validate the installation and
+recreate it inside the root.
 
 The new Linux storage volume is mounted read-write at `/mnt/storage_alpha` as
 Btrfs. The selected Vapor root is `/mnt/storage_alpha/Vapor`; no existing

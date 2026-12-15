@@ -21,9 +21,9 @@ pub const VAPOR_ROOT_MARKER_FILE_NAME: &str = "Vapor-Root.toml";
 /// Exact schema-1 marker content written by setup after the owner selects a root.
 pub const VAPOR_ROOT_MARKER_CONTENT: &str =
     "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor-root\"\n";
-/// A small external locator for launchers that do not live under the selected
-/// root (notably a Steam depot on a different drive). It contains a path only;
-/// all Vapor data stays below the selected root.
+/// Historical home-locator filename. The current setup no longer creates or
+/// reads it for root discovery; explicit erase cleanup can remove a matching
+/// file left by older installs.
 pub const VAPOR_ROOT_POINTER_FILE_NAME: &str = ".vapor-root";
 static NEXT_POINTER_TEMP: AtomicU64 = AtomicU64::new(0);
 
@@ -105,10 +105,8 @@ impl fmt::Display for ProductLayoutError {
 
 impl std::error::Error for ProductLayoutError {}
 
-/// Resolve the one explicitly selected Vapor root from process context, the
-/// running executable, or the per-user locator used by external launchers. The
-/// locator only points to a root previously selected by the owner; it is not a
-/// default location for Vapor data.
+/// Resolve the one explicitly selected Vapor root from process context or the
+/// running executable. No home-directory or OS-managed root lookup is used.
 pub fn vapor_root() -> Option<PathBuf> {
     let root = env::var_os(VAPOR_ROOT_ENV);
     if let Some(root) = root {
@@ -119,7 +117,7 @@ pub fn vapor_root() -> Option<PathBuf> {
     {
         return Some(root);
     }
-    current_user_home().and_then(|home| read_registered_vapor_root_at(&home))
+    None
 }
 
 fn validated_explicit_vapor_root(root: &Path) -> Option<PathBuf> {
@@ -209,84 +207,6 @@ pub fn remove_registered_vapor_root_pointer_for_at(home: &Path, root: &Path) -> 
     #[cfg(unix)]
     FileSync::sync_directory(home)?;
     Ok(true)
-}
-
-/// Persist the owner's explicit root choice for out-of-root launchers. The
-/// locator is a single path string and is atomically replaced in the user's
-/// home directory; managed payload and state are never stored there.
-pub fn write_registered_vapor_root_at(home: &Path, root: &Path) -> io::Result<()> {
-    if !is_absolute_for(env::consts::OS == "windows", root) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "selected Vapor root must be absolute",
-        ));
-    }
-    let root = fs::canonicalize(root)?;
-    if !valid_root_marker(&root) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "selected Vapor root has no valid root marker",
-        ));
-    }
-    let metadata = fs::symlink_metadata(home)?;
-    if !metadata.is_dir() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "user home for the Vapor root locator must be a directory",
-        ));
-    }
-
-    let pointer = home.join(VAPOR_ROOT_POINTER_FILE_NAME);
-    match fs::symlink_metadata(&pointer) {
-        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Vapor root locator must not be a symlink or non-file",
-            ));
-        }
-        Ok(_) => {}
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(error),
-    }
-
-    for _ in 0..16 {
-        let sequence = NEXT_POINTER_TEMP.fetch_add(1, Ordering::Relaxed);
-        let temporary = home.join(format!(
-            ".{VAPOR_ROOT_POINTER_FILE_NAME}.{}.{}.tmp",
-            std::process::id(),
-            sequence
-        ));
-        let mut file = match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-        };
-        let result = (|| {
-            use io::Write;
-            writeln!(file, "{}", root.display())?;
-            file.sync_all()?;
-            replace_pointer(&temporary, &pointer)?;
-            #[cfg(unix)]
-            FileSync::sync_directory(home)?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        return result;
-    }
-    Err(io::Error::new(
-        io::ErrorKind::AlreadyExists,
-        "could not allocate a unique temporary Vapor root locator file",
-    ))
-}
-
-fn current_user_home() -> Option<PathBuf> {
-    user_home_directory()
 }
 
 /// Return the current user's platform-native home directory, preferring
@@ -1574,20 +1494,28 @@ mod vapor_root_path_tests {
     }
 
     #[test]
-    fn external_launchers_read_the_explicit_per_user_root_locator() {
+    fn launchers_resolve_the_root_from_their_own_location() {
         let linux_launcher =
             include_str!("../../../../resources/vapor/shell-scripts/linux/vapor-launch.sh");
         let windows_launcher =
             include_str!("../../../../resources/vapor/shell-scripts/windows/vapor-launch.cmd");
 
-        assert!(linux_launcher.contains("$HOME/.vapor-root"));
+        assert!(!linux_launcher.contains("$HOME/.vapor-root"));
+        assert!(linux_launcher.contains("export VAPOR_ROOT=\"$vapor_root\""));
         assert!(linux_launcher.contains("export TMPDIR=\"$vapor_root/tmp\""));
         assert!(!linux_launcher.contains("${VAPOR_HOME:-}"));
         assert!(linux_launcher.contains("$vapor_data_home/apps/vapor/active.version"));
         assert!(linux_launcher.contains("[ ! -L \"$root_to_check\" ]"));
         assert!(linux_launcher.contains("root_directory_chain_valid \"$active_release\""));
         assert!(linux_launcher.contains("root_directory_chain_valid \"$log_dir\""));
-        assert!(windows_launcher.contains("%USERPROFILE%\\.vapor-root"));
+        assert!(!windows_launcher.contains("%USERPROFILE%\\.vapor-root"));
+        assert_eq!(
+            windows_launcher
+                .matches("\r\n:vapor_root_marker_valid\r\n")
+                .count(),
+            1,
+            "the Windows root-marker subroutine must have exactly one label"
+        );
     }
 }
 
@@ -1599,7 +1527,6 @@ mod explicit_vapor_root_tests {
         read_registered_vapor_root_at, registered_vapor_root_pointer_for_at,
         remove_registered_vapor_root_pointer_for_at, state_root_for, validated_explicit_vapor_root,
         vapor_root_for, vapor_root_from_directory, vapor_root_from_executable,
-        write_registered_vapor_root_at,
     };
     use std::{ffi::OsStr, fs, path::PathBuf};
 
@@ -1721,35 +1648,6 @@ mod explicit_vapor_root_tests {
     }
 
     #[test]
-    fn registered_root_pointer_accepts_only_absolute_roots_with_a_valid_marker() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let home = std::env::temp_dir().join(format!(
-            "vapor-root-registration-{}-{nonce}",
-            std::process::id()
-        ));
-        let root = home.join("external-drive/Vapor");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(
-            root.join(VAPOR_ROOT_MARKER_FILE_NAME),
-            VAPOR_ROOT_MARKER_CONTENT,
-        )
-        .unwrap();
-
-        write_registered_vapor_root_at(&home, &root).unwrap();
-        assert_eq!(read_registered_vapor_root_at(&home), Some(root.clone()));
-
-        fs::write(home.join(".vapor-root"), "relative/Vapor\n").unwrap();
-        assert_eq!(read_registered_vapor_root_at(&home), None);
-
-        fs::write(home.join(".vapor-root"), "missing-marker\n").unwrap();
-        assert_eq!(read_registered_vapor_root_at(&home), None);
-        fs::remove_dir_all(home).unwrap();
-    }
-
-    #[test]
     fn erasure_removes_only_a_locator_that_points_to_the_erased_root() {
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1771,7 +1669,11 @@ mod explicit_vapor_root_tests {
             .unwrap();
         }
 
-        write_registered_vapor_root_at(&home, &root).unwrap();
+        fs::write(
+            home.join(VAPOR_ROOT_POINTER_FILE_NAME),
+            format!("{}\n", root.display()),
+        )
+        .unwrap();
         assert_eq!(
             registered_vapor_root_pointer_for_at(&home, &root),
             Some(home.join(".vapor-root"))
@@ -1779,7 +1681,11 @@ mod explicit_vapor_root_tests {
         assert!(remove_registered_vapor_root_pointer_for_at(&home, &root).unwrap());
         assert!(read_registered_vapor_root_at(&home).is_none());
 
-        write_registered_vapor_root_at(&home, &other_root).unwrap();
+        fs::write(
+            home.join(VAPOR_ROOT_POINTER_FILE_NAME),
+            format!("{}\n", other_root.display()),
+        )
+        .unwrap();
         assert_eq!(registered_vapor_root_pointer_for_at(&home, &root), None);
         assert!(!remove_registered_vapor_root_pointer_for_at(&home, &root).unwrap());
         assert_eq!(

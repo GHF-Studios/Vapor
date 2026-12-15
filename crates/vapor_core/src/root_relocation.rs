@@ -1,4 +1,4 @@
-//! Whole-root copy, verification, and launcher-locator repointing.
+//! Whole-root copy and verification.
 
 use ring::digest::{Context, SHA256};
 use std::{
@@ -25,7 +25,6 @@ pub struct VaporRootRelocationPreview {
 pub struct VaporRootRelocationReport {
     pub preview: VaporRootRelocationPreview,
     pub copied: bool,
-    pub locator_repointed: bool,
 }
 
 #[derive(Debug)]
@@ -141,30 +140,22 @@ fn preview_vapor_root_relocation_with(
     })
 }
 
-/// Copy and verify the selected Vapor root, then update the user's external
-/// launcher locator. The original root is always retained. The caller must
-/// ensure Vapor and managed child processes are stopped before applying.
+/// Copy and verify the selected Vapor root. The original root is always
+/// retained. Root-local launchers work from the copied location without
+/// updating any host-global locator. Stop Vapor and managed child processes
+/// before applying.
 pub fn relocate_vapor_root(
     source_root: &Path,
     destination_root: &Path,
-    user_home: &Path,
     apply: bool,
 ) -> Result<VaporRootRelocationReport, VaporRootRelocationError> {
-    relocate_vapor_root_with(
-        source_root,
-        destination_root,
-        user_home,
-        apply,
-        || false,
-        |_| {},
-    )
+    relocate_vapor_root_with(source_root, destination_root, apply, || false, |_| {})
 }
 
 /// Cancellable relocation with streamed copy progress for frontend operations.
 pub fn relocate_vapor_root_with(
     source_root: &Path,
     destination_root: &Path,
-    user_home: &Path,
     apply: bool,
     mut is_cancelled: impl FnMut() -> bool,
     mut report_progress: impl FnMut(VaporRootRelocationProgress),
@@ -181,7 +172,6 @@ pub fn relocate_vapor_root_with(
         return Ok(VaporRootRelocationReport {
             preview,
             copied: false,
-            locator_repointed: false,
         });
     }
 
@@ -200,17 +190,7 @@ pub fn relocate_vapor_root_with(
     if is_cancelled() {
         return Err(VaporRootRelocationError::Cancelled);
     }
-    vapor_product_layout::write_registered_vapor_root_at(user_home, &preview.destination_root)
-        .map_err(|source| VaporRootRelocationError::Io {
-            path: user_home.join(vapor_product_layout::VAPOR_ROOT_POINTER_FILE_NAME),
-            source,
-        })?;
-
-    Ok(VaporRootRelocationReport {
-        preview,
-        copied,
-        locator_repointed: true,
-    })
+    Ok(VaporRootRelocationReport { preview, copied })
 }
 
 fn validate_roots(
@@ -761,11 +741,11 @@ mod tests {
     }
 
     #[test]
-    fn apply_copies_verifies_and_repoints_without_removing_source() {
+    fn apply_copies_verifies_a_self_addressing_root_without_removing_source() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
+        fs::create_dir_all(source.join("bin")).expect("root bin");
+        fs::write(source.join("bin/vapor"), b"root-local launcher").expect("launcher");
         fs::create_dir_all(source.join("tools/cargo/home/registry")).expect("target directories");
         fs::write(
             source.join("tools/cargo/home/registry/index"),
@@ -775,26 +755,23 @@ mod tests {
         let destination = temp.path().join("destination");
 
         let report =
-            relocate_vapor_root(&source, &destination, &home, true).expect("apply root relocation");
+            relocate_vapor_root(&source, &destination, true).expect("apply root relocation");
 
         assert!(report.copied);
-        assert!(report.locator_repointed);
+        assert_eq!(
+            fs::read(destination.join("bin/vapor")).unwrap(),
+            b"root-local launcher"
+        );
         assert!(source.join("tools/cargo/home/registry/index").is_file());
         assert_eq!(
             fs::read(destination.join("tools/cargo/home/registry/index")).unwrap(),
             b"cache data"
-        );
-        assert_eq!(
-            vapor_product_layout::read_registered_vapor_root_at(&home),
-            Some(fs::canonicalize(&destination).unwrap())
         );
     }
 
     #[test]
     fn apply_preserves_file_modification_time_and_readonly_bit() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         let source_file = source.join("file.txt");
         fs::write(&source_file, b"portable metadata").expect("source file");
@@ -811,7 +788,7 @@ mod tests {
         let source_metadata = fs::metadata(&source_file).unwrap();
         let destination = temp.path().join("destination");
 
-        relocate_vapor_root(&source, &destination, &home, true).unwrap();
+        relocate_vapor_root(&source, &destination, true).unwrap();
 
         let copied_metadata = fs::metadata(destination.join("file.txt")).unwrap();
         assert_eq!(
@@ -827,8 +804,6 @@ mod tests {
     #[test]
     fn verified_existing_destination_allows_locator_retry() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         fs::write(source.join("file.txt"), b"same").expect("source file");
         let destination = temp.path().join("destination");
@@ -845,24 +820,20 @@ mod tests {
         )
         .unwrap();
 
-        let report =
-            relocate_vapor_root(&source, &destination, &home, true).expect("retry locator repoint");
+        let report = relocate_vapor_root(&source, &destination, true).expect("retry verified copy");
 
         assert!(!report.copied);
-        assert!(report.locator_repointed);
     }
 
     #[test]
     fn conflicting_destination_is_never_overwritten() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         let destination = temp.path().join("destination");
         fs::create_dir(&destination).expect("destination");
         fs::write(destination.join("authored.txt"), b"keep me").expect("authored file");
 
-        assert!(relocate_vapor_root(&source, &destination, &home, true).is_err());
+        assert!(relocate_vapor_root(&source, &destination, true).is_err());
         assert_eq!(
             fs::read(destination.join("authored.txt")).unwrap(),
             b"keep me"
@@ -873,30 +844,22 @@ mod tests {
     #[test]
     fn different_marked_destination_is_never_overwritten() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         let destination = vapor_root(temp.path(), "destination");
         fs::write(source.join("file.txt"), b"source").expect("source file");
         fs::write(destination.join("file.txt"), b"destination")
             .expect("different destination file");
 
-        assert!(relocate_vapor_root(&source, &destination, &home, true).is_err());
+        assert!(relocate_vapor_root(&source, &destination, true).is_err());
         assert_eq!(
             fs::read(destination.join("file.txt")).unwrap(),
             b"destination"
-        );
-        assert_eq!(
-            vapor_product_layout::read_registered_vapor_root_at(&home),
-            None
         );
     }
 
     #[test]
     fn cancellation_removes_only_staging_and_keeps_source_active() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         fs::write(source.join("file.txt"), vec![7; COPY_BUFFER_BYTES * 3])
             .expect("large test file");
@@ -905,7 +868,6 @@ mod tests {
         let result = relocate_vapor_root_with(
             &source,
             &destination,
-            &home,
             true,
             || cancel_after_progress.get(),
             |progress| {
@@ -918,10 +880,6 @@ mod tests {
         assert!(matches!(result, Err(VaporRootRelocationError::Cancelled)));
         assert!(source.join("file.txt").is_file());
         assert!(!destination.exists());
-        assert_eq!(
-            vapor_product_layout::read_registered_vapor_root_at(&home),
-            None
-        );
         assert!(fs::read_dir(temp.path()).unwrap().all(|entry| {
             !entry
                 .unwrap()
@@ -934,8 +892,6 @@ mod tests {
     #[test]
     fn pre_cancelled_relocation_stops_before_scan_or_progress() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         fs::write(source.join("file.txt"), b"content").expect("source file");
         let destination = temp.path().join("destination");
@@ -944,7 +900,6 @@ mod tests {
         let result = relocate_vapor_root_with(
             &source,
             &destination,
-            &home,
             true,
             || true,
             |_| progress_reported.set(true),
@@ -957,10 +912,6 @@ mod tests {
         );
         assert!(source.join("file.txt").is_file());
         assert!(!destination.exists());
-        assert_eq!(
-            vapor_product_layout::read_registered_vapor_root_at(&home),
-            None
-        );
     }
 
     #[test]
@@ -984,8 +935,6 @@ mod tests {
     #[test]
     fn source_change_during_copy_prevents_activation() {
         let temp = TempDir::new().expect("temporary directory");
-        let home = temp.path().join("home");
-        fs::create_dir(&home).expect("home");
         let source = vapor_root(temp.path(), "source");
         fs::write(source.join("large.bin"), vec![9; COPY_BUFFER_BYTES * 2])
             .expect("large test file");
@@ -994,7 +943,6 @@ mod tests {
         let result = relocate_vapor_root_with(
             &source,
             &destination,
-            &home,
             true,
             || false,
             |progress| {
@@ -1012,9 +960,5 @@ mod tests {
         ));
         assert!(source.join("late.txt").is_file());
         assert!(!destination.exists());
-        assert_eq!(
-            vapor_product_layout::read_registered_vapor_root_at(&home),
-            None
-        );
     }
 }
