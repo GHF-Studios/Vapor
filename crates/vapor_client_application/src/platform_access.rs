@@ -501,9 +501,16 @@ impl PlatformAccess {
         self.root.join("id_ed25519")
     }
     fn ensure_private_directory(&self) -> Result<(), PlatformAccessError> {
-        fs::create_dir_all(&self.root)
-            .map_err(|source| io_error("create SSH access directory", &self.root, source))?;
-        set_private_permissions(&self.root, true)
+        #[cfg(unix)]
+        {
+            fs::create_dir_all(&self.root)
+                .map_err(|source| io_error("create SSH access directory", &self.root, source))?;
+            set_private_permissions(&self.root, true)
+        }
+        #[cfg(windows)]
+        {
+            create_private_windows_directory(&self.root)
+        }
     }
     fn ensure_key_pair(
         &self,
@@ -511,7 +518,10 @@ impl PlatformAccess {
         private: &Path,
     ) -> Result<(), PlatformAccessError> {
         let public = public_key_path(private);
-        if private.is_file() && public.is_file() {
+        let private_exists = validate_ssh_state_path(private, false)?;
+        let public_exists = validate_ssh_state_path(&public, false)?;
+        if private_exists && public_exists {
+            set_private_permissions(private, false)?;
             let private_argument = private.to_string_lossy().into_owned();
             let output = tools
                 .keygen(["-y", "-P", "", "-f", private_argument.as_str()])
@@ -528,7 +538,8 @@ impl PlatformAccess {
             }
             return Ok(());
         }
-        if private.is_file() && !public.exists() {
+        if private_exists && !public_exists {
+            set_private_permissions(private, false)?;
             let private_argument = private.to_string_lossy().into_owned();
             let output = tools
                 .keygen(["-y", "-P", "", "-f", private_argument.as_str()])
@@ -541,7 +552,7 @@ impl PlatformAccess {
             atomic_private_write(&public, &output.stdout)?;
             return Ok(());
         }
-        if private.exists() || public.exists() {
+        if private_exists || public_exists {
             return Err(PlatformAccessError::IncompleteKeyPair);
         }
         let private_argument = private.to_string_lossy().into_owned();
@@ -576,8 +587,10 @@ impl PlatformAccess {
         )
     }
     fn read_proof(&self, id: &str) -> Result<LocalRequestProof, PlatformAccessError> {
+        self.ensure_private_directory()?;
         validate_request_id(id)?;
         let path = self.proof_path(id);
+        set_private_permissions(&path, false)?;
         let bytes = fs::read(&path)
             .map_err(|source| io_error("read local SSH request proof", &path, source))?;
         let proof: LocalRequestProof =
@@ -588,6 +601,7 @@ impl PlatformAccess {
         Ok(proof)
     }
     fn read_proofs(&self) -> Result<Vec<LocalRequestProof>, PlatformAccessError> {
+        self.ensure_private_directory()?;
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -908,7 +922,39 @@ fn atomic_private_write(path: &Path, bytes: &[u8]) -> Result<(), PlatformAccessE
         io_error("activate protected SSH state", path, source)
     })
 }
+fn validate_ssh_state_path(path: &Path, directory: bool) -> Result<bool, PlatformAccessError> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if !metadata.file_type().is_symlink()
+                && if directory {
+                    metadata.is_dir()
+                } else {
+                    metadata.is_file()
+                } =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(io_error(
+            "validate SSH state path",
+            path,
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a regular file or directory",
+            ),
+        )),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(io_error("inspect SSH state path", path, source)),
+    }
+}
+
 fn set_private_permissions(path: &Path, directory: bool) -> Result<(), PlatformAccessError> {
+    if !validate_ssh_state_path(path, directory)? {
+        return Err(io_error(
+            "protect SSH state",
+            path,
+            io::Error::new(io::ErrorKind::NotFound, "SSH state path does not exist"),
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -917,12 +963,211 @@ fn set_private_permissions(path: &Path, directory: bool) -> Result<(), PlatformA
             fs::Permissions::from_mode(if directory { 0o700 } else { 0o600 }),
         )
         .map_err(|source| io_error("protect SSH state", path, source))?;
+        Ok(())
     }
     #[cfg(windows)]
     {
-        let _ = (path, directory);
+        apply_windows_private_acl(path, directory)
+    }
+}
+
+#[cfg(any(windows, test))]
+fn private_windows_acl_sddl(user_sid: &str, directory: bool) -> String {
+    let inheritance = if directory { "OICI" } else { "" };
+    format!("D:P(A;{inheritance};FA;;;SY)(A;{inheritance};FA;;;{user_sid})")
+}
+
+#[cfg(windows)]
+fn create_private_windows_directory(path: &Path) -> Result<(), PlatformAccessError> {
+    use std::{mem::size_of, os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS, LocalFree},
+        Security::{
+            Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            SECURITY_ATTRIBUTES,
+        },
+        Storage::FileSystem::CreateDirectoryW,
+    };
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|source| io_error("create SSH access parent directory", parent, source))?;
+    }
+    let sid = current_windows_user_sid()?;
+    let sddl: Vec<u16> = private_windows_acl_sddl(&sid, true)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor = null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io_error(
+            "build private Windows ACL",
+            path,
+            io::Error::last_os_error(),
+        ));
+    }
+
+    let mut attributes = SECURITY_ATTRIBUTES {
+        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor,
+        bInheritHandle: 0,
+    };
+    let path_wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let created = unsafe { CreateDirectoryW(path_wide.as_ptr(), &mut attributes) };
+    let error = if created == 0 {
+        Some(io::Error::last_os_error())
+    } else {
+        None
+    };
+    unsafe { LocalFree(descriptor) };
+
+    if let Some(error) = error {
+        if error.raw_os_error() != Some(ERROR_ALREADY_EXISTS as i32)
+            && error.raw_os_error() != Some(ERROR_FILE_EXISTS as i32)
+        {
+            return Err(io_error("create SSH access directory", path, error));
+        }
+        set_private_permissions(path, true)?;
+    } else if !validate_ssh_state_path(path, true)? {
+        return Err(io_error(
+            "validate SSH access directory",
+            path,
+            io::Error::new(io::ErrorKind::NotFound, "created directory disappeared"),
+        ));
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn apply_windows_private_acl(path: &Path, directory: bool) -> Result<(), PlatformAccessError> {
+    use std::{os::windows::ffi::OsStrExt, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::LocalFree,
+        Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        Security::{DACL_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION},
+    };
+
+    let sid = current_windows_user_sid()?;
+    let sddl: Vec<u16> = private_windows_acl_sddl(&sid, directory)
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut descriptor = null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            1,
+            &mut descriptor,
+            null_mut(),
+        )
+    } == 0
+    {
+        return Err(io_error(
+            "build private Windows ACL",
+            path,
+            io::Error::last_os_error(),
+        ));
+    }
+
+    let path_wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let security_information = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+    let applied = unsafe {
+        windows_sys::Win32::Security::SetFileSecurityW(
+            path_wide.as_ptr(),
+            security_information,
+            descriptor,
+        )
+    };
+    unsafe { LocalFree(descriptor) };
+    if applied == 0 {
+        return Err(io_error(
+            "protect Windows SSH state",
+            path,
+            io::Error::last_os_error(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn current_windows_user_sid() -> Result<String, PlatformAccessError> {
+    use std::{mem::size_of, ptr::null_mut};
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, LocalFree},
+        Security::Authorization::ConvertSidToStringSidW,
+        Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+
+    let mut token = null_mut();
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return Err(PlatformAccessError::Io {
+            action: "read current Windows account",
+            path: PathBuf::new(),
+            source: io::Error::last_os_error(),
+        });
+    }
+    let result = (|| {
+        let mut required = 0_u32;
+        unsafe {
+            GetTokenInformation(token, TokenUser, null_mut(), 0, &mut required);
+        }
+        if required < size_of::<TOKEN_USER>() as u32 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut storage = vec![0_usize; (required as usize).div_ceil(size_of::<usize>())];
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenUser,
+                storage.as_mut_ptr().cast(),
+                required,
+                &mut required,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        let token_user = storage.as_ptr().cast::<TOKEN_USER>();
+        let sid = unsafe { (*token_user).User.Sid };
+        if sid.is_null() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "current token has no user SID",
+            ));
+        }
+        let mut sid_text = null_mut();
+        if unsafe { ConvertSidToStringSidW(sid, &mut sid_text) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let length = unsafe { (0..).take_while(|index| *sid_text.add(*index) != 0).count() };
+        let result = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_text, length) })
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error));
+        unsafe { LocalFree(sid_text.cast()) };
+        result
+    })();
+    unsafe { CloseHandle(token) };
+    result.map_err(|source| PlatformAccessError::Io {
+        action: "read current Windows account",
+        path: PathBuf::new(),
+        source,
+    })
 }
 
 /// Error from requester-side Platform SSH operations.
@@ -985,6 +1230,18 @@ impl std::error::Error for PlatformAccessError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_secret_acl_is_protected_and_limited_to_user_and_system() {
+        assert_eq!(
+            private_windows_acl_sddl("S-1-5-21-100-200-300-1001", true),
+            "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;S-1-5-21-100-200-300-1001)"
+        );
+        assert_eq!(
+            private_windows_acl_sddl("S-1-5-21-100-200-300-1001", false),
+            "D:P(A;;FA;;;SY)(A;;FA;;;S-1-5-21-100-200-300-1001)"
+        );
+    }
 
     #[test]
     fn request_policy_rejects_empty_purpose_and_mixed_host_admin() {
@@ -1080,6 +1337,29 @@ mod tests {
             args.iter()
                 .any(|value| value == "UserKnownHostsFile=/user/vapor/known_hosts")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn status_proof_rejects_symlinked_state_files() {
+        use std::os::unix::fs::symlink;
+
+        let root = std::env::temp_dir().join(format!(
+            "vapor-platform-access-symlink-test-{}",
+            std::process::id()
+        ));
+        let access = PlatformAccess::new(root.join("userdata")).unwrap();
+        access.ensure_private_directory().unwrap();
+        let id = "d9e256e7-8bbe-4c7e-be5d-2d11b5e2e190";
+        let outside = root.join("outside.json");
+        fs::write(&outside, br#"{"id":"d9e256e7-8bbe-4c7e-be5d-2d11b5e2e190","status_token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap();
+        symlink(&outside, access.proof_path(id)).unwrap();
+
+        assert!(matches!(
+            access.read_proof(id),
+            Err(PlatformAccessError::Io { source, .. }) if source.kind() == io::ErrorKind::InvalidInput
+        ));
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
