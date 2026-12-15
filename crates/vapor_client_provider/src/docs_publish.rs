@@ -102,7 +102,7 @@ fn upload_url(base_url: &str) -> Result<Url, String> {
 
 fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String> {
     let client_root = if source_root
-        .join(manifest::STANDALONE_APP_FILE_NAME)
+        .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME)
         .is_file()
     {
         source_root.to_path_buf()
@@ -110,7 +110,7 @@ fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String
         source_root.join("Vapor-Client")
     };
     if !client_root
-        .join(manifest::STANDALONE_APP_FILE_NAME)
+        .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME)
         .is_file()
     {
         return Err(format!(
@@ -125,7 +125,7 @@ fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String
 
     for name in [
         "README.md",
-        manifest::STANDALONE_APP_FILE_NAME,
+        manifest::STANDALONE_APP_TEMPLATE_FILE_NAME,
         "Vapor-Standalone.toml",
     ] {
         let from = client_root.join(name);
@@ -590,7 +590,9 @@ mod tests {
     fn public_bundle_contains_curated_docs_and_excludes_agent_files() {
         let source = TemporarySite::create().expect("temporary source root");
         fs::write(
-            source.path.join(manifest::STANDALONE_APP_FILE_NAME),
+            source
+                .path
+                .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME),
             "schema = 1\n",
         )
         .unwrap();
@@ -664,7 +666,9 @@ mod tests {
     fn public_bundle_rejects_placeholder_book_pages() {
         let source = TemporarySite::create().expect("temporary source root");
         fs::write(
-            source.path.join(manifest::STANDALONE_APP_FILE_NAME),
+            source
+                .path
+                .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME),
             "schema = 1\n",
         )
         .unwrap();

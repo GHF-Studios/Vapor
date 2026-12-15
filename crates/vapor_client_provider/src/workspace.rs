@@ -1,6 +1,6 @@
 //! Source-root policy loaded from Vapor manifests and adjacent source structure.
 //!
-//! `[root]` repositories are pure Vapor super-repositories; their direct Git
+//! `[source]` repositories are pure Vapor super-repositories; their direct Git
 //! submodules provide Cargo workspaces. `[workspace]` repositories are normal
 //! Vapor/Cargo workspaces rooted in the same directory. Vapor-managed content
 //! artifacts inside a workspace are registered by the workspace manifest instead
@@ -22,7 +22,7 @@ use std::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SourceRootKind {
-    /// Vapor application source/depot root.
+    /// Source-only repository root whose child workspaces are discovered.
     Root,
     /// Normal source workspace.
     Workspace,
@@ -107,11 +107,17 @@ impl WorkspaceManifest {
         let marker = manifest::source_root_marker(&source_root)?;
         let entity = manifest::read(&marker, &source_root)?;
         let (kind, id, name, organization) = match entity {
-            VaporEntity::Root {
+            VaporEntity::Source {
                 id,
                 name,
                 organization,
             } => (SourceRootKind::Root, id, name, organization),
+            VaporEntity::Root { id, .. } => {
+                return Err(format!("application root '{id}' is not a source checkout"));
+            }
+            VaporEntity::Product { id, .. } => {
+                return Err(format!("product '{id}' is not a source checkout"));
+            }
             VaporEntity::Workspace {
                 id,
                 name,
@@ -409,6 +415,18 @@ fn discover_root_cargo_workspaces(
                             path.display()
                         ));
                     }
+                    VaporEntity::Source { id, .. } => {
+                        return Err(format!(
+                            "root submodule '{}' declares nested source '{id}'; direct app children must be [workspace]",
+                            path.display()
+                        ));
+                    }
+                    VaporEntity::Product { id, .. } => {
+                        return Err(format!(
+                            "root submodule '{}' declares product '{id}'; direct app children must be [workspace]",
+                            path.display()
+                        ));
+                    }
                     VaporEntity::Registry { id, .. } => {
                         return Err(format!(
                             "root submodule '{}' declares registry '{id}'; direct app children must be [workspace]",
@@ -559,6 +577,18 @@ fn load_workspace_project(
         VaporEntity::Root { id, .. } => {
             return Err(format!(
                 "registered workspace project '{}' declares root '{id}'; workspace projects must use a content manifest",
+                project.path.display()
+            ));
+        }
+        VaporEntity::Source { id, .. } => {
+            return Err(format!(
+                "registered workspace project '{}' declares source '{id}'; workspace projects must use a content manifest",
+                project.path.display()
+            ));
+        }
+        VaporEntity::Product { id, .. } => {
+            return Err(format!(
+                "registered workspace project '{}' declares product '{id}'; workspace projects must use a content manifest",
                 project.path.display()
             ));
         }
@@ -813,8 +843,8 @@ mod tests {
         let workspace = root.join("Vapor");
         fs::create_dir_all(&workspace).expect("temporary workspace root");
         fs::write(
-            root.join("Standalone-App.vapor.toml"),
-            "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
+            root.join("Source.vapor.toml"),
+            "schema = 1\n\n[source]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nrepository = \"https://example.invalid/loo-cast\"\n",
         )
         .expect("root identity marker");
         fs::write(
@@ -854,8 +884,8 @@ mod tests {
         let child = root.join("legacy-tool");
         fs::create_dir_all(&child).expect("temporary child root");
         fs::write(
-            root.join("Standalone-App.vapor.toml"),
-            "schema = 1\n\n[root]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/loo-cast\"\n",
+            root.join("Source.vapor.toml"),
+            "schema = 1\n\n[source]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\nrepository = \"https://example.invalid/loo-cast\"\n",
         )
         .expect("root identity marker");
         fs::write(
@@ -885,8 +915,8 @@ mod tests {
         let workspace = root.join("Vapor");
         fs::create_dir_all(&workspace).expect("temporary workspace root");
         fs::write(
-            root.join("Standalone-App.vapor.toml"),
-            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
+            root.join("Source.vapor.toml"),
+            "schema = 1\n\n[source]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
         )
         .expect("standalone application source identity marker");
         fs::write(

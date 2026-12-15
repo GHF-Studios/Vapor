@@ -464,8 +464,9 @@ impl SourceWorkspace {
         let invocation = canonical_directory(invocation, "invocation directory")?;
         let marker = highest_marker(&invocation).ok_or_else(|| {
             format!(
-                    "'{}' is not inside a Vapor source root: no {} exists in any ancestor\nhelp: select a source under Vapor Home/sources or invoke Vapor from an authored repository",
+                "'{}' is not inside a Vapor source root: no {} or {} exists in any ancestor\nhelp: select a source under Vapor Home/sources or invoke Vapor from an authored repository",
                 invocation.display(),
+                manifest::SOURCE_FILE_NAME,
                 manifest::WORKSPACE_FILE_NAME
             )
         })?;
@@ -474,8 +475,8 @@ impl SourceWorkspace {
 
     /// Discover a source root from an explicit source selection.
     ///
-    /// If the selected directory itself contains a top-level `[workspace]` or
-    /// `[root]` source marker, that directory is the source root. Otherwise this
+    /// If the selected directory itself contains a top-level `[source]` or
+    /// `[workspace]` source marker, that directory is the source root. Otherwise this
     /// falls back to ambient invocation discovery so selecting a content child
     /// still resolves to its owning source root.
     ///
@@ -577,7 +578,7 @@ fn exact_source_marker(start: &Path) -> Result<Option<PathBuf>, String> {
     };
     let source = fs::read_to_string(&marker)
         .map_err(|error| format!("failed to read '{}': {error}", marker.display()))?;
-    if has_top_level_table(&source, "root") || has_top_level_table(&source, "workspace") {
+    if has_top_level_table(&source, "source") || has_top_level_table(&source, "workspace") {
         Ok(Some(marker))
     } else {
         Ok(None)
@@ -617,9 +618,17 @@ fn require_vapor_home_marker(marker: &Path, root: &Path) -> Result<String, Strin
 
 fn require_source_marker(marker: &Path, root: &Path) -> Result<String, String> {
     match manifest::read(marker, root)? {
-        VaporEntity::Root { id, .. } | VaporEntity::Workspace { id, .. } => Ok(id),
+        VaporEntity::Source { id, .. } | VaporEntity::Workspace { id, .. } => Ok(id),
+        VaporEntity::Root { id, .. } => Err(format!(
+            "highest Vapor manifest '{}' describes app/depot root '{id}', not a source checkout; open a [source] or [workspace] repository",
+            marker.display()
+        )),
+        VaporEntity::Product { id, .. } => Err(format!(
+            "highest Vapor manifest '{}' describes product '{id}', not a source checkout; open a [source] or [workspace] repository",
+            marker.display()
+        )),
         VaporEntity::Registry { id, .. } => Err(format!(
-            "highest Vapor manifest '{}' describes registry '{id}', not a source root; open a [root] or [workspace] repository",
+            "highest Vapor manifest '{}' describes registry '{id}', not a source checkout; open a [source] or [workspace] repository",
             marker.display()
         )),
         VaporEntity::Content { kind, id, .. } => Err(format!(
@@ -873,8 +882,8 @@ mod tests {
         let source_root = fixture.join("sources/Vapor-Client");
         fs::create_dir_all(source_root.join("Vapor")).expect("create nested workspace");
         fs::write(
-            source_root.join(crate::manifest::STANDALONE_APP_FILE_NAME),
-            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
+            source_root.join(crate::manifest::SOURCE_FILE_NAME),
+            "schema = 1\n\n[source]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nrepository = \"https://example.invalid/Vapor-Client\"\n",
         )
         .expect("write standalone source identity");
 

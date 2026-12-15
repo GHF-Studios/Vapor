@@ -12,8 +12,13 @@ use std::{
 };
 pub use vapor_content::ContentKind;
 
-/// Canonical filename for Vapor Client's standalone source-root identity.
-pub const STANDALONE_APP_FILE_NAME: &str = "Standalone-App.vapor.toml";
+/// Canonical filename for a source checkout identity.
+pub const SOURCE_FILE_NAME: &str = "Source.vapor.toml";
+/// Canonical filename for an installable product identity.
+pub const PRODUCT_FILE_NAME: &str = "Product.vapor.toml";
+/// Existing standalone template still consumed by packaging until Task 2
+/// replaces it with release policy and an installed-instance receipt.
+pub const STANDALONE_APP_TEMPLATE_FILE_NAME: &str = "Standalone-App.vapor.toml";
 /// Canonical filename for the installed Vapor application runtime manifest.
 pub const APP_FILE_NAME: &str = "App.vapor.toml";
 /// Canonical filename for a normal source workspace.
@@ -44,7 +49,25 @@ pub const CRATE_FILE_NAME: &str = ContentKind::Crate.manifest_file_name();
 /// The single identity declared by one marker file.
 #[derive(Debug, Clone)]
 pub enum VaporEntity {
-    /// The source and Steam-depot root of the Vapor application itself.
+    /// One source checkout identity.
+    Source {
+        /// Inferred identifier, `organization/name`.
+        id: String,
+        /// Local source name.
+        name: String,
+        /// Owning organization namespace.
+        organization: String,
+    },
+    /// One installable product identity.
+    Product {
+        /// Inferred identifier, `organization/name`.
+        id: String,
+        /// Local product name.
+        name: String,
+        /// Owning organization namespace.
+        organization: String,
+    },
+    /// An application/depot root, distinct from its source checkout.
     Root {
         /// Inferred identifier, `organization/name`.
         id: String,
@@ -86,7 +109,9 @@ impl VaporEntity {
     /// Inferred fully-qualified identifier.
     pub fn id(&self) -> &str {
         match self {
-            Self::Root { id, .. }
+            Self::Source { id, .. }
+            | Self::Product { id, .. }
+            | Self::Root { id, .. }
             | Self::Registry { id, .. }
             | Self::Workspace { id, .. }
             | Self::Content { id, .. } => id,
@@ -129,7 +154,7 @@ pub fn read(path: &Path, source_root: &Path) -> Result<VaporEntity, String> {
         .filter_map(|marker| fs::canonicalize(marker).ok())
         .map(shell_safe_path)
         .any(|root_marker| root_marker == canonical_path);
-    let prefix = if is_root_marker {
+    let prefix = if is_root_marker || !role.requires_source_prefix() {
         None
     } else {
         Some(read_source_prefix(&source_root)?)
@@ -163,11 +188,10 @@ fn read_source_prefix(source_root: &Path) -> Result<String, String> {
 
 /// Resolve the manifest that identifies a source root.
 ///
-/// Application source roots use [`STANDALONE_APP_FILE_NAME`], normal
-/// workspaces use [`WORKSPACE_FILE_NAME`], and registry roots use
-/// [`REGISTRY_FILE_NAME`]. Delivery policy files do not declare source identity.
-/// Installed app roots use [`APP_FILE_NAME`] and are intentionally not source
-/// roots.
+/// Source-only roots use [`SOURCE_FILE_NAME`], ordinary workspaces use
+/// [`WORKSPACE_FILE_NAME`], and registry roots use [`REGISTRY_FILE_NAME`].
+/// Product identities and delivery policy files do not declare source identity.
+/// App/depot roots use [`APP_FILE_NAME`] and are not source roots.
 ///
 /// # Errors
 ///
@@ -180,7 +204,7 @@ pub fn source_root_marker(root: &Path) -> Result<PathBuf, String> {
             format!(
                 "no Vapor source-root manifest found in '{}'; expected {}, {}, or {}",
                 root.display(),
-                STANDALONE_APP_FILE_NAME,
+                SOURCE_FILE_NAME,
                 WORKSPACE_FILE_NAME,
                 REGISTRY_FILE_NAME
             )
@@ -189,20 +213,16 @@ pub fn source_root_marker(root: &Path) -> Result<PathBuf, String> {
 
 /// Recognized source-root manifest paths in precedence order.
 pub fn source_root_marker_candidates(root: &Path) -> Vec<PathBuf> {
-    [
-        STANDALONE_APP_FILE_NAME,
-        WORKSPACE_FILE_NAME,
-        REGISTRY_FILE_NAME,
-    ]
-    .into_iter()
-    .map(|name| root.join(name))
-    .collect()
+    [SOURCE_FILE_NAME, WORKSPACE_FILE_NAME, REGISTRY_FILE_NAME]
+        .into_iter()
+        .map(|name| root.join(name))
+        .collect()
 }
 
 /// Recognized root-level manifest paths in precedence order.
 pub fn root_marker_candidates(root: &Path) -> Vec<PathBuf> {
     [
-        STANDALONE_APP_FILE_NAME,
+        SOURCE_FILE_NAME,
         APP_FILE_NAME,
         WORKSPACE_FILE_NAME,
         REGISTRY_FILE_NAME,
@@ -246,7 +266,8 @@ fn shell_safe_path(path: PathBuf) -> PathBuf {
 
 #[derive(Debug, Clone, Copy)]
 enum ManifestRole {
-    StandaloneApp,
+    Source,
+    Product,
     App,
     Registry,
     Workspace,
@@ -259,7 +280,8 @@ impl ManifestRole {
             return Err(format!("manifest path has no filename: {}", path.display()));
         };
         match file_name {
-            STANDALONE_APP_FILE_NAME => Ok(Self::StandaloneApp),
+            SOURCE_FILE_NAME => Ok(Self::Source),
+            PRODUCT_FILE_NAME => Ok(Self::Product),
             APP_FILE_NAME => Ok(Self::App),
             REGISTRY_FILE_NAME => Ok(Self::Registry),
             WORKSPACE_FILE_NAME => Ok(Self::Workspace),
@@ -283,16 +305,24 @@ impl ManifestRole {
 
     fn expected_section(self) -> &'static str {
         match self {
-            Self::StandaloneApp | Self::App => "root",
+            Self::Source => "source",
+            Self::Product => "product",
+            Self::App => "root",
             Self::Registry => "registry",
             Self::Workspace => "workspace",
             Self::Content(kind) => kind.as_str(),
         }
     }
+
+    fn requires_source_prefix(self) -> bool {
+        matches!(self, Self::Content(_))
+    }
 }
 
 #[derive(Debug, Deserialize)]
 struct VaporToml {
+    source: Option<GlobalMetadata>,
+    product: Option<GlobalMetadata>,
     root: Option<GlobalMetadata>,
     registry: Option<GlobalMetadata>,
     workspace: Option<GlobalMetadata>,
@@ -316,9 +346,9 @@ impl VaporToml {
     fn source_identity(&self, role: ManifestRole, path: &Path) -> Result<String, String> {
         self.reject_extra_sections(role, path)?;
         match role {
-            ManifestRole::StandaloneApp => {
-                let metadata = self.required_global("root", path)?;
-                let (name, organization) = validate_global(metadata, "[root]", path)?;
+            ManifestRole::Source => {
+                let metadata = self.required_global("source", path)?;
+                let (name, organization) = validate_global(metadata, "[source]", path)?;
                 Ok(format!("{organization}/{name}"))
             }
             ManifestRole::Registry => {
@@ -331,10 +361,10 @@ impl VaporToml {
                 let (name, organization) = validate_global(metadata, "[workspace]", path)?;
                 Ok(format!("{organization}/{name}"))
             }
-            ManifestRole::App | ManifestRole::Content(_) => Err(format!(
+            ManifestRole::Product | ManifestRole::App | ManifestRole::Content(_) => Err(format!(
                 "'{}' cannot identify a source root; expected {}, {}, or {}",
                 path.display(),
-                STANDALONE_APP_FILE_NAME,
+                SOURCE_FILE_NAME,
                 WORKSPACE_FILE_NAME,
                 REGISTRY_FILE_NAME
             )),
@@ -349,7 +379,25 @@ impl VaporToml {
     ) -> Result<VaporEntity, String> {
         self.reject_extra_sections(role, path)?;
         match role {
-            ManifestRole::StandaloneApp | ManifestRole::App => {
+            ManifestRole::Source => {
+                let metadata = self.required_global("source", path)?;
+                let (name, organization) = validate_global(metadata, "[source]", path)?;
+                Ok(VaporEntity::Source {
+                    id: format!("{organization}/{name}"),
+                    name,
+                    organization,
+                })
+            }
+            ManifestRole::Product => {
+                let metadata = self.required_global("product", path)?;
+                let (name, organization) = validate_global(metadata, "[product]", path)?;
+                Ok(VaporEntity::Product {
+                    id: format!("{organization}/{name}"),
+                    name,
+                    organization,
+                })
+            }
+            ManifestRole::App => {
                 let metadata = self.required_global("root", path)?;
                 let (name, organization) = validate_global(metadata, "[root]", path)?;
                 Ok(VaporEntity::Root {
@@ -394,6 +442,8 @@ impl VaporToml {
 
     fn required_global(&self, section: &str, path: &Path) -> Result<&GlobalMetadata, String> {
         match section {
+            "source" => self.source.as_ref(),
+            "product" => self.product.as_ref(),
             "root" => self.root.as_ref(),
             "registry" => self.registry.as_ref(),
             "workspace" => self.workspace.as_ref(),
@@ -449,6 +499,12 @@ impl VaporToml {
 
     fn present_identity_sections(&self) -> Vec<&'static str> {
         let mut sections = Vec::new();
+        if self.source.is_some() {
+            sections.push("source");
+        }
+        if self.product.is_some() {
+            sections.push("product");
+        }
         if self.root.is_some() {
             sections.push("root");
         }
@@ -527,9 +583,9 @@ fn require_prefix<'a>(
 ) -> Result<&'a str, String> {
     prefix.ok_or_else(|| {
         format!(
-            "{section} in '{}' cannot be the source root identity; declare [root] in {}, or [workspace] in {}, and move {section} into a Cargo package directory",
+            "{section} in '{}' cannot be the source root identity; declare [source] in {}, or [workspace] in {}, and move {section} into a Cargo package directory",
             path.display(),
-            STANDALONE_APP_FILE_NAME,
+            SOURCE_FILE_NAME,
             WORKSPACE_FILE_NAME
         )
     })
@@ -590,4 +646,98 @@ fn validate_name(value: &str, label: &str, path: &Path) -> Result<String, String
         ));
     }
     Ok(trimmed.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WORKSPACE_FILE_NAME, read, source_root_marker};
+    use std::{fs, path::PathBuf, time::SystemTime};
+
+    fn temporary_root(label: &str) -> PathBuf {
+        let nonce = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vapor-manifest-role-{label}-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create manifest fixture");
+        root
+    }
+
+    #[test]
+    fn source_manifest_declares_the_checkout_identity() {
+        let root = temporary_root("source");
+        let marker = root.join("Source.vapor.toml");
+        fs::write(
+            &marker,
+            "schema = 1\n\n[source]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nrepository = \"https://github.com/GHF-Studios/Vapor-Client\"\n",
+        )
+        .unwrap();
+
+        let entity = read(&marker, &root).expect("read source identity");
+
+        assert_eq!(entity.id(), "ghf-studios/vapor-client");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn product_manifest_declares_a_separate_product_identity() {
+        let root = temporary_root("product");
+        let marker = root.join("Product.vapor.toml");
+        fs::write(
+            &marker,
+            "schema = 1\n\n[product]\nname = \"vapor\"\norganization = \"ghf-studios\"\n",
+        )
+        .unwrap();
+
+        let entity = read(&marker, &root).expect("read product identity");
+
+        assert_eq!(entity.id(), "ghf-studios/vapor");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn retired_standalone_app_filename_is_not_a_source_marker() {
+        let root = temporary_root("retired-source");
+        fs::write(
+            root.join("Standalone-App.vapor.toml"),
+            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\n",
+        )
+        .unwrap();
+
+        assert!(source_root_marker(&root).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn product_identity_is_not_a_source_root_marker() {
+        let root = temporary_root("product-not-source");
+        fs::write(
+            root.join("Product.vapor.toml"),
+            "schema = 1\n\n[product]\nname = \"vapor\"\norganization = \"ghf-studios\"\n",
+        )
+        .unwrap();
+
+        assert!(source_root_marker(&root).is_err());
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn ordinary_workspace_remains_a_source_marker_without_source_manifest() {
+        let root = temporary_root("workspace-only");
+        let marker = root.join(WORKSPACE_FILE_NAME);
+        fs::write(
+            &marker,
+            "schema = 1\n\n[workspace]\nname = \"loo-cast\"\norganization = \"ghf-studios\"\n",
+        )
+        .unwrap();
+
+        assert_eq!(source_root_marker(&root).unwrap(), marker);
+
+        fs::remove_dir_all(root).unwrap();
+    }
 }

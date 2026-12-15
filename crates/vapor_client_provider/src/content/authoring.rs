@@ -287,6 +287,18 @@ pub fn discover(paths: &EnvironmentPaths) -> Result<ContentCatalog, String> {
                     project.path().display()
                 ));
             }
+            VaporEntity::Source { id, .. } => {
+                return Err(format!(
+                    "registered workspace project '{}' declares nested source '{id}'",
+                    project.path().display()
+                ));
+            }
+            VaporEntity::Product { id, .. } => {
+                return Err(format!(
+                    "registered workspace project '{}' declares product '{id}'",
+                    project.path().display()
+                ));
+            }
             VaporEntity::Registry { id, .. } => {
                 return Err(format!(
                     "registered workspace project '{}' declares registry '{id}'",
