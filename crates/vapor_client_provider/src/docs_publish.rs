@@ -100,33 +100,62 @@ fn upload_url(base_url: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+pub(crate) fn stage_standalone_docs(source_root: &Path, destination: &Path) -> Result<(), String> {
+    let client_root = client_source_root(source_root)?;
+    fs::create_dir_all(destination).map_err(|error| {
+        format!(
+            "could not create standalone documentation directory '{}': {error}",
+            destination.display()
+        )
+    })?;
+    build_site(&client_root, destination)
+}
+
 fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String> {
-    let client_root = if source_root
-        .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME)
-        .is_file()
-    {
+    let client_root = client_source_root(source_root)?;
+    let temporary = vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
+    let staging = TemporarySite::create_under(&temporary)?;
+    let site = staging.path.join("site");
+    build_site(&client_root, &site)?;
+
+    let output = vapor_core::managed_process::background_command("tar")
+        .args(["-czf", "-", "-C"])
+        .arg(&site)
+        .arg(".")
+        .output()
+        .map_err(|error| format!("could not start the system tar utility: {error}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "could not archive Vapor documentation: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output.stdout)
+}
+
+fn client_source_root(source_root: &Path) -> Result<PathBuf, String> {
+    let client_root = if source_root.join(manifest::SOURCE_FILE_NAME).is_file() {
         source_root.to_path_buf()
     } else {
         source_root.join("Vapor-Client")
     };
-    if !client_root
-        .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME)
-        .is_file()
-    {
+    if !client_root.join(manifest::SOURCE_FILE_NAME).is_file() {
         return Err(format!(
             "Vapor Client sources were not found under '{}'",
             source_root.display()
         ));
     }
-    let temporary = vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
-    let staging = TemporarySite::create_under(&temporary)?;
-    let site = staging.path.join("site");
+    Ok(client_root)
+}
+
+fn build_site(client_root: &Path, site: &Path) -> Result<(), String> {
     fs::create_dir_all(&site).map_err(|error| error.to_string())?;
 
     for name in [
         "README.md",
-        manifest::STANDALONE_APP_TEMPLATE_FILE_NAME,
-        "Vapor-Standalone.toml",
+        manifest::SOURCE_FILE_NAME,
+        manifest::PRODUCT_FILE_NAME,
+        "Standalone-Release.vapor.toml",
     ] {
         let from = client_root.join(name);
         if from.is_file() {
@@ -150,20 +179,7 @@ fn build_bundle(source_root: &Path, vapor_root: &Path) -> Result<Vec<u8>, String
     let guide_links = discover_guides(&site.join("shell"))?;
     write_site_index(&site, &book_links, &guide_links)?;
     validate_site_tree(&site)?;
-
-    let output = vapor_core::managed_process::background_command("tar")
-        .args(["-czf", "-", "-C"])
-        .arg(&site)
-        .arg(".")
-        .output()
-        .map_err(|error| format!("could not start the system tar utility: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "could not archive Vapor documentation: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(output.stdout)
+    Ok(())
 }
 
 struct TemporarySite {
@@ -508,7 +524,7 @@ fn write_site_index(root: &Path, books: &[BookLink], guides: &[GuideLink]) -> Re
         })
         .collect::<String>();
     let contents = format!(
-        "<!doctype html><meta charset=\"utf-8\"><title>Vapor Documentation</title><h1>Vapor Documentation</h1><h2>Books</h2><ul>{book_links}</ul><h2>Shell guides</h2><ul>{guide_links}</ul><h2>Client</h2><ul><li><a href=\"client/README.md\">README</a></li><li><a href=\"client/Standalone-App.vapor.toml\">Standalone app manifest</a></li><li><a href=\"client/Vapor-Standalone.toml\">Standalone release targets</a></li><li><a href=\"vapor/roadmap/README.md\">Roadmap</a></li></ul>"
+        "<!doctype html><meta charset=\"utf-8\"><title>Vapor Documentation</title><h1>Vapor Documentation</h1><h2>Books</h2><ul>{book_links}</ul><h2>Shell guides</h2><ul>{guide_links}</ul><h2>Client</h2><ul><li><a href=\"client/README.md\">README</a></li><li><a href=\"client/Source.vapor.toml\">Source identity</a></li><li><a href=\"client/Product.vapor.toml\">Product identity</a></li><li><a href=\"client/Standalone-Release.vapor.toml\">Standalone release policy</a></li><li><a href=\"vapor/roadmap/README.md\">Roadmap</a></li></ul>"
     );
     fs::write(root.join("index.html"), contents).map_err(|error| error.to_string())
 }
@@ -589,14 +605,17 @@ mod tests {
     #[test]
     fn public_bundle_contains_curated_docs_and_excludes_agent_files() {
         let source = TemporarySite::create().expect("temporary source root");
+        fs::write(source.path.join(manifest::SOURCE_FILE_NAME), "schema = 1\n").unwrap();
         fs::write(
-            source
-                .path
-                .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME),
+            source.path.join(manifest::PRODUCT_FILE_NAME),
             "schema = 1\n",
         )
         .unwrap();
-        fs::write(source.path.join("Vapor-Standalone.toml"), "schema = 1\n").unwrap();
+        fs::write(
+            source.path.join("Standalone-Release.vapor.toml"),
+            "schema = 1\n",
+        )
+        .unwrap();
         fs::write(source.path.join("README.md"), "public readme\n").unwrap();
         let cli_docs = source.path.join("Vapor-CLI/crates/vapor_cli/docs");
         fs::create_dir_all(&cli_docs).unwrap();
@@ -637,12 +656,17 @@ mod tests {
         assert!(
             listing
                 .lines()
-                .any(|path| { path == "./client/Standalone-App.vapor.toml" })
+                .any(|path| { path == "./client/Source.vapor.toml" })
         );
         assert!(
             listing
                 .lines()
-                .any(|path| path == "./client/Vapor-Standalone.toml")
+                .any(|path| path == "./client/Product.vapor.toml")
+        );
+        assert!(
+            listing
+                .lines()
+                .any(|path| path == "./client/Standalone-Release.vapor.toml")
         );
         assert!(!listing.lines().any(|path| {
             path == "./client/Steam-Delivery.vapor.toml" || path == "./client/App.vapor.toml"
@@ -665,10 +689,14 @@ mod tests {
     #[test]
     fn public_bundle_rejects_placeholder_book_pages() {
         let source = TemporarySite::create().expect("temporary source root");
+        fs::write(source.path.join(manifest::SOURCE_FILE_NAME), "schema = 1\n").unwrap();
         fs::write(
-            source
-                .path
-                .join(manifest::STANDALONE_APP_TEMPLATE_FILE_NAME),
+            source.path.join(manifest::PRODUCT_FILE_NAME),
+            "schema = 1\n",
+        )
+        .unwrap();
+        fs::write(
+            source.path.join("Standalone-Release.vapor.toml"),
             "schema = 1\n",
         )
         .unwrap();

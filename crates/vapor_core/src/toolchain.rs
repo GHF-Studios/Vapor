@@ -1378,7 +1378,7 @@ mod tests {
         .expect("write installation toolchain metadata");
         fs::write(
             root.join("Vapor-Home.toml"),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write Vapor home marker");
 
@@ -1409,7 +1409,7 @@ mod tests {
         fs::create_dir_all(&root).expect("create app root");
         fs::write(
             root.join("Vapor-Home.toml"),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write Vapor home marker");
 

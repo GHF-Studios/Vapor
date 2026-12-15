@@ -14,7 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
 
 const INSTALLED_ECOSYSTEM_METADATA_FILE_NAME: &str = "ecosystem.toml";
-const STANDALONE_MANIFEST_FILE_NAME: &str = "Vapor-Standalone.toml";
+const STANDALONE_MANIFEST_FILE_NAME: &str = "Standalone-Release.vapor.toml";
 
 #[derive(Debug, Clone)]
 pub struct EcosystemBootstrap {
@@ -776,13 +776,13 @@ impl std::error::Error for EcosystemError {}
 
 #[cfg(test)]
 mod tests {
-    use super::load_bootstrap_file;
+    use super::{STANDALONE_MANIFEST_FILE_NAME, load_bootstrap_file};
     use std::fs;
 
     #[test]
     fn ecosystem_bootstrap_reads_ecosystem_reference() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("Vapor-Standalone.toml");
+        let path = directory.path().join(STANDALONE_MANIFEST_FILE_NAME);
         fs::write(
             &path,
             "schema = 1\n\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",
@@ -801,7 +801,7 @@ mod tests {
     #[test]
     fn ecosystem_bootstrap_rejects_declaration_side_id_field() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("Vapor-Standalone.toml");
+        let path = directory.path().join(STANDALONE_MANIFEST_FILE_NAME);
         fs::write(
             &path,
             "schema = 1\n\n[ecosystem]\nid = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",

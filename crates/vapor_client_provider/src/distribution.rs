@@ -977,7 +977,7 @@ schema = 1
 
 [steam]
 app-id = 10
-development-branch = "vapor-dev"
+development-branch = "dev"
 product = "packagepack"
 
 [steam.depots.common]
@@ -1004,6 +1004,7 @@ targets = ["x86_64-unknown-linux-gnu"]
             .expect("parse delivery policy")
             .expect("Steam policy is present");
         assert_eq!(manifest.application().app_id(), 10);
+        assert_eq!(manifest.application().development_branch(), "dev");
         assert_eq!(manifest.runtime_targets(), ["x86_64-unknown-linux-gnu"]);
     }
 
@@ -1017,7 +1018,7 @@ name = "loo-cast"
 
 [root.steam]
 app-id = 10
-development-branch = "vapor-dev"
+development-branch = "dev"
 product = "packagepack"
 "#;
         assert!(DistributionManifest::parse(old_shape, Path::new(FILE_NAME)).is_err());

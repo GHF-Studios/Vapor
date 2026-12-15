@@ -1817,7 +1817,7 @@ mod tests {
         fs::create_dir_all(&release).expect("create app release");
         fs::write(
             release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write app marker");
         let installation = VaporInstallation::from_explicit_root(release)
@@ -1871,7 +1871,7 @@ mod tests {
         fs::create_dir_all(&release).expect("create app release");
         fs::write(
             release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write app marker");
         let installation = VaporInstallation::from_explicit_root(release)
@@ -1951,7 +1951,7 @@ mod tests {
         fs::create_dir_all(&release).expect("create app release");
         fs::write(
             release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write app marker");
         let installation = VaporInstallation::from_explicit_root(release)
@@ -2029,7 +2029,7 @@ mod tests {
         fs::create_dir_all(&release).expect("create app release");
         fs::write(
             release.join(crate::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write app marker");
         let installation = VaporInstallation::from_explicit_root(release)

@@ -2904,7 +2904,7 @@ title = "Movement"
         .unwrap();
         fs::write(
             installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .unwrap();
         fs::write(
@@ -3036,7 +3036,7 @@ title = "Movement"
         .unwrap();
         fs::write(
             installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
@@ -3097,7 +3097,7 @@ title = "Movement"
         .unwrap();
         fs::write(
             installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))

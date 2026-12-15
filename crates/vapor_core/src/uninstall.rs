@@ -214,8 +214,8 @@ fn classify_legacy_vapor_roots_from(
                     .is_some_and(|manifest| {
                         manifest.get("schema").and_then(toml::Value::as_integer) == Some(1)
                             && manifest
-                                .get("vapor")
-                                .and_then(|vapor| vapor.get("id"))
+                                .get("home")
+                                .and_then(|home| home.get("product"))
                                 .and_then(toml::Value::as_str)
                                 == Some("ghf-studios/vapor")
                     })
@@ -2753,7 +2753,7 @@ mod tests {
             .expect("add unrecognized legacy data");
         std::fs::write(
             legacy_config.join("Vapor-Home.toml"),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("mark verified Vapor home");
 

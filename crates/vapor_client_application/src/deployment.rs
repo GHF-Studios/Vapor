@@ -18,7 +18,10 @@ pub fn deploy_application_with_context(
     if context.is_cancelled() {
         return Err("deployment was cancelled before promotion began".to_owned());
     }
-    if !workspace_root.join("Vapor-Standalone.toml").is_file() {
+    if !workspace_root
+        .join(vapor_core::standalone_manifests::RELEASE_FILE_NAME)
+        .is_file()
+    {
         return Err(format!(
             "root deploy is only for Vapor standalone source roots; use `content deploy` for authored game or engine products ({})",
             workspace_root.display()
@@ -121,7 +124,7 @@ pub fn package_application_with_context(
     let has_standalone_payload = paths
         .source()
         .root()
-        .join("Vapor-Standalone.toml")
+        .join(vapor_core::standalone_manifests::RELEASE_FILE_NAME)
         .is_file();
     context.set_phase(vapor_core::OperationPhase::Staging);
     let assets = if has_standalone_payload {

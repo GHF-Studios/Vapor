@@ -3602,7 +3602,7 @@ mod tests {
             app_id: 2122620,
             depot_ids: vec![2122621],
             runtime_targets: vec!["x86_64-unknown-linux-gnu".into()],
-            branch: "vapor-dev".into(),
+            branch: "dev".into(),
             account: "builder".into(),
             description: "release".into(),
             payload_reviewed: true,
@@ -3666,7 +3666,7 @@ mod tests {
             Some(0),
             ClientAction::Publishing(PublishingAction::PublishApplication {
                 review_id: "release-review".into(),
-                confirmation: "PUBLISH APPLICATION 2122620 TO vapor-dev".into(),
+                confirmation: "PUBLISH APPLICATION 2122620 TO dev".into(),
             }),
         ));
         assert_eq!(response.kind, ClientResponseKind::Rejected);

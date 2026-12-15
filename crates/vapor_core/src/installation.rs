@@ -15,8 +15,7 @@ pub const VAPOR_HOME_ENV: &str = "VAPOR_HOME";
 pub const VAPOR_PRODUCT_ROOT_ENV: &str = "VAPOR_PRODUCT_ROOT";
 pub const VAPOR_HOME_MANIFEST_FILE_NAME: &str = "Vapor-Home.toml";
 
-const HOME_MARKER: &str = "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n";
-const BUNDLE_MARKER: &str = "Vapor-Standalone.toml";
+const HOME_MARKER: &str = "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n";
 const BUNDLE_DIRS: &[&str] = &["bin", "docs", "examples", "metadata", "resources"];
 
 /// Known historical Vapor paths and their standalone-home destinations.
@@ -25,10 +24,6 @@ const BUNDLE_DIRS: &[&str] = &["bin", "docs", "examples", "metadata", "resources
 /// target runtime libraries stay.
 const LEGACY_HOME_PATHS: &[(&str, &str)] = &[
     (".vapor", "data/legacy-vapor"),
-    (
-        "Vapor-Standalone.toml",
-        "data/migration/Vapor-Standalone.toml",
-    ),
     ("Superworkspace.vapor.toml", "Superworkspace.vapor.toml"),
     ("bin", "bin"),
     ("cache", "cache"),
@@ -113,6 +108,7 @@ impl VaporInstallation {
             path: root.clone(),
             source,
         })?;
+        migrate_previous_home_marker(&canonical_root)?;
         validate_home_marker(&canonical_root)?;
         vapor_product_layout::state_root_for(&canonical_root).map_err(|_| {
             InstallationError::InvalidExplicitRoot {
@@ -162,6 +158,8 @@ impl VaporInstallation {
                 path: marker.clone(),
                 source,
             })?;
+        } else {
+            migrate_previous_home_marker(&canonical_root)?;
         }
         validate_home_marker(&canonical_root)?;
 
@@ -233,6 +231,7 @@ impl VaporInstallation {
 
         let home_marker = canonical_home.join(VAPOR_HOME_MANIFEST_FILE_NAME);
         if home_marker.is_file() {
+            migrate_previous_home_marker(&canonical_home)?;
             validate_home_marker(&canonical_home)?;
         } else {
             validate_home_adoption_entries(&canonical_home)?;
@@ -571,6 +570,7 @@ impl VaporInstallation {
 
         let marker = home_root.join(VAPOR_HOME_MANIFEST_FILE_NAME);
         if marker.is_file() {
+            migrate_previous_home_marker(&home_root)?;
             validate_home_marker(&home_root)?;
         } else {
             if home_root.join("App.vapor.toml").is_file() {
@@ -974,6 +974,44 @@ fn resolve_superworkspace_root(
     }
 }
 
+fn migrate_previous_home_marker(root: &Path) -> Result<(), InstallationError> {
+    let marker = root.join(VAPOR_HOME_MANIFEST_FILE_NAME);
+    let metadata = match fs::symlink_metadata(&marker) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(InstallationError::Io {
+                path: marker,
+                source,
+            });
+        }
+    };
+    if !metadata.file_type().is_file() {
+        return Err(InstallationError::InvalidExplicitRoot {
+            root: root.to_path_buf(),
+            reason: "Vapor-Home.toml must be a regular file",
+        });
+    }
+
+    let contents = fs::read_to_string(&marker).map_err(|source| InstallationError::Io {
+        path: marker.clone(),
+        source,
+    })?;
+    if contents == HOME_MARKER {
+        return Ok(());
+    }
+
+    const PREVIOUS_HOME_MARKER: &str = "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n";
+    if contents != PREVIOUS_HOME_MARKER {
+        return Ok(());
+    }
+
+    fs::write(&marker, HOME_MARKER).map_err(|source| InstallationError::Io {
+        path: marker,
+        source,
+    })
+}
+
 fn validate_home_marker(root: &Path) -> Result<(), InstallationError> {
     let marker = root.join(VAPOR_HOME_MANIFEST_FILE_NAME);
     let source = fs::read_to_string(&marker).map_err(|error| {
@@ -995,8 +1033,8 @@ fn validate_home_marker(root: &Path) -> Result<(), InstallationError> {
             reason: "Vapor-Home.toml is not valid TOML",
         })?;
     let manifest_identity = manifest
-        .get("vapor")
-        .and_then(|vapor| vapor.get("id"))
+        .get("home")
+        .and_then(|home| home.get("product"))
         .and_then(toml::Value::as_str);
     if manifest.get("schema").and_then(toml::Value::as_integer) != Some(1)
         || manifest_identity != Some("ghf-studios/vapor")
@@ -1013,7 +1051,6 @@ fn validate_home_adoption_entries(root: &Path) -> Result<(), InstallationError> 
     const ALLOWED_ENTRIES: &[&str] = &[
         "App.vapor.toml",
         "Superworkspace.vapor.toml",
-        "Vapor-Standalone.toml",
         "bin",
         "cache",
         "config",
@@ -1052,38 +1089,13 @@ fn validate_home_adoption_entries(root: &Path) -> Result<(), InstallationError> 
 }
 
 fn validate_bundle(root: &Path) -> Result<(), InstallationError> {
-    let marker = root.join(BUNDLE_MARKER);
-    let source = fs::read_to_string(&marker).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            InstallationError::InvalidBundle {
-                root: root.to_path_buf(),
-                reason: "Vapor-Standalone.toml is missing",
-            }
-        } else {
-            InstallationError::Io {
-                path: marker.clone(),
-                source: error,
-            }
+    let manifests = crate::standalone_manifests::read_bundle_manifests(root).map_err(|_| {
+        InstallationError::InvalidBundle {
+            root: root.to_path_buf(),
+            reason: "standalone release manifests or instance receipt are invalid",
         }
     })?;
-    let manifest: toml::Value =
-        toml::from_str(&source).map_err(|_| InstallationError::InvalidBundle {
-            root: root.to_path_buf(),
-            reason: "Vapor-Standalone.toml is not valid TOML",
-        })?;
-    let manifest_identity = manifest
-        .get("vapor")
-        .and_then(|vapor| vapor.get("id"))
-        .and_then(toml::Value::as_str);
-    if manifest.get("schema").and_then(toml::Value::as_integer) != Some(1)
-        || manifest_identity != Some("ghf-studios/vapor")
-    {
-        return Err(InstallationError::InvalidBundle {
-            root: root.to_path_buf(),
-            reason: "Vapor-Standalone.toml does not identify the supported release",
-        });
-    }
-    for directory in BUNDLE_DIRS {
+    for directory in &manifests.directories {
         if !root.join(directory).is_dir() {
             return Err(InstallationError::InvalidBundle {
                 root: root.to_path_buf(),
@@ -1097,20 +1109,8 @@ fn validate_bundle(root: &Path) -> Result<(), InstallationError> {
             reason: "this platform is not a supported Vapor release target",
         })?
         .triple();
-    let payload_target = manifest
-        .get("payload")
-        .and_then(|payload| payload.get("target"))
-        .and_then(toml::Value::as_str);
-    let declared_targets = manifest
-        .get("payload")
-        .and_then(|payload| payload.get("targets"))
-        .and_then(toml::Value::as_array);
-    if payload_target != Some(host_target)
-        || !declared_targets.is_some_and(|targets| {
-            targets
-                .iter()
-                .any(|target| target.as_str() == Some(host_target))
-        })
+    if manifests.target != host_target
+        || !manifests.targets.iter().any(|target| target == host_target)
     {
         return Err(InstallationError::InvalidBundle {
             root: root.to_path_buf(),
@@ -2174,7 +2174,7 @@ mod selected_root_discovery_tests {
         .expect("write selected-root marker");
         fs::write(
             release.join(VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write active-release marker");
         fs::write(
@@ -2186,6 +2186,31 @@ mod selected_root_discovery_tests {
         let resolved = active_home_from_vapor_root(&root).expect("resolve selected root");
 
         assert_eq!(resolved, release.canonicalize().expect("canonical release"));
+        fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn explicit_home_migrates_the_previous_vapor_identity_marker() {
+        let root = fixture_root();
+        fs::create_dir_all(&root).expect("create existing Vapor home");
+        let marker = root.join(VAPOR_HOME_MANIFEST_FILE_NAME);
+        fs::write(
+            &marker,
+            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+        )
+        .expect("write previous home marker");
+
+        let installation = VaporInstallation::from_explicit_root(root.clone())
+            .expect("migrate previous home marker");
+
+        assert_eq!(
+            installation.root,
+            root.canonicalize().expect("canonical root")
+        );
+        assert_eq!(
+            fs::read_to_string(marker).expect("read migrated marker"),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n"
+        );
         fs::remove_dir_all(root).expect("remove fixture");
     }
 
@@ -2244,7 +2269,7 @@ mod selected_root_discovery_tests {
         fs::create_dir_all(&release).expect("create active release");
         fs::write(
             release.join(VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write active-release marker");
         fs::write(

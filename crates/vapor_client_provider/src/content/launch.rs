@@ -762,7 +762,7 @@ mod depot_tests {
         write(&command, "runtime");
         write(
             &root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         );
         write(
             &root.join("App.vapor.toml"),

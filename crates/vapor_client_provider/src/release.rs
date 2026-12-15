@@ -416,7 +416,7 @@ mod target_tests {
         std::fs::create_dir_all(&source).expect("source directory");
         std::fs::write(
             home.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("Vapor home marker");
         let executable = binary_dir.join(format!("vapor{}", std::env::consts::EXE_SUFFIX));

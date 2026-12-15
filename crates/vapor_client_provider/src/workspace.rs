@@ -337,37 +337,13 @@ fn source_runtime_targets(path: &Path, kind: SourceRootKind) -> Result<Vec<Strin
     .map(|runtime| runtime.targets)
     .unwrap_or_default();
     if targets.is_empty() && kind == SourceRootKind::Root {
-        let standalone_marker = path
-            .parent()
-            .unwrap_or_else(|| Path::new("."))
-            .join("Vapor-Standalone.toml");
+        let standalone_root = path.parent().unwrap_or_else(|| Path::new("."));
+        let standalone_marker =
+            standalone_root.join(vapor_core::standalone_manifests::RELEASE_FILE_NAME);
         if standalone_marker.is_file() {
-            let standalone_source = fs::read_to_string(&standalone_marker).map_err(|error| {
-                format!("failed to read '{}': {error}", standalone_marker.display())
-            })?;
-            let standalone: toml::Value = toml::from_str(&standalone_source).map_err(|error| {
-                format!("failed to parse '{}': {error}", standalone_marker.display())
-            })?;
-            targets = standalone
-                .get("payload")
-                .and_then(|payload| payload.get("targets"))
-                .and_then(toml::Value::as_array)
-                .ok_or_else(|| {
-                    format!(
-                        "standalone release marker '{}' must declare payload.targets",
-                        standalone_marker.display()
-                    )
-                })?
-                .iter()
-                .map(|target| {
-                    target.as_str().map(ToOwned::to_owned).ok_or_else(|| {
-                        format!(
-                            "standalone target entries in '{}' must be strings",
-                            standalone_marker.display()
-                        )
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            targets = vapor_core::standalone_manifests::read_source_release_inputs(standalone_root)
+                .map_err(|error| format!("invalid standalone release inputs: {error}"))?
+                .targets;
         }
     }
     validate_runtime_targets(path, targets)
@@ -920,10 +896,21 @@ mod tests {
         )
         .expect("standalone application source identity marker");
         fs::write(
-            root.join("Vapor-Standalone.toml"),
-            "schema = 1\n\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://example.invalid/Vapor-Client\"\n\n[payload]\ntargets = [\"x86_64-unknown-linux-gnu\", \"x86_64-pc-windows-gnullvm\"]\n",
+            root.join("Product.vapor.toml"),
+            "schema = 1\n\n[product]\nname = \"vapor\"\norganization = \"ghf-studios\"\n",
         )
-        .expect("standalone release target declaration");
+        .expect("product identity declaration");
+        fs::write(
+            root.join("Standalone-Release.vapor.toml"),
+            "schema = 1\n\n[release]\nproduct = \"ghf-studios/vapor\"\n\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://example.invalid/api/registry\"\n\n[payload]\ntargets = [\"x86_64-unknown-linux-gnu\", \"x86_64-pc-windows-gnullvm\"]\ndirectories = [\"bin\", \"docs\", \"examples\", \"metadata\", \"resources\"]\n",
+        )
+        .expect("standalone release policy");
+        fs::create_dir_all(root.join("release")).expect("release policy directory");
+        fs::write(
+            root.join("release/Vapor-Home.toml"),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        )
+        .expect("Vapor home identity");
         fs::write(
             root.join(".gitmodules"),
             "[submodule \"Vapor\"]\npath = Vapor\nurl = https://example.invalid/Vapor.git\n",

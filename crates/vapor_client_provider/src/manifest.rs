@@ -16,9 +16,6 @@ pub use vapor_content::ContentKind;
 pub const SOURCE_FILE_NAME: &str = "Source.vapor.toml";
 /// Canonical filename for an installable product identity.
 pub const PRODUCT_FILE_NAME: &str = "Product.vapor.toml";
-/// Existing standalone template still consumed by packaging until Task 2
-/// replaces it with release policy and an installed-instance receipt.
-pub const STANDALONE_APP_TEMPLATE_FILE_NAME: &str = "Standalone-App.vapor.toml";
 /// Canonical filename for the installed Vapor application runtime manifest.
 pub const APP_FILE_NAME: &str = "App.vapor.toml";
 /// Canonical filename for a normal source workspace.

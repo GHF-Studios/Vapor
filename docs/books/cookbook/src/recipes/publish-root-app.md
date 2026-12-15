@@ -16,7 +16,7 @@ Vapor-owned files are staged. A real upload requires the dedicated Steam build
 account and explicit confirmation:
 
 ```text
-root publish --account ACCOUNT --branch vapor-dev --yes
+root publish --account ACCOUNT --branch dev --yes
 ```
 
 The Steam publishing workflow sets `VAPOR_DISTRIBUTION_JOB=steam-release-v1`. Keep

@@ -609,11 +609,19 @@ fn require_vapor_home_marker(marker: &Path, root: &Path) -> Result<String, Strin
         .map_err(|error| format!("invalid Vapor home marker '{}': {error}", marker.display()))?;
     let source = fs::read_to_string(marker)
         .map_err(|error| format!("failed to read '{}': {error}", marker.display()))?;
-    let id = source
-        .lines()
-        .find_map(|line| line.trim().strip_prefix("id = \"")?.strip_suffix('"'))
-        .ok_or_else(|| format!("Vapor home marker '{}' has no id", marker.display()))?;
-    Ok(id.to_owned())
+    let manifest: toml::Value = toml::from_str(&source)
+        .map_err(|error| format!("invalid Vapor home marker '{}': {error}", marker.display()))?;
+    manifest
+        .get("home")
+        .and_then(|home| home.get("product"))
+        .and_then(toml::Value::as_str)
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| {
+            format!(
+                "Vapor home marker '{}' has no product reference",
+                marker.display()
+            )
+        })
 }
 
 fn require_source_marker(marker: &Path, root: &Path) -> Result<String, String> {
@@ -790,7 +798,7 @@ mod tests {
         .expect("write active release pointer");
         fs::write(
             release.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write app instance marker");
         (executable, release)
@@ -933,7 +941,7 @@ mod tests {
         .expect("write installed pin");
         fs::write(
             root.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
-            "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n",
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .expect("write Vapor home marker");
 

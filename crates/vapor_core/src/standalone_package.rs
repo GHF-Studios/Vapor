@@ -92,8 +92,6 @@ impl Error for StandalonePackageError {}
 /// This function does not build, sign, publish, activate, or deploy the stage.
 pub fn package_standalone_archive(
     stage_root: &Path,
-    app_manifest_template: &Path,
-    vapor_home_marker: &Path,
     platform: StandalonePlatform,
     version: &str,
     output: &Path,
@@ -107,12 +105,34 @@ pub fn package_standalone_archive(
             platform.archive_name()
         )));
     }
-    let template = read_regular_file(app_manifest_template, "standalone app manifest template")?;
-    let home_marker = read_regular_file(vapor_home_marker, "Vapor home marker")?;
-    let template = std::str::from_utf8(&template)
-        .map_err(|error| package_error(format!("standalone app manifest is not UTF-8: {error}")))?;
-    let app_manifest = versioned_app_manifest(template, version)?;
-    validate_vapor_home_marker(&home_marker)?;
+    let release =
+        crate::standalone_manifests::read_release_inputs(&stage_root).map_err(package_error)?;
+    if !release
+        .targets
+        .iter()
+        .any(|target| target == platform.target())
+    {
+        return Err(package_error(format!(
+            "{} is not declared by {}",
+            platform.target(),
+            crate::standalone_manifests::RELEASE_FILE_NAME
+        )));
+    }
+    let instance =
+        crate::standalone_manifests::render_instance_receipt(&release, version, platform.target())
+            .map_err(package_error)?;
+    let product_manifest = read_regular_file(
+        &stage_root.join(crate::standalone_manifests::PRODUCT_FILE_NAME),
+        "Vapor product manifest",
+    )?;
+    let release_manifest = read_regular_file(
+        &stage_root.join(crate::standalone_manifests::RELEASE_FILE_NAME),
+        "Vapor standalone release manifest",
+    )?;
+    let home_marker = read_regular_file(
+        &stage_root.join(crate::standalone_manifests::HOME_FILE_NAME),
+        "Vapor home marker",
+    )?;
     validate_stage(&stage_root, platform)?;
 
     let output_parent = output
@@ -150,6 +170,8 @@ pub fn package_standalone_archive(
     for relative in [
         PathBuf::from("bin").join(platform.target()),
         PathBuf::from("bin").join(platform.launcher()),
+        PathBuf::from("docs"),
+        PathBuf::from("examples"),
         PathBuf::from("resources/vapor/tools"),
         PathBuf::from("metadata/toolchain.toml"),
     ] {
@@ -172,11 +194,19 @@ pub fn package_standalone_archive(
         entries.push(ArchiveEntry::Directory(path.to_path_buf(), metadata));
     }
     entries.push(ArchiveEntry::Bytes(
-        PathBuf::from("App.vapor.toml"),
-        app_manifest.into_bytes(),
+        PathBuf::from(crate::standalone_manifests::PRODUCT_FILE_NAME),
+        product_manifest,
     ));
     entries.push(ArchiveEntry::Bytes(
-        PathBuf::from("Vapor-Home.toml"),
+        PathBuf::from(crate::standalone_manifests::RELEASE_FILE_NAME),
+        release_manifest,
+    ));
+    entries.push(ArchiveEntry::Bytes(
+        PathBuf::from(crate::standalone_manifests::INSTANCE_FILE_NAME),
+        instance.into_bytes(),
+    ));
+    entries.push(ArchiveEntry::Bytes(
+        PathBuf::from(crate::standalone_manifests::HOME_FILE_NAME),
         home_marker,
     ));
     entries.sort_by(|left, right| left.path().cmp(right.path()));
@@ -502,56 +532,6 @@ fn ensure_portable_archive_path(path: &Path) -> Result<(), StandalonePackageErro
     Ok(())
 }
 
-fn versioned_app_manifest(template: &str, version: &str) -> Result<String, StandalonePackageError> {
-    let mut manifest: toml::Value = toml::from_str(template).map_err(|error| {
-        package_error(format!("standalone app manifest is invalid TOML: {error}"))
-    })?;
-    if manifest.get("content").is_some() {
-        return Err(package_error(
-            "standalone app manifest template has the wrong Vapor-only product identity".into(),
-        ));
-    }
-    let root = manifest
-        .get_mut("root")
-        .and_then(toml::Value::as_table_mut)
-        .ok_or_else(|| package_error("standalone app manifest has no [root] table".into()))?;
-    let supported_schema = root
-        .get("schema")
-        .is_none_or(|schema| schema.as_integer() == Some(1));
-    if root.get("name").and_then(toml::Value::as_str) != Some("vapor-client")
-        || root.get("organization").and_then(toml::Value::as_str) != Some("ghf-studios")
-        || !supported_schema
-        || root.contains_key("steam")
-    {
-        return Err(package_error(
-            "standalone app manifest template has the wrong Vapor-only product identity".into(),
-        ));
-    }
-    root.insert("version".into(), toml::Value::String(version.into()));
-    toml::to_string_pretty(&manifest)
-        .map_err(|error| package_error(format!("write versioned standalone app manifest: {error}")))
-}
-
-fn validate_vapor_home_marker(bytes: &[u8]) -> Result<(), StandalonePackageError> {
-    let marker: toml::Value = toml::from_str(
-        std::str::from_utf8(bytes)
-            .map_err(|error| package_error(format!("Vapor home marker is not UTF-8: {error}")))?,
-    )
-    .map_err(|error| package_error(format!("Vapor home marker is invalid TOML: {error}")))?;
-    if marker.get("schema").and_then(toml::Value::as_integer) != Some(1)
-        || marker
-            .get("vapor")
-            .and_then(|vapor| vapor.get("id"))
-            .and_then(toml::Value::as_str)
-            != Some("ghf-studios/vapor")
-    {
-        return Err(package_error(
-            "Vapor home marker does not identify the supported Vapor home".into(),
-        ));
-    }
-    Ok(())
-}
-
 fn validate_version(version: &str) -> Result<(), StandalonePackageError> {
     if version.len() > MAX_VERSION_LENGTH
         || !version.starts_with("0.5.0-pre-alpha-")
@@ -632,8 +612,10 @@ mod tests {
     use tar::Archive;
     use tempfile::tempdir;
 
-    const APP_TEMPLATE: &str = "[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"0.5.0\"\nrepository = \"https://github.com/GHF-Studios/Vapor-Client\"\n";
-    const HOME: &str = "schema = 1\n\n[vapor]\nid = \"ghf-studios/vapor\"\n";
+    const PRODUCT: &str =
+        "schema = 1\n\n[product]\nname = \"vapor\"\norganization = \"ghf-studios\"\n";
+    const RELEASE: &str = "schema = 1\n\n[release]\nproduct = \"ghf-studios/vapor\"\n\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.ghf-studios.site/api/registry\"\n\n[payload]\ntargets = [\"x86_64-unknown-linux-gnu\", \"x86_64-pc-windows-gnullvm\"]\ndirectories = [\"bin\", \"docs\", \"examples\", \"metadata\", \"resources\"]\n";
+    const HOME: &str = "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n";
     const TOOLCHAIN: &str =
         "schema = 1\nchannel = \"stable\"\nversion = \"1.97.0\"\ndate = \"2026-12-01\"\n";
 
@@ -651,28 +633,18 @@ mod tests {
         .unwrap();
         fs::create_dir_all(root.join("metadata")).unwrap();
         fs::write(root.join("metadata/toolchain.toml"), TOOLCHAIN).unwrap();
+        fs::create_dir_all(root.join("docs")).unwrap();
+        fs::create_dir_all(root.join("examples")).unwrap();
         fs::write(root.join("bin").join(platform.launcher()), "launcher\n").unwrap();
+        fs::write(root.join("Product.vapor.toml"), PRODUCT).unwrap();
+        fs::write(root.join("Standalone-Release.vapor.toml"), RELEASE).unwrap();
+        fs::write(root.join("Vapor-Home.toml"), HOME).unwrap();
     }
 
     fn package(root: &Path, output: &Path, platform: StandalonePlatform) -> Result<(), String> {
-        let template = root.join("template.toml");
-        let home = root.join("Vapor-Home.toml");
-        if !template.exists() {
-            fs::write(&template, APP_TEMPLATE).unwrap();
-        }
-        if !home.exists() {
-            fs::write(&home, HOME).unwrap();
-        }
-        package_standalone_archive(
-            root,
-            &template,
-            &home,
-            platform,
-            "0.5.0-pre-alpha-0.1.9",
-            output,
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        package_standalone_archive(root, platform, "0.5.0-pre-alpha-0.1.9", output)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
     }
 
     fn archive_entries(path: &Path) -> Vec<(String, Vec<u8>)> {
@@ -691,7 +663,7 @@ mod tests {
     }
 
     #[test]
-    fn package_contains_platform_files_and_versioned_vapor_manifest() {
+    fn package_contains_platform_files_and_versioned_product_receipt_without_app_manifest() {
         let temp = tempdir().unwrap();
         let stage_root = temp.path().join("stage");
         fs::create_dir(&stage_root).unwrap();
@@ -711,12 +683,14 @@ mod tests {
         );
         assert!(paths.contains(&"bin/vapor-launch.sh"));
         assert!(paths.contains(&"resources/vapor/tools/compiler/tool"));
-        let app = entries
+        let instance = entries
             .iter()
-            .find(|(name, _)| name == "App.vapor.toml")
+            .find(|(name, _)| name == "Vapor-Instance.vapor.toml")
             .map(|(_, bytes)| String::from_utf8(bytes.clone()).unwrap())
             .unwrap();
-        assert!(app.contains("version = \"0.5.0-pre-alpha-0.1.9\""));
+        assert!(instance.contains("product = \"ghf-studios/vapor\""));
+        assert!(instance.contains("version = \"0.5.0-pre-alpha-0.1.9\""));
+        assert!(!paths.iter().any(|path| path == &"App.vapor.toml"));
         assert!(!paths.iter().any(|path| path.contains("x86_64-pc-windows")));
     }
 
@@ -784,15 +758,15 @@ mod tests {
         fs::create_dir(&stage_root).unwrap();
         stage(&stage_root, StandalonePlatform::LinuxX86_64);
         fs::write(
-            stage_root.join("template.toml"),
-            APP_TEMPLATE.replace("vapor-client", "another-app"),
+            stage_root.join("Standalone-Release.vapor.toml"),
+            RELEASE.replace("ghf-studios/vapor", "another-app/vapor"),
         )
         .unwrap();
         let output = temp.path().join("vapor-linux.tar.gz");
 
         let error = package(&stage_root, &output, StandalonePlatform::LinuxX86_64).unwrap_err();
 
-        assert!(error.contains("Vapor-only product identity"));
+        assert!(error.contains("Standalone-Release.vapor.toml"));
         assert!(!output.exists());
     }
 

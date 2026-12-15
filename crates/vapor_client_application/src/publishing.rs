@@ -855,21 +855,14 @@ mod tests {
             "x86_64-unknown-linux-gnu".to_owned(),
             "x86_64-unknown-linux-gnu".to_owned(),
         ];
-        assert!(
-            validate_release_inputs("builder", "vapor-dev", "release", &duplicate_targets).is_err()
-        );
+        assert!(validate_release_inputs("builder", "dev", "release", &duplicate_targets).is_err());
     }
 
     #[test]
     fn application_release_accepts_a_named_beta_branch_and_target_matrix() {
         assert!(
-            validate_release_inputs(
-                "builder",
-                "vapor-dev",
-                "release candidate",
-                &valid_targets()
-            )
-            .is_ok()
+            validate_release_inputs("builder", "dev", "release candidate", &valid_targets())
+                .is_ok()
         );
     }
 
