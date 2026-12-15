@@ -1434,7 +1434,22 @@ foreach ($name in @('VAPOR_HOME', 'VAPOR_ROOT', 'LOO_CAST_APP_ROOT')) {
         $changed = $true
     }
 }
-if ($changed) { Write-Output 'removed' }
+if ($changed) {
+    try {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class VaporEnvironmentBroadcast {
+    [DllImport("user32.dll", CharSet = CharSet.Auto)]
+    public static extern IntPtr SendMessageTimeout(IntPtr hWnd, UInt32 message, IntPtr wParam, string lParam, UInt32 flags, UInt32 timeout, out IntPtr result);
+}
+'@
+        $result = [IntPtr]::Zero
+        $sent = [VaporEnvironmentBroadcast]::SendMessageTimeout([IntPtr](-1), 0x001A, [IntPtr]::Zero, 'Environment', 0x0002, 5000, [ref]$result)
+        if ($sent -eq [IntPtr]::Zero) { Write-Warning 'Vapor entries were removed, but Windows did not notify open applications.' }
+    } catch { Write-Warning "Vapor entries were removed, but Windows did not notify open applications: $_" }
+    Write-Output 'removed'
+}
 "#;
     let output = crate::managed_process::background_command("powershell")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
