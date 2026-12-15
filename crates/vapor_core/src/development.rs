@@ -134,6 +134,7 @@ pub struct EcosystemDeploymentReport {
 pub struct LocalDeploymentAuthority {
     pub executable: PathBuf,
     pub installation_root: PathBuf,
+    pub vapor_root: PathBuf,
 }
 
 #[derive(Debug, Clone)]
@@ -830,6 +831,7 @@ pub fn build_workspace_deployment_authority(
     Ok(LocalDeploymentAuthority {
         executable,
         installation_root: toolchain.vapor_home,
+        vapor_root: toolchain.data_root,
     })
 }
 
@@ -944,8 +946,16 @@ fn schedule_windows_local_deployment(
     use std::fs::OpenOptions;
     use std::io::Write;
 
-    let handoff_root = authority.installation_root.join("cache/deployment-handoff");
-    let log_root = authority.installation_root.join("data/logs");
+    let process_id = std::process::id();
+    let (script_path, log_path) = local_deployment_handoff_paths(&authority.vapor_root, process_id);
+    let handoff_root = script_path
+        .parent()
+        .expect("handoff script path has a parent")
+        .to_path_buf();
+    let log_root = log_path
+        .parent()
+        .expect("handoff log path has a parent")
+        .to_path_buf();
     fs::create_dir_all(&handoff_root).map_err(|source| DevelopmentError::Io {
         path: handoff_root.clone(),
         source,
@@ -955,9 +965,6 @@ fn schedule_windows_local_deployment(
         source,
     })?;
 
-    let process_id = std::process::id();
-    let script_path = handoff_root.join(format!("local-deploy-{process_id}.ps1"));
-    let log_path = log_root.join(format!("local-deploy-{process_id}.log"));
     let mut script_file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -1045,6 +1052,18 @@ try {{
     }
 
     Ok(log_path)
+}
+
+#[cfg(any(windows, test))]
+fn local_deployment_handoff_paths(vapor_root: &Path, process_id: u32) -> (PathBuf, PathBuf) {
+    let layout = crate::VaporRootLayout::from_root(vapor_root.to_path_buf());
+    (
+        layout
+            .temporary()
+            .join("deployment-handoff")
+            .join(format!("local-deploy-{process_id}.ps1")),
+        layout.logs().join(format!("local-deploy-{process_id}.log")),
+    )
 }
 
 #[cfg(windows)]
@@ -1675,7 +1694,8 @@ impl std::error::Error for DevelopmentError {
 mod operation_tests {
     use super::{
         CargoLockPolicy, DevelopmentBuildProfile, DevelopmentError, DevelopmentOperation,
-        managed_build_arguments, run_workspace_operation_at, write_activation_script,
+        local_deployment_handoff_paths, managed_build_arguments, run_workspace_operation_at,
+        write_activation_script,
     };
     use crate::{InstallationRootSource, ManagedToolchain, ToolchainPin};
     use std::fs;
@@ -1744,6 +1764,22 @@ mod operation_tests {
                 "--locked"
             ]
         );
+    }
+
+    #[test]
+    fn local_deployment_handoff_files_live_under_the_selected_vapor_root() {
+        let vapor_root = Path::new("/selected/Vapor");
+        let app_instance = vapor_root.join("apps/vapor/releases/current");
+
+        let (script, log) = local_deployment_handoff_paths(vapor_root, 42);
+
+        assert_eq!(
+            script,
+            vapor_root.join("tmp/deployment-handoff/local-deploy-42.ps1")
+        );
+        assert_eq!(log, vapor_root.join("logs/local-deploy-42.log"));
+        assert!(!script.starts_with(&app_instance));
+        assert!(!log.starts_with(&app_instance));
     }
 
     #[test]
