@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub const VAPOR_HOME_ENV: &str = "VAPOR_HOME";
+pub const VAPOR_INSTALL_ROOT_ENV: &str = "VAPOR_INSTALL_ROOT";
 pub const VAPOR_PRODUCT_ROOT_ENV: &str = "VAPOR_PRODUCT_ROOT";
 pub const VAPOR_HOME_MANIFEST_FILE_NAME: &str = "Vapor-Home.toml";
 
@@ -73,7 +74,6 @@ pub enum InstallationRootSource {
     Explicit,
     Environment,
     Executable,
-    DefaultHome,
 }
 
 impl fmt::Display for InstallationRootSource {
@@ -82,7 +82,6 @@ impl fmt::Display for InstallationRootSource {
             Self::Explicit => "explicit Vapor home",
             Self::Environment => vapor_product_layout::VAPOR_ROOT_ENV,
             Self::Executable => "executable under Vapor home",
-            Self::DefaultHome => "default Vapor home",
         })
     }
 }

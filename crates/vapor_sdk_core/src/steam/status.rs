@@ -17,16 +17,14 @@ pub(super) fn steam_status_for(
 ) -> Result<SteamStatusReport, SteamCommandError> {
     let toolchain = toolchain_status()?;
     let managed_steamcmd_root =
-        vapor_core::VaporRootLayout::from_root(toolchain.data_root.clone()).steamcmd();
+        vapor_core::VaporRootLayout::from_root(toolchain.vapor_root.clone()).steamcmd();
     let (resolved_steamcmd, steamcmd_source) =
         resolve_steamcmd(steamcmd_override, &managed_steamcmd_root);
-    let steam_home =
-        vapor_core::VaporRootLayout::from_root(toolchain.vapor_home.clone()).steam_home();
-    let steamcmd_state_root = steam_home.join(STEAMCMD_STATE_DIR);
+    let (steam_home, steamcmd_state_root) = steam_state_roots(&toolchain.vapor_root);
 
     Ok(SteamStatusReport {
         app_id: LOO_CAST_STEAM_APP_ID,
-        vapor_home: toolchain.vapor_home,
+        vapor_root: toolchain.vapor_root,
         steam_home,
         steamcmd_state_root,
         requested_steamcmd: steamcmd_override.map(Path::to_path_buf),
@@ -34,6 +32,12 @@ pub(super) fn steam_status_for(
         steamcmd_source,
         auth_model: "SteamCMD owns password prompts, Steam Guard, and saved login tokens.",
     })
+}
+
+fn steam_state_roots(vapor_root: &Path) -> (PathBuf, PathBuf) {
+    let steam_home = vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf()).steam_home();
+    let steamcmd_state_root = steam_home.join(STEAMCMD_STATE_DIR);
+    (steam_home, steamcmd_state_root)
 }
 
 fn resolve_steamcmd(
@@ -65,7 +69,7 @@ fn is_executable_file(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{SteamCmdSource, resolve_steamcmd};
+    use super::{SteamCmdSource, resolve_steamcmd, steam_state_roots};
     use std::{
         fs,
         path::PathBuf,
@@ -114,5 +118,15 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
 
         assert_eq!(resolved, (Some(explicit), SteamCmdSource::ExplicitPath));
+    }
+
+    #[test]
+    fn steam_state_roots_are_derived_from_the_selected_vapor_root() {
+        let root = PathBuf::from("/mnt/Vapor");
+
+        let (steam_home, steamcmd_state_root) = steam_state_roots(&root);
+
+        assert_eq!(steam_home, root.join("steam"));
+        assert_eq!(steamcmd_state_root, root.join("steam/steamcmd"));
     }
 }

@@ -42,7 +42,7 @@ pub struct SteamRunAppBuildRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamStatusReport {
     pub app_id: u32,
-    pub vapor_home: PathBuf,
+    pub vapor_root: PathBuf,
     pub steam_home: PathBuf,
     pub steamcmd_state_root: PathBuf,
     pub requested_steamcmd: Option<PathBuf>,

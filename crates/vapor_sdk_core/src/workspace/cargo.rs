@@ -33,7 +33,7 @@ impl VaporCargo {
         let project_id = stable_workspace_project_id(&identity.id, Path::new("Cargo.toml"))
             .map_err(|error| WorkspaceCommandError::InvalidWorkspaceManifest(error.to_string()))?;
         let target_dir = workspace_cargo_target_dir(
-            &toolchain.data_root,
+            &toolchain.vapor_root,
             toolchain.host_triple,
             target,
             &project_id,
@@ -52,15 +52,15 @@ impl VaporCargo {
 
     pub(super) fn run(&self, args: &[&str]) -> Result<WorkspaceCargoReport, WorkspaceCommandError> {
         let _cache_lock = lock_cargo_workspace(
-            &self.toolchain.data_root,
+            &self.toolchain.vapor_root,
             self.toolchain.host_triple,
             &self.project_id,
         )?;
         let mut command =
             vapor_core::managed_process::background_command(&self.toolchain.cargo_path);
         let environment = RustToolchainCommandEnvironment::new(
-            &self.toolchain.vapor_home,
-            &self.toolchain.data_root,
+            &self.toolchain.installation_root,
+            &self.toolchain.vapor_root,
             &self.cargo_home,
             &self.toolchain.rustup_home,
             self.toolchain.toolchain.identifier(),

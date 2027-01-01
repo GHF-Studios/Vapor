@@ -106,7 +106,7 @@ pub fn workspace_test(
     cargo::VaporCargo::new(globals)?.run(&["test", "--workspace", "--locked"])
 }
 
-/// Build and promote the unified `vapor` terminal facade into `$VAPOR_HOME/bin`.
+/// Build and promote the unified `vapor` terminal facade into `$VAPOR_INSTALL_ROOT/bin`.
 pub fn workspace_deploy(
     globals: &GlobalOptions,
 ) -> Result<WorkspaceDeployReport, WorkspaceCommandError> {

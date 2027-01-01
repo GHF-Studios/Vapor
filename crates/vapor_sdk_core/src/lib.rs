@@ -31,10 +31,11 @@ pub use toolchain::{
     CARGO_HOME_DIR, CanonicalToolchain, OUTPUT_DIR, RUSTUP_BIN_DIR, RUSTUP_DIR, RUSTUP_HOME_DIR,
     RustupSource, TOOLCHAIN_BOOTSTRAP_DIR, ToolchainCommand, ToolchainComponent,
     ToolchainInstallError, ToolchainInstallPlan, ToolchainInstallReport, ToolchainInstallState,
-    ToolchainPlanError, ToolchainStatus, ToolchainStatusError, VAPOR_HOME_ENV, VaporHomeSource,
-    toolchain_install, toolchain_install_plan, toolchain_status,
+    ToolchainPlanError, ToolchainStatus, ToolchainStatusError, toolchain_install,
+    toolchain_install_plan, toolchain_status,
 };
 pub use vapor_core::ChildContentRef;
+pub use vapor_core::InstallationRootSource;
 pub use workspace::{
     LockfileRefreshMode, WorkspaceCargoReport, WorkspaceCommand, WorkspaceCommandError,
     WorkspaceDeployReport, WorkspaceStatusReport, WorkspaceSyncReport, workspace_build,

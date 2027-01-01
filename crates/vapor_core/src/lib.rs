@@ -123,7 +123,8 @@ pub use install::{
 
 pub use installation::{
     InstallationError, InstallationRootSource, LegacyHomeMigrationReport, VAPOR_HOME_ENV,
-    VAPOR_HOME_MANIFEST_FILE_NAME, VAPOR_PRODUCT_ROOT_ENV, VaporInstallation,
+    VAPOR_HOME_MANIFEST_FILE_NAME, VAPOR_INSTALL_ROOT_ENV, VAPOR_PRODUCT_ROOT_ENV,
+    VaporInstallation,
 };
 
 pub use local::{
