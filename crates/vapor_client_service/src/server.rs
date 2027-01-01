@@ -71,7 +71,7 @@ pub fn run_local_service(
     let listener = vapor_client::local_socket::bind(&endpoint)
         .map_err(|error| format!("could not claim the Vapor Client service endpoint: {error}"))?;
     drop(lock);
-    eprintln!("shared service listening for local clients");
+    eprintln!("shared service listening for local clients at {endpoint}");
 
     serve_local(listener, bootstrap, host_context)
 }

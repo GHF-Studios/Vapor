@@ -713,7 +713,7 @@ fn ensure_service_with_timeout(
                     let error = startup_exit_error(
                         status.code(),
                         &child.log_path,
-                        connection_error.to_string(),
+                        format!("{connection_error}; expected local endpoint {endpoint}"),
                     );
                     return Err(error);
                 }
