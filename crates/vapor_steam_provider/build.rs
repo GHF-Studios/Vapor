@@ -16,16 +16,28 @@ fn main() {
         .ancestors()
         .find(|candidate| candidate.join("build").is_dir())
         .expect("Cargo target profile directory exists");
-    let source_dir = PathBuf::from(
-        env::var_os("DEP_STEAM_API_LIB_DIR")
-            .expect("steamworks-sys exports its redistributable directory"),
-    );
-    let source = source_dir.join(library_name);
+    let source = env::var_os("DEP_STEAM_API_LIB_DIR")
+        .map(PathBuf::from)
+        .map(|directory| directory.join(library_name))
+        .filter(|path| path.is_file())
+        .or_else(|| {
+            let build_dir = profile_dir.join("build");
+            let mut candidates = fs::read_dir(build_dir)
+                .ok()?
+                .filter_map(Result::ok)
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("steamworks-sys-"))
+                .map(|entry| entry.path().join("out").join(library_name))
+                .filter(|path| path.is_file());
+            let source = candidates.next()?;
+            candidates.next().is_none().then_some(source)
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "Steamworks redistributable {library_name} is unavailable through Cargo metadata or its unique steamworks-sys build output"
+            )
+        });
     if !source.is_file() {
-        panic!(
-            "Steamworks redistributable {library_name} is missing from {}",
-            source_dir.display()
-        );
+        panic!("Steamworks redistributable is missing from {}", source.display());
     }
 
     let destination = profile_dir.join(library_name);
