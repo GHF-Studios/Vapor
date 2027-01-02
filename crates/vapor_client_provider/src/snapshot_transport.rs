@@ -30,6 +30,20 @@ use vapor_core::{
 
 const BUILD_CACHE_CURRENT_PREFIX: &str =
     "https://vapor.ghf-studios.site/api/build-cache/v1/targets";
+const BUILD_CACHE_LINUX_TARGET: &str = "x86_64-unknown-linux-gnu";
+const BUILD_CACHE_KEY_ID: &str = "vapor-build-cache-2027-01-02";
+const BUILD_CACHE_PUBLIC_KEY: [u8; 32] = [
+    0x9f, 0xa8, 0x94, 0x4a, 0x0a, 0x53, 0x54, 0x2b, 0x21, 0xe4, 0x97, 0xdf, 0x03, 0xe8, 0xad, 0x87,
+    0x6c, 0xfb, 0x5b, 0x20, 0x28, 0x67, 0x73, 0x58, 0xb0, 0xc3, 0xec, 0x7c, 0x37, 0x80, 0x7b, 0x5d,
+];
+const MAX_COMPRESSED_SNAPSHOT_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+const MAX_EXPANDED_SNAPSHOT_BYTES: u64 = 24 * 1024 * 1024 * 1024;
+const MAX_SNAPSHOT_INDEX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SNAPSHOT_ENTRIES: u64 = 1_000_000;
+const MAX_SNAPSHOT_FILE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const MAX_SNAPSHOT_PATH_BYTES: usize = 4096;
+const MAX_ZSTD_WINDOW_BYTES: u64 = 128 * 1024;
+const SNAPSHOT_REQUEST_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_SIGNED_MANIFEST_BYTES: usize = 64 * 1024;
 const MAX_SIGNATURE_RESPONSE_BYTES: usize = 256;
 const MAX_CURRENT_READ_ATTEMPTS: usize = 2;
@@ -48,6 +62,55 @@ pub struct CurrentSnapshotLimits {
     pub index: SnapshotIndexLimits,
     /// Maximum expanded archive and zstd window sizes.
     pub archive: SnapshotArchiveLimits,
+}
+
+/// Attempt the production-pinned Linux snapshot restore before one managed
+/// build. The key and resource ceilings are tied to the measured Ubuntu 22.04
+/// baseline; other targets continue with the normal managed build path.
+#[allow(clippy::too_many_arguments)]
+pub fn run_selected_with_production_current_snapshot_restore(
+    paths: &EnvironmentPaths,
+    mode: BuildMode,
+    selection: &vapor_client_domain::WorkspaceProjectSelection,
+    runtime_targets: &[String],
+    report_progress: impl FnMut(usize, usize, &str),
+    is_cancelled: impl FnMut() -> bool,
+    report_output: impl FnMut(
+        vapor_core::OperationOutputStream,
+        &str,
+        Option<vapor_core::StructuredDiagnostic>,
+        Option<String>,
+    ),
+) -> Result<SnapshotBuildReport, String> {
+    let trusted_keys = [BuildCachePublicKey {
+        key_id: BUILD_CACHE_KEY_ID.to_owned(),
+        public_key: BUILD_CACHE_PUBLIC_KEY,
+    }];
+    let limits = CurrentSnapshotLimits {
+        request_timeout: SNAPSHOT_REQUEST_TIMEOUT,
+        max_archive_bytes: MAX_COMPRESSED_SNAPSHOT_BYTES,
+        index: SnapshotIndexLimits {
+            max_index_bytes: MAX_SNAPSHOT_INDEX_BYTES,
+            max_entry_count: MAX_SNAPSHOT_ENTRIES,
+            max_total_file_bytes: MAX_SNAPSHOT_FILE_BYTES,
+            max_path_bytes: MAX_SNAPSHOT_PATH_BYTES,
+        },
+        archive: SnapshotArchiveLimits {
+            max_decompressed_bytes: MAX_EXPANDED_SNAPSHOT_BYTES,
+            max_zstd_window_bytes: MAX_ZSTD_WINDOW_BYTES,
+        },
+    };
+    run_selected_with_current_snapshot_restore(
+        paths,
+        mode,
+        selection,
+        runtime_targets,
+        &trusted_keys,
+        &limits,
+        report_progress,
+        is_cancelled,
+        report_output,
+    )
 }
 
 /// Attempt current-snapshot restoration and then perform exactly one Vapor-
@@ -152,6 +215,11 @@ fn restore_registered_current_snapshot(
     }
     if let Err(error) = validate_runtime_target(target) {
         return rejected(error);
+    }
+    if target != BUILD_CACHE_LINUX_TARGET {
+        return SnapshotTargetRestoreResult::Unavailable {
+            reason: "no measured Build Cache snapshot is published for this target".to_owned(),
+        };
     }
     let installation =
         match VaporInstallation::from_explicit_root(paths.installation().root().to_path_buf()) {
@@ -335,6 +403,7 @@ fn fetch_candidate_once_cancellable(
     let rejected = |reason: String| SnapshotTargetRestoreResult::Rejected { reason };
     let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(request_timeout.min(Duration::from_secs(15)))
         .timeout(request_timeout)
         .build()
         .map_err(|error| {
