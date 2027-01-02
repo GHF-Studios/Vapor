@@ -194,20 +194,21 @@ pub fn run_workspace_tool_with_events(
     project_selection: &vapor_client_domain::WorkspaceProjectSelection,
     target_triples: &[String],
     report_progress: impl FnMut(usize, usize, &str),
-    report_output: impl FnMut(vapor_core::OperationOutputStream, &str),
+    mut report_output: impl FnMut(vapor_core::OperationOutputStream, &str),
 ) -> Result<(), String> {
     let mode = workspace_tool_build_mode(operation);
     let paths = workspace_tool_environment(application_executable, workspace_root)?;
-    vapor_client_provider::workspace_build::run_selected_with_events_cancellable(
+    let report = vapor_client_provider::snapshot_transport::run_selected_with_production_current_snapshot_restore(
         &paths,
         mode,
         project_selection,
         target_triples,
         report_progress,
         || false,
-        report_output,
-    )
-    .map(|_| ())
+        |stream, text, _, _| report_output(stream, text),
+    )?;
+    report_snapshot_restore_outcomes(&report.snapshot, |stream, text| report_output(stream, text));
+    Ok(())
 }
 
 /// Run a Studio workspace tool through its shared operation context.
@@ -221,7 +222,7 @@ pub fn run_workspace_tool_with_context(
 ) -> Result<(), String> {
     let mode = workspace_tool_build_mode(operation);
     let paths = workspace_tool_environment(application_executable, workspace_root)?;
-    vapor_client_provider::workspace_build::run_selected_with_structured_events_cancellable(
+    let report = vapor_client_provider::snapshot_transport::run_selected_with_production_current_snapshot_restore(
         &paths,
         mode,
         project_selection,
@@ -250,8 +251,52 @@ pub fn run_workspace_tool_with_context(
                 text: text.to_owned(),
             });
         },
-    )
-    .map(|_| ())
+    )?;
+    report_snapshot_restore_outcomes(&report.snapshot, |stream, text| {
+        context.report_output(vapor_core::OperationOutput {
+            stream,
+            level: vapor_core::ConsoleLevel::Info,
+            process: Some("vapor-build-cache".to_owned()),
+            diagnostic: None,
+            raw_payload: None,
+            text: text.to_owned(),
+        });
+    });
+    Ok(())
+}
+
+fn report_snapshot_restore_outcomes(
+    outcome: &vapor_client_provider::workspace_build::SnapshotRestoreOutcome,
+    mut report_output: impl FnMut(vapor_core::OperationOutputStream, &str),
+) {
+    let vapor_client_provider::workspace_build::SnapshotRestoreOutcome::Targets(targets) = outcome
+    else {
+        return;
+    };
+    for target in targets {
+        use vapor_client_provider::workspace_build::SnapshotTargetRestoreResult;
+        let message = match &target.result {
+            SnapshotTargetRestoreResult::Restored => {
+                format!(
+                    "Vapor Build Cache: restored Cargo snapshot for {}.",
+                    target.target
+                )
+            }
+            SnapshotTargetRestoreResult::Unavailable { reason } => format!(
+                "Vapor Build Cache: no snapshot for {}; continuing with managed Cargo ({reason}).",
+                target.target
+            ),
+            SnapshotTargetRestoreResult::Incompatible { reason } => format!(
+                "Vapor Build Cache: snapshot for {} is incompatible; continuing with managed Cargo ({reason}).",
+                target.target
+            ),
+            SnapshotTargetRestoreResult::Rejected { reason } => format!(
+                "Vapor Build Cache: snapshot for {} was rejected; continuing with managed Cargo ({reason}).",
+                target.target
+            ),
+        };
+        report_output(vapor_core::OperationOutputStream::Stdout, &message);
+    }
 }
 
 /// Clean the managed development outputs for every Cargo project in a workspace.
