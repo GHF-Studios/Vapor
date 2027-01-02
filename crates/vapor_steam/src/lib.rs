@@ -200,9 +200,8 @@ fn invoke(operation: ProviderOperation) -> Result<ProviderResult, String> {
     let encoded = encode_request(&request)?;
     let vapor_root = installation.vapor_root();
     let mut command = vapor_core::managed_process::background_command(&executable);
+    configure_vapor_identity_environment(&mut command, &installation.root, &vapor_root);
     command
-        .env("VAPOR_HOME", &installation.root)
-        .env("VAPOR_ROOT", &vapor_root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -235,6 +234,17 @@ fn invoke(operation: ProviderOperation) -> Result<ProviderResult, String> {
     }
     let response = decode_response(&output.stdout)?;
     response.result
+}
+
+fn configure_vapor_identity_environment(
+    command: &mut std::process::Command,
+    installation_root: &Path,
+    vapor_root: &Path,
+) {
+    command
+        .env_remove("VAPOR_HOME")
+        .env(vapor_core::VAPOR_INSTALL_ROOT_ENV, installation_root)
+        .env("VAPOR_ROOT", vapor_root);
 }
 
 fn provider_executable() -> Result<PathBuf, String> {
@@ -317,7 +327,33 @@ impl Drop for StagingCleanup {
 
 #[cfg(test)]
 mod tests {
-    use super::{new_stage_id, validate_relative_item_path};
+    use super::{configure_vapor_identity_environment, new_stage_id, validate_relative_item_path};
+    use std::{ffi::OsStr, path::Path, process::Command};
+
+    #[test]
+    fn provider_receives_distinct_installation_and_selected_roots() {
+        let mut command = Command::new("provider");
+        command.env("VAPOR_HOME", "/ambient/legacy");
+        configure_vapor_identity_environment(
+            &mut command,
+            Path::new("/vapor/app"),
+            Path::new("/vapor/data-root"),
+        );
+
+        let environment = command
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(
+            environment.get(OsStr::new("VAPOR_INSTALL_ROOT")),
+            Some(&Some("/vapor/app".into()))
+        );
+        assert_eq!(
+            environment.get(OsStr::new("VAPOR_ROOT")),
+            Some(&Some("/vapor/data-root".into()))
+        );
+        assert_eq!(environment.get(OsStr::new("VAPOR_HOME")), Some(&None));
+    }
 
     #[test]
     fn generated_stage_ids_are_safe_provider_names() {

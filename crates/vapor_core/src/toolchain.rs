@@ -141,6 +141,17 @@ impl RustToolchainCommandEnvironment {
 
     /// Apply Vapor's chosen Rust tools and remove ambient compiler wrappers.
     pub fn apply_to(&self, command: &mut Command) {
+        let configured_environment = command
+            .get_envs()
+            .filter(|(name, _)| {
+                name.to_str()
+                    .is_some_and(is_managed_build_environment_variable)
+            })
+            .map(|(name, _)| name.to_owned())
+            .collect::<Vec<_>>();
+        for name in configured_environment {
+            command.env_remove(name);
+        }
         for (name, _) in env::vars_os() {
             if name
                 .to_str()
@@ -165,7 +176,7 @@ impl RustToolchainCommandEnvironment {
         let temporary = self.temporary_directory();
         command
             .env(
-                crate::VAPOR_HOME_ENV,
+                crate::VAPOR_INSTALL_ROOT_ENV,
                 crate::managed_process::external_process_path(&self.vapor_home),
             )
             .env(
@@ -212,6 +223,8 @@ pub(crate) fn is_managed_build_environment_variable(name: &str) -> bool {
     matches!(
         name.as_str(),
         "VAPOR_HOME"
+            | "VAPOR_INSTALL_ROOT"
+            | "VAPOR_ROOT"
             | "CARGO_HOME"
             | "RUSTUP_HOME"
             | "RUSTUP_TOOLCHAIN"
@@ -1266,6 +1279,7 @@ mod tests {
         );
         let mut command = Command::new("cargo");
         command
+            .env("VAPOR_HOME", "/ambient/legacy-home")
             .env("RUSTC_WRAPPER", "/ambient/wrapper")
             .env("RUSTC_WORKSPACE_WRAPPER", "/ambient/workspace-wrapper");
 
@@ -1276,8 +1290,13 @@ mod tests {
             .map(|(key, value)| (key.to_owned(), value.map(OsStr::to_owned)))
             .collect::<BTreeMap<OsString, Option<OsString>>>();
         assert_eq!(
-            variables.get(OsStr::new("VAPOR_HOME")),
+            variables.get(OsStr::new("VAPOR_INSTALL_ROOT")),
             Some(&Some("/vapor/app".into()))
+        );
+        assert_eq!(variables.get(OsStr::new("VAPOR_HOME")), Some(&None));
+        assert_eq!(
+            variables.get(OsStr::new("VAPOR_ROOT")),
+            Some(&Some("/vapor/user-data".into()))
         );
         assert_eq!(
             variables.get(OsStr::new("CARGO_HOME")),
@@ -1337,7 +1356,7 @@ mod tests {
             Some(std::path::Path::new(r"D:\Vapor\sources\Vapor-Client"))
         );
         for variable in [
-            "VAPOR_HOME",
+            "VAPOR_INSTALL_ROOT",
             "VAPOR_ROOT",
             "CARGO_HOME",
             "RUSTUP_HOME",

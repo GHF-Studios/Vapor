@@ -713,7 +713,7 @@ fn ensure_service_with_timeout(
                     let error = startup_exit_error(
                         status.code(),
                         &child.log_path,
-                        connection_error.to_string(),
+                        format!("{connection_error}; expected local endpoint {endpoint}"),
                     );
                     return Err(error);
                 }
@@ -789,9 +789,13 @@ fn spawn_shared_service(
     if let Some(composition_id) = bootstrap.active_composition_id.as_ref() {
         command.arg("--active-composition").arg(composition_id);
     }
-    if let Some(state_directory) = bootstrap.state_directory.as_ref() {
-        command.arg("--state-dir").arg(state_directory);
-    }
+    // The frontend has already resolved state_directory from the selected
+    // Vapor root and inherited environment. Pass that exact path across the
+    // process boundary instead of asking the service to resolve it again:
+    // Windows may spell the same root differently (for example with an
+    // extended-length path prefix), and the IPC endpoint identity includes
+    // the state path spelling.
+    command.arg("--state-dir").arg(state_directory);
     let child = command
         .spawn()
         .map_err(|error| ClientError::Spawn(error.to_string()))?;
