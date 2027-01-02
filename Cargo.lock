@@ -4174,6 +4174,7 @@ version = "0.5.0"
 dependencies = [
  "serde_json",
  "steamworks",
+ "steamworks-sys",
  "vapor_core",
  "vapor_steam",
 ]
