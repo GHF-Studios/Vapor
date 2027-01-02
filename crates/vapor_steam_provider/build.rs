@@ -2,8 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     let target_os = env::var("CARGO_CFG_TARGET_OS").expect("Cargo provides target OS");
-    let target_arch =
-        env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo provides target architecture");
+    let target_arch = env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo provides target architecture");
     let target = env::var("TARGET").expect("Cargo provides target triple");
     let profile = env::var("PROFILE").expect("Cargo provides build profile");
     let (library_name, rpath) = match target_os.as_str() {
@@ -19,13 +18,14 @@ fn main() {
         .ancestors()
         .find(|candidate| candidate.join("build").is_dir())
         .expect("Cargo target profile directory exists");
-    let mut build_dirs = Vec::new();
+    let mut build_dirs = vec![profile_dir.join("build")];
     if let Some(target_root) = profile_dir.parent() {
         build_dirs.push(target_root.join(&target).join(&profile).join("build"));
+        build_dirs.push(target_root.join(&profile).join(&target).join("build"));
     }
-    build_dirs.push(profile_dir.join("build"));
+    build_dirs.push(profile_dir.join(&target).join("build"));
     let source = find_steamworks_redistributable(&build_dirs, library_name)
-        .unwrap_or_else(|| panic!("Steamworks redistributable {library_name} is missing"));
+        .unwrap_or_else(|| panic!("Steamworks redistributable {library_name} is missing; searched {:?}", build_dirs));
     let destination = profile_dir.join(library_name);
     fs::copy(&source, &destination).unwrap_or_else(|error| {
         panic!(
