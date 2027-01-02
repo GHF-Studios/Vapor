@@ -25,7 +25,11 @@ fn main() {
             let mut candidates = fs::read_dir(build_dir)
                 .ok()?
                 .filter_map(Result::ok)
-                .filter(|entry| entry.file_name().to_string_lossy().starts_with("steamworks-sys-"))
+                .filter(|entry| {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with("steamworks_sys-") || name.starts_with("steamworks-sys-")
+                })
                 .map(|entry| entry.path().join("out").join(library_name))
                 .filter(|path| path.is_file());
             let source = candidates.next()?;
