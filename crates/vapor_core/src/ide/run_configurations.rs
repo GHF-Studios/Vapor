@@ -3,21 +3,27 @@ use std::path::{Path, PathBuf};
 
 #[cfg(not(windows))]
 use super::xml_escape;
+use crate::VaporSuperworkspace;
 #[cfg(not(windows))]
-use crate::VaporWorkspace;
+use crate::{SuperworkspaceRepositoryKind, VaporWorkspace};
 #[cfg(not(windows))]
 use serde::Deserialize;
-pub(super) fn build(project_root: &Path, installation_root: &Path) -> Vec<(PathBuf, String)> {
+pub(super) fn build(
+    superworkspace: &VaporSuperworkspace,
+    vapor_root: &Path,
+    installation_root: &Path,
+) -> Vec<(PathBuf, String)> {
     #[cfg(windows)]
     {
-        let _ = (project_root, installation_root);
+        let _ = (superworkspace, vapor_root, installation_root);
         Vec::new()
     }
 
     #[cfg(not(windows))]
     {
+        let project_root = &superworkspace.root;
         let run_root = project_root.join(".run/Vapor");
-        let vapor = vapor_executable(installation_root);
+        let vapor = vapor_executable(project_root, vapor_root, installation_root);
         let mut configurations = Vec::new();
 
         for (directory, folder, filename, name, arguments, terminal) in [
@@ -125,7 +131,7 @@ pub(super) fn build(project_root: &Path, installation_root: &Path) -> Vec<(PathB
         }
 
         configurations.extend(workspace_run_configurations(
-            project_root,
+            superworkspace,
             &run_root,
             &vapor,
         ));
@@ -195,28 +201,26 @@ pub(super) fn obsolete(project_root: &Path) -> Vec<PathBuf> {
 
 #[cfg(not(windows))]
 fn workspace_run_configurations(
-    project_root: &Path,
+    superworkspace: &VaporSuperworkspace,
     run_root: &Path,
     vapor: &Path,
 ) -> Vec<(PathBuf, String)> {
-    let mut roots = vec![project_root.to_path_buf()];
-
-    if let Ok(entries) = fs::read_dir(project_root) {
-        roots.extend(
-            entries
-                .flatten()
-                .map(|entry| entry.path())
-                .filter(|path| path.is_dir() && path.join("Workspace.vapor.toml").is_file()),
-        );
-    }
-
-    roots.sort();
-    roots.dedup();
+    let project_root = &superworkspace.root;
+    let roots = superworkspace
+        .repositories
+        .iter()
+        .filter(|repository| {
+            matches!(
+                &repository.kind,
+                SuperworkspaceRepositoryKind::VaporWorkspace
+            )
+        })
+        .map(|repository| repository.root.as_path());
 
     let mut configurations = Vec::new();
 
     for root in roots {
-        let Ok(workspace) = VaporWorkspace::load(&root) else {
+        let Ok(workspace) = VaporWorkspace::load(root) else {
             continue;
         };
 
@@ -405,7 +409,14 @@ fn cargo_binaries(vapor: &Path, root: &Path) -> Vec<(PathBuf, String)> {
 }
 
 #[cfg(not(windows))]
-fn vapor_executable(installation_root: &Path) -> PathBuf {
+fn vapor_executable(project_root: &Path, vapor_root: &Path, installation_root: &Path) -> PathBuf {
+    let project_is_selected_root = project_root == vapor_root
+        || fs::canonicalize(project_root)
+            .is_ok_and(|project| fs::canonicalize(vapor_root).is_ok_and(|root| project == root));
+    if project_is_selected_root {
+        return PathBuf::from("$PROJECT_DIR$/bin/vapor");
+    }
+
     let bin = installation_root.join("bin");
 
     if cfg!(all(
@@ -588,4 +599,92 @@ fn xml_script(value: &str) -> String {
 #[cfg(not(windows))]
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{vapor_executable, workspace_run_configurations};
+    use crate::VaporSuperworkspace;
+    use std::fs;
+    use std::path::Path;
+
+    #[test]
+    fn run_configurations_include_vapor_workspaces_registered_under_sources() {
+        let temporary = tempfile::tempdir().expect("temporary Superworkspace");
+        let project_root = temporary.path();
+        let workspace_root = project_root.join("sources/Loo-Cast");
+        let project = workspace_root.join("spacetime-engine");
+        fs::create_dir_all(&project).expect("workspace project directory");
+        fs::write(
+            workspace_root.join("Workspace.vapor.toml"),
+            r#"schema = 1
+
+[workspace]
+name = "loo-cast"
+organization = "ghf-studios"
+version = "0.5.0"
+repository = "https://github.com/GHF-Studios/Loo-Cast"
+
+[toolchain]
+channel = "stable"
+version = "1.97.0"
+date = "2026-07-09"
+
+[[project]]
+name = "spacetime-engine"
+path = "spacetime-engine"
+
+[[run]]
+name = "default"
+project = "spacetime-engine"
+package = "spacetime-engine"
+binary = "spacetime-engine"
+"#,
+        )
+        .expect("workspace manifest");
+        fs::write(
+            project.join("Cargo.toml"),
+            "[package]\nname = \"spacetime-engine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+        )
+        .expect("Cargo manifest");
+
+        let superworkspace =
+            VaporSuperworkspace::setup(project_root).expect("discover registered Vapor workspaces");
+        let run_root = project_root.join(".run/Vapor");
+        let configurations = workspace_run_configurations(
+            &superworkspace,
+            &run_root,
+            Path::new("/selected/Vapor/bin/vapor"),
+        );
+
+        assert_eq!(configurations.len(), 1);
+        let (path, xml) = &configurations[0];
+        assert_eq!(path, &run_root.join("Run/loo_cast/default.run.xml"));
+        assert!(xml.contains("bin/vapor' run 'default'"));
+        assert!(xml.contains("$PROJECT_DIR$/sources/Loo-Cast"));
+    }
+
+    #[test]
+    fn run_configurations_use_the_selected_roots_stable_launcher() {
+        let selected_root = Path::new("/mnt/storage_alpha/Vapor");
+        let versioned_release =
+            Path::new("/mnt/storage_alpha/Vapor/apps/vapor/releases/0.5.0-pre-alpha-0.1.18");
+
+        assert_eq!(
+            vapor_executable(selected_root, selected_root, versioned_release),
+            Path::new("$PROJECT_DIR$/bin/vapor")
+        );
+    }
+
+    #[test]
+    fn external_workspace_run_configurations_use_the_selected_installation() {
+        let project_root = Path::new("/home/leslieghf/External-Project");
+        let selected_root = Path::new("/mnt/storage_alpha/Vapor");
+        let versioned_release = selected_root.join("apps/vapor/releases/0.5.0-pre-alpha-0.1.18");
+
+        assert_eq!(
+            vapor_executable(project_root, selected_root, &versioned_release),
+            versioned_release.join("bin/x86_64-unknown-linux-gnu/vapor")
+        );
+    }
 }

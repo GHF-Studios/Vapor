@@ -8,6 +8,7 @@ use crate::{
 };
 use std::{
     fs,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -18,8 +19,8 @@ pub fn promote(paths: &EnvironmentPaths, manifest: &WorkspaceManifest) -> Result
 
 /// Promote configured artifacts for one or more runtime targets.
 ///
-/// An empty target list uses Cargo's host-default output layout. Explicit
-/// targets use the managed target-specific output layout.
+/// An empty target list selects the host runtime triple. Staged artifacts
+/// always use Vapor's target-scoped output layout.
 pub fn promote_for_targets(
     paths: &EnvironmentPaths,
     manifest: &WorkspaceManifest,
@@ -28,7 +29,7 @@ pub fn promote_for_targets(
     promote_for_targets_in_profile(
         &paths.installation().output_root(),
         manifest,
-        paths.installation().user_data_root(),
+        paths.installation().vapor_root(),
         target_triples,
         "dev",
         paths.installation().root(),
@@ -45,7 +46,7 @@ pub fn promote_release_for_targets(
     promote_for_targets_in_profile(
         &paths.installation().output_root(),
         manifest,
-        paths.installation().user_data_root(),
+        paths.installation().vapor_root(),
         target_triples,
         "release",
         paths.installation().root(),
@@ -62,13 +63,13 @@ pub fn stage_release_for_targets(
     target_triples: &[String],
     staged_root: &Path,
 ) -> Result<usize, String> {
-    let user_data_root = vapor_core::product_layout::user_data_root()
-        .ok_or_else(|| "could not resolve the canonical Vapor User Data location".to_owned())?;
-    let output_root = user_data_root.join("output");
+    let vapor_root = vapor_core::product_layout::vapor_root()
+        .ok_or_else(|| "could not resolve the canonical Vapor root location".to_owned())?;
+    let output_root = vapor_core::VaporRootLayout::from_root(vapor_root.clone()).output();
     promote_for_targets_in_profile(
         &output_root,
         manifest,
-        &user_data_root,
+        &vapor_root,
         target_triples,
         "release",
         staged_root,
@@ -79,7 +80,7 @@ pub fn stage_release_for_targets(
 fn promote_for_targets_in_profile(
     output_root: &Path,
     manifest: &WorkspaceManifest,
-    user_data_root: &Path,
+    vapor_root: &Path,
     target_triples: &[String],
     profile: &str,
     destination_root: &Path,
@@ -92,9 +93,8 @@ fn promote_for_targets_in_profile(
         for binary in project.binaries() {
             for target in &targets {
                 let filename = target.binary_file_name(binary);
-                let source = target
-                    .build_output_root(output_root, project.name(), profile)
-                    .join(&filename);
+                let source =
+                    target.build_output_file(output_root, project.name(), profile, &filename);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -117,7 +117,7 @@ fn promote_for_targets_in_profile(
                     )
                 })?;
                 cross_toolchain::copy_windows_runtime_dlls(
-                    user_data_root,
+                    vapor_root,
                     target.triple(),
                     destination_root,
                 )?;
@@ -126,9 +126,8 @@ fn promote_for_targets_in_profile(
         }
         for target in &targets {
             for library in project.libraries(target.triple()) {
-                let source = target
-                    .build_output_root(output_root, project.name(), profile)
-                    .join(library);
+                let source =
+                    target.build_output_file(output_root, project.name(), profile, library);
                 ensure_contained(output_root, &source)?;
                 if !source.is_file() {
                     return Err(format!(
@@ -172,7 +171,6 @@ fn promote_for_targets_in_profile(
 #[derive(Debug, Clone)]
 struct RuntimeTarget {
     triple: String,
-    explicit: bool,
 }
 
 impl RuntimeTarget {
@@ -180,7 +178,6 @@ impl RuntimeTarget {
         if target_triples.is_empty() {
             return Ok(vec![Self {
                 triple: host_runtime_target(),
-                explicit: false,
             }]);
         }
         let mut seen = std::collections::BTreeSet::new();
@@ -191,10 +188,8 @@ impl RuntimeTarget {
                 if !seen.insert(target.clone()) {
                     return Err(format!("duplicate runtime target: {target}"));
                 }
-                let explicit = target != &host_runtime_target();
                 Ok(Self {
                     triple: target.clone(),
-                    explicit,
                 })
             })
             .collect()
@@ -205,13 +200,18 @@ impl RuntimeTarget {
     }
 
     fn build_output_root(&self, output: &Path, project: &str, profile: &str) -> PathBuf {
-        let cargo_profile = if profile == "dev" { "debug" } else { profile };
-        let root = output.join(profile).join(project);
-        if self.explicit {
-            root.join(self.triple()).join(cargo_profile)
-        } else {
-            root.join(cargo_profile)
-        }
+        crate::workspace_build::staged_project_profile_root(output, project, self.triple(), profile)
+    }
+
+    fn build_output_file(
+        &self,
+        output: &Path,
+        project: &str,
+        profile: &str,
+        filename: &str,
+    ) -> PathBuf {
+        self.build_output_root(output, project, profile)
+            .join(filename)
     }
 
     fn binary_file_name(&self, binary: &str) -> String {
@@ -224,6 +224,9 @@ impl RuntimeTarget {
 }
 
 fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
+    if destination.is_file() && files_are_identical(source, destination)? {
+        return Ok(());
+    }
     let parent = destination.parent().ok_or_else(|| {
         format!(
             "binary destination has no parent: {}",
@@ -261,36 +264,138 @@ fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
     })
 }
 
+fn files_are_identical(source: &Path, destination: &Path) -> Result<bool, String> {
+    let source_metadata = fs::metadata(source)
+        .map_err(|error| format!("failed to inspect '{}': {error}", source.display()))?;
+    let destination_metadata = fs::metadata(destination).map_err(|error| {
+        format!(
+            "failed to inspect existing binary '{}': {error}",
+            destination.display()
+        )
+    })?;
+    if source_metadata.len() != destination_metadata.len() {
+        return Ok(false);
+    }
+
+    let mut source_file = fs::File::open(source)
+        .map_err(|error| format!("failed to read '{}': {error}", source.display()))?;
+    let mut destination_file = fs::File::open(destination).map_err(|error| {
+        format!(
+            "failed to inspect existing binary '{}': {error}",
+            destination.display()
+        )
+    })?;
+    let mut source_buffer = [0; 64 * 1024];
+    let mut destination_buffer = [0; 64 * 1024];
+    loop {
+        let source_read = source_file
+            .read(&mut source_buffer)
+            .map_err(|error| format!("failed to read '{}': {error}", source.display()))?;
+        let destination_read = destination_file
+            .read(&mut destination_buffer)
+            .map_err(|error| {
+                format!(
+                    "failed to inspect existing binary '{}': {error}",
+                    destination.display()
+                )
+            })?;
+        if source_read != destination_read
+            || source_buffer[..source_read] != destination_buffer[..destination_read]
+        {
+            return Ok(false);
+        }
+        if source_read == 0 {
+            return Ok(true);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::RuntimeTarget;
     use std::path::Path;
 
     #[test]
-    fn deployment_profiles_resolve_to_distinct_artifact_roots() {
+    fn foreign_target_profiles_resolve_to_distinct_artifact_roots() {
         let target = RuntimeTarget {
-            triple: "x86_64-unknown-linux-gnu".to_owned(),
-            explicit: true,
+            triple: "x86_64-pc-windows-gnullvm".to_owned(),
         };
         let output = Path::new("/vapor/user/output");
         assert_eq!(
-            target.build_output_root(output, "vapor", "dev"),
-            Path::new("/vapor/user/output/dev/vapor/x86_64-unknown-linux-gnu/debug")
+            target.build_output_root(output, "vapor", "debug"),
+            Path::new("/vapor/user/output/debug/vapor/x86_64-pc-windows-gnullvm")
         );
         assert_eq!(
-            target.build_output_root(output, "vapor", "release"),
-            Path::new("/vapor/user/output/release/vapor/x86_64-unknown-linux-gnu/release")
+            target.build_output_root(output, "vapor", "release",),
+            Path::new("/vapor/user/output/release/vapor/x86_64-pc-windows-gnullvm")
         );
     }
 
     #[test]
-    fn explicit_host_target_uses_the_default_cargo_artifact_root() {
+    fn host_runtime_target_uses_the_canonical_target_scoped_output_root() {
         let target = RuntimeTarget::many(&[crate::host_runtime_target()])
             .expect("host target")
             .remove(0);
         assert_eq!(
-            target.build_output_root(Path::new("/vapor/user/output"), "vapor", "dev"),
-            Path::new("/vapor/user/output/dev/vapor/debug")
+            target.build_output_root(Path::new("/vapor/user/output"), "vapor", "debug"),
+            Path::new("/vapor/user/output/debug/vapor/x86_64-unknown-linux-gnu")
         );
+    }
+
+    #[test]
+    fn managed_host_artifact_uses_only_the_canonical_layout() {
+        let target = RuntimeTarget::many(&[crate::host_runtime_target()])
+            .expect("host target")
+            .remove(0);
+        let output = std::env::temp_dir().join(format!(
+            "vapor-promotion-layout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let explicit = target
+            .build_output_root(&output, "vapor", "release")
+            .join("vapor-ide-host");
+        let implicit = output.join("release/vapor/release/vapor-ide-host");
+        std::fs::create_dir_all(explicit.parent().expect("explicit parent"))
+            .expect("create explicit root");
+        std::fs::create_dir_all(implicit.parent().expect("implicit parent"))
+            .expect("create implicit root");
+        std::fs::write(&explicit, b"managed").expect("write explicit artifact");
+        std::fs::write(&implicit, b"implicit").expect("write implicit artifact");
+
+        assert_eq!(
+            target.build_output_file(&output, "vapor", "release", "vapor-ide-host"),
+            explicit
+        );
+
+        std::fs::remove_dir_all(output).expect("remove temporary artifact roots");
+    }
+
+    #[test]
+    fn retired_explicit_target_stage_is_not_selected() {
+        let target = RuntimeTarget::many(&["x86_64-pc-windows-gnullvm".to_owned()])
+            .expect("target")
+            .remove(0);
+        let output = std::env::temp_dir().join(format!(
+            "vapor-promotion-legacy-layout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        ));
+        let legacy = output.join("release/vapor/x86_64-pc-windows-gnullvm/release/vapor.exe");
+        std::fs::create_dir_all(legacy.parent().expect("legacy parent")).expect("create legacy");
+        std::fs::write(&legacy, b"legacy").expect("write legacy artifact");
+        let canonical = output.join("release/vapor/x86_64-pc-windows-gnullvm/vapor.exe");
+        assert_eq!(
+            target.build_output_file(&output, "vapor", "release", "vapor.exe",),
+            canonical
+        );
+        assert_ne!(canonical, legacy);
+        std::fs::remove_dir_all(output).expect("remove temporary legacy output");
     }
 }

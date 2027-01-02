@@ -8,14 +8,13 @@
 
 use crate::{DeveloperEnvironment, DeveloperEnvironmentError, VaporInstallation};
 use serde::{Deserialize, Serialize};
-use std::env;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
 use std::str::FromStr;
 
-const ROLE_STATE_SCHEMA: u32 = 1;
+const ROLE_STATE_SCHEMA: u32 = 2;
 const ROLE_STATE_FILE_NAME: &str = "role.toml";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -32,10 +31,7 @@ impl VaporRole {
     /// Keep this policy centralized so promotion, diagnosis, and repair cannot
     /// disagree about which roles own developer tools.
     pub const fn requires_developer_environment(self) -> bool {
-        matches!(
-            self,
-            Self::Developer
-        )
+        matches!(self, Self::Developer)
     }
 
     pub const fn as_str(self) -> &'static str {
@@ -90,12 +86,15 @@ pub struct RoleTransitionReport {
 pub fn role_status(installation: &VaporInstallation) -> Result<RoleStatus, RoleError> {
     Ok(RoleStatus {
         installed_role: installed_role(installation)?,
-        state_path: role_state_path(installation),
+        state_path: role_state_path(installation)?,
     })
 }
 
 pub fn installed_role(installation: &VaporInstallation) -> Result<VaporRole, RoleError> {
-    let path = role_state_path(installation);
+    let path = installation
+        .ensure_state_root()
+        .map_err(RoleError::Installation)?
+        .join(ROLE_STATE_FILE_NAME);
 
     if !path.exists() {
         return Ok(VaporRole::Player);
@@ -111,15 +110,41 @@ pub fn installed_role(installation: &VaporInstallation) -> Result<VaporRole, Rol
         message: error.to_string(),
     })?;
 
-    if state.schema != ROLE_STATE_SCHEMA {
-        return Err(RoleError::UnsupportedSchema {
+    decode_persisted_role(state).map_err(|error| match error {
+        PersistedRoleError::UnsupportedSchema(found) => RoleError::UnsupportedSchema {
             path,
-            found: state.schema,
+            found,
             supported: ROLE_STATE_SCHEMA,
-        });
-    }
+        },
+        PersistedRoleError::UnknownRole { schema, role } => RoleError::State {
+            path,
+            message: format!("unknown role `{role}` in schema {schema}"),
+        },
+    })
+}
 
-    Ok(state.role)
+fn decode_persisted_role(state: PersistedRoleState) -> Result<VaporRole, PersistedRoleError> {
+    match state.schema {
+        ROLE_STATE_SCHEMA => match state.role.as_str() {
+            "player" => Ok(VaporRole::Player),
+            "developer" => Ok(VaporRole::Developer),
+            _ => Err(PersistedRoleError::UnknownRole {
+                schema: state.schema,
+                role: state.role,
+            }),
+        },
+        // Schema 1's three creator roles all owned the complete toolchain;
+        // schema 2 consolidates them into the single Developer role.
+        1 => match state.role.as_str() {
+            "player" => Ok(VaporRole::Player),
+            "composer" | "content-developer" | "ecosystem-developer" => Ok(VaporRole::Developer),
+            _ => Err(PersistedRoleError::UnknownRole {
+                schema: state.schema,
+                role: state.role,
+            }),
+        },
+        found => Err(PersistedRoleError::UnsupportedSchema(found)),
+    }
 }
 
 /// Promote the active Vapor Installation.
@@ -147,6 +172,75 @@ pub fn promote_role_with_context(
     context: &crate::OperationContext,
 ) -> Result<RoleTransitionReport, RoleError> {
     promote_role_inner(installation, target, Some(context))
+}
+
+/// Reconcile the complete Developer environment and persist the Developer
+/// role only after every required capability is ready. Unlike
+/// [`promote_role`], this operation is idempotent and repairs an installation
+/// that is already marked Developer.
+pub fn ensure_developer_role(
+    installation: &VaporInstallation,
+) -> Result<RoleTransitionReport, RoleError> {
+    ensure_developer_role_with(installation, || {
+        let mut environment = DeveloperEnvironment::discover_for_installation(installation)
+            .map_err(RoleError::DeveloperEnvironment)?;
+        environment
+            .reconcile()
+            .map_err(RoleError::DeveloperEnvironment)
+    })
+}
+
+/// Reconcile the complete Developer environment while reporting progress to
+/// the owning operation, then persist Developer only after readiness succeeds.
+pub fn ensure_developer_role_with_context(
+    installation: &VaporInstallation,
+    context: &crate::OperationContext,
+) -> Result<RoleTransitionReport, RoleError> {
+    ensure_developer_role_with(installation, || {
+        let mut environment = DeveloperEnvironment::discover_for_installation(installation)
+            .map_err(RoleError::DeveloperEnvironment)?;
+        environment
+            .reconcile_with_context(context)
+            .map_err(RoleError::DeveloperEnvironment)
+    })
+}
+
+fn ensure_developer_role_with(
+    installation: &VaporInstallation,
+    reconcile: impl FnOnce() -> Result<crate::DeveloperEnvironmentRepair, RoleError>,
+) -> Result<RoleTransitionReport, RoleError> {
+    let current = installed_role(installation)?;
+    // Keep the persisted role truthful while repair is in progress. If setup
+    // fails, the installation remains a usable Player instead of claiming a
+    // Developer toolset that may be only partially present.
+    persist_role(installation, VaporRole::Player)?;
+    let repair = reconcile()?;
+    if !repair.status.is_ready() {
+        return Err(RoleError::DeveloperEnvironmentIncomplete);
+    }
+    persist_role(installation, VaporRole::Developer)?;
+
+    Ok(RoleTransitionReport {
+        previous_role: current,
+        installed_role: VaporRole::Developer,
+        developer_environment_changed: repair.changed(),
+    })
+}
+
+/// Ensure the installation is marked Player. This is safe to retry and is
+/// used before Developer tool teardown so a failed teardown leaves a usable,
+/// accurately labeled Player installation.
+pub fn ensure_player_role(
+    installation: &VaporInstallation,
+) -> Result<RoleTransitionReport, RoleError> {
+    let current = installed_role(installation)?;
+    persist_role(installation, VaporRole::Player)?;
+
+    Ok(RoleTransitionReport {
+        previous_role: current,
+        installed_role: VaporRole::Player,
+        developer_environment_changed: false,
+    })
 }
 
 fn promote_role_inner(
@@ -213,18 +307,6 @@ pub fn demote_role(
     })
 }
 
-pub fn git_available() -> bool {
-    let Some(path) = env::var_os("PATH") else {
-        return false;
-    };
-
-    let executable = executable_name("git");
-
-    env::split_paths(&path)
-        .map(|root| root.join(&executable))
-        .any(|candidate| candidate.is_file())
-}
-
 fn persist_role(installation: &VaporInstallation, role: VaporRole) -> Result<(), RoleError> {
     let state_root = installation
         .ensure_state_root()
@@ -234,7 +316,7 @@ fn persist_role(installation: &VaporInstallation, role: VaporRole) -> Result<(),
 
     let state = PersistedRoleState {
         schema: ROLE_STATE_SCHEMA,
-        role,
+        role: role.as_str().to_owned(),
     };
 
     let source = toml::to_string_pretty(&state).map_err(|error| RoleError::State {
@@ -245,18 +327,39 @@ fn persist_role(installation: &VaporInstallation, role: VaporRole) -> Result<(),
     fs::write(&path, source).map_err(|source| RoleError::Io { path, source })
 }
 
-fn role_state_path(installation: &VaporInstallation) -> PathBuf {
-    installation.state_root().join(ROLE_STATE_FILE_NAME)
-}
-
-fn executable_name(stem: &str) -> String {
-    format!("{stem}{}", env::consts::EXE_SUFFIX)
+fn role_state_path(installation: &VaporInstallation) -> Result<PathBuf, RoleError> {
+    installation
+        .state_root()
+        .map(|root| root.join(ROLE_STATE_FILE_NAME))
+        .map_err(RoleError::Installation)
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 struct PersistedRoleState {
     schema: u32,
-    role: VaporRole,
+    role: String,
+}
+
+#[derive(Debug)]
+enum PersistedRoleError {
+    UnknownRole { schema: u32, role: String },
+    UnsupportedSchema(u32),
+}
+
+impl fmt::Display for PersistedRoleError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownRole { schema, role } => {
+                write!(formatter, "unknown role `{role}` in schema {schema}")
+            }
+            Self::UnsupportedSchema(found) => {
+                write!(
+                    formatter,
+                    "unsupported schema {found}; supported schema is {ROLE_STATE_SCHEMA}"
+                )
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -281,6 +384,8 @@ pub enum RoleError {
     Installation(crate::InstallationError),
 
     DeveloperEnvironment(DeveloperEnvironmentError),
+
+    DeveloperEnvironmentIncomplete,
 
     Io {
         path: PathBuf,
@@ -315,6 +420,10 @@ impl fmt::Display for RoleError {
             Self::Installation(error) => error.fmt(formatter),
 
             Self::DeveloperEnvironment(error) => error.fmt(formatter),
+
+            Self::DeveloperEnvironmentIncomplete => formatter.write_str(
+                "Vapor Developer setup did not produce a complete ready toolset; the installed role was not changed",
+            ),
 
             Self::Io { path, source } => {
                 write!(
@@ -374,11 +483,136 @@ impl std::error::Error for RoleError {
 
 #[cfg(test)]
 mod tests {
-    use super::VaporRole;
+    use super::{
+        RoleError, VaporRole, ensure_developer_role_with, ensure_player_role, installed_role,
+        promote_role,
+    };
+    use crate::VaporInstallation;
 
     #[test]
     fn developer_environment_is_owned_by_the_developer_role() {
         assert!(!VaporRole::Player.requires_developer_environment());
         assert!(VaporRole::Developer.requires_developer_environment());
+    }
+
+    fn installation() -> (tempfile::TempDir, VaporInstallation) {
+        let root = tempfile::tempdir().expect("temporary Vapor home");
+        let installation = VaporInstallation::initialize_home(root.path())
+            .expect("initialize Vapor home")
+            .with_test_vapor_root(root.path().join("vapor-user-data"));
+        (root, installation)
+    }
+
+    #[test]
+    fn developer_install_persists_role_only_after_successful_reconciliation() {
+        let (_root, installation) = installation();
+        let result = ensure_developer_role_with(&installation, || {
+            Err(RoleError::State {
+                path: installation.root.clone(),
+                message: "test reconciliation failure".to_owned(),
+            })
+        });
+
+        assert!(result.is_err());
+        assert_eq!(installed_role(&installation).unwrap(), VaporRole::Player);
+    }
+
+    #[test]
+    fn developer_install_does_not_persist_role_when_reconciliation_is_incomplete() {
+        let (_root, installation) = installation();
+        super::persist_role(&installation, VaporRole::Developer).unwrap();
+        let result = ensure_developer_role_with(&installation, || Ok(repair(false, false)));
+
+        assert!(matches!(
+            result,
+            Err(RoleError::DeveloperEnvironmentIncomplete)
+        ));
+        assert_eq!(installed_role(&installation).unwrap(), VaporRole::Player);
+    }
+
+    #[test]
+    fn developer_install_repairs_an_existing_developer_role() {
+        let (_root, installation) = installation();
+        super::persist_role(&installation, VaporRole::Developer).unwrap();
+        let mut reconciliations = 0;
+
+        let report = ensure_developer_role_with(&installation, || {
+            reconciliations += 1;
+            Ok(repair(true, true))
+        })
+        .unwrap();
+
+        assert_eq!(reconciliations, 1);
+        assert_eq!(report.previous_role, VaporRole::Developer);
+        assert_eq!(report.installed_role, VaporRole::Developer);
+        assert!(report.developer_environment_changed);
+        assert_eq!(installed_role(&installation).unwrap(), VaporRole::Developer);
+    }
+
+    #[test]
+    fn developer_install_persists_role_after_successful_reconciliation() {
+        let (_root, installation) = installation();
+        let report = ensure_developer_role_with(&installation, || Ok(repair(false, true))).unwrap();
+
+        assert_eq!(report.previous_role, VaporRole::Player);
+        assert_eq!(report.installed_role, VaporRole::Developer);
+        assert_eq!(installed_role(&installation).unwrap(), VaporRole::Developer);
+    }
+
+    #[test]
+    fn player_install_is_idempotent_and_demotes_developer_before_teardown() {
+        let (_root, installation) = installation();
+        let first = ensure_player_role(&installation).unwrap();
+        assert_eq!(first.previous_role, VaporRole::Player);
+        assert_eq!(first.installed_role, VaporRole::Player);
+
+        super::persist_role(&installation, VaporRole::Developer).unwrap();
+        let demoted = ensure_player_role(&installation).unwrap();
+        assert_eq!(demoted.previous_role, VaporRole::Developer);
+        assert_eq!(demoted.installed_role, VaporRole::Player);
+        assert_eq!(installed_role(&installation).unwrap(), VaporRole::Player);
+
+        let retry = ensure_player_role(&installation).unwrap();
+        assert_eq!(retry.previous_role, VaporRole::Player);
+        assert_eq!(retry.installed_role, VaporRole::Player);
+    }
+
+    #[test]
+    fn strict_promote_still_rejects_an_already_developer_role() {
+        let (_root, installation) = installation();
+        super::persist_role(&installation, VaporRole::Developer).unwrap();
+
+        assert!(matches!(
+            promote_role(&installation, VaporRole::Developer),
+            Err(RoleError::InvalidPromotion { .. })
+        ));
+    }
+
+    fn repair(changed: bool, ready: bool) -> crate::DeveloperEnvironmentRepair {
+        crate::DeveloperEnvironmentRepair {
+            git_installed: changed,
+            steamcmd_installed: false,
+            rust_installed: false,
+            rust_analyzer_installed: false,
+            linux_gnu_target_installed: false,
+            linux_gnu_linker_installed: false,
+            windows_gnu_target_installed: false,
+            windows_gnu_linker_installed: false,
+            tracy_profiler_installed: false,
+            tracy_analysis_installed: false,
+            status: crate::DeveloperEnvironmentStatus {
+                git_installed: ready,
+                git_error: None,
+                steamcmd_installed: ready,
+                rust_installed: ready,
+                rust_analyzer_installed: ready,
+                linux_gnu_target_installed: ready,
+                linux_gnu_linker_installed: ready,
+                windows_gnu_target_installed: ready,
+                windows_gnu_linker_installed: ready,
+                tracy_profiler_installed: ready,
+                tracy_analysis_installed: ready,
+            },
+        }
     }
 }

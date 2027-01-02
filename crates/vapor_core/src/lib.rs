@@ -2,14 +2,21 @@
 
 #![forbid(unsafe_code)]
 
+pub(crate) mod archive_extract;
 pub mod authored_manifest;
+pub mod build_snapshot;
+pub mod build_toolchain;
 pub mod cargo;
 pub mod cargo_reconciliation;
 pub mod content;
 pub mod cross_target_toolchain;
 pub mod developer_environment;
 pub mod development;
+pub mod distribution;
 pub mod ecosystem;
+pub mod git_provider;
+pub mod git_push;
+pub mod git_workspace;
 pub mod host;
 pub mod ide;
 pub mod ide_host;
@@ -21,16 +28,25 @@ pub mod maintenance;
 pub mod managed_process;
 pub mod managed_tool;
 pub mod manifest;
+pub mod openssh;
 pub mod operation;
-pub mod profiling;
 pub mod product_layout;
+pub mod profiling;
 pub mod registry;
+pub mod release;
 pub mod resolution;
 pub mod role;
+pub mod root_relocation;
 pub mod run;
+pub mod setup_profile;
+pub mod setup_restore;
 pub mod source;
-pub mod steam;
+pub mod standalone_manifests;
+pub mod standalone_package;
+pub mod steamcmd;
+pub mod storage;
 pub mod superworkspace;
+pub mod target;
 pub mod toolchain;
 pub mod tracy;
 pub mod uninstall;
@@ -49,7 +65,8 @@ pub use cargo_reconciliation::{
 };
 
 pub use cross_target_toolchain::{
-    CrossTargetToolchainError, WINDOWS_GNU_LINKER_VERSION, install_windows_gnu_linker,
+    CrossTargetToolchainError, LINUX_GNU_LINKER_VERSION, WINDOWS_GNU_LINKER_VERSION,
+    install_linux_gnu_linker, install_windows_gnu_linker, linux_gnu_linker_installed,
     windows_gnu_linker_installed,
 };
 
@@ -59,19 +76,28 @@ pub use content::{
 };
 
 pub use development::{
-    BuiltBinary, DeployedBinary, DevelopmentError, DevelopmentOperation, EcosystemBuildReport,
-    EcosystemDeploymentReport, LocalClientDeploymentOutcome, LocalDeploymentAuthority,
-    build_workspace_deployment_authority, build_workspace_deployment_inputs, deploy_client_locally,
-    deploy_workspace, deploy_workspace_from_authority, development_target_dir,
-    local_deployment_authority_active, run_workspace_deployment_authority, run_workspace_operation,
-    run_workspace_operation_at, run_workspace_operation_at_with_context,
-    run_workspace_operation_with_context,
+    BuiltBinary, DeployedBinary, DevelopmentBuildProfile, DevelopmentError, DevelopmentOperation,
+    EcosystemBuildReport, EcosystemDeploymentReport, LocalClientDeploymentOutcome,
+    LocalDeploymentAuthority, build_workspace_deployment_authority,
+    build_workspace_deployment_inputs, deploy_client_locally, deploy_workspace,
+    deploy_workspace_from_authority, development_target_dir, local_deployment_authority_active,
+    run_workspace_deployment_authority, run_workspace_operation, run_workspace_operation_at,
+    run_workspace_operation_at_with_context, run_workspace_operation_with_context,
 };
 
 pub use developer_environment::{
     DeveloperEnvironment, DeveloperEnvironmentError, DeveloperEnvironmentRepair,
     DeveloperEnvironmentStatus,
 };
+
+pub use build_toolchain::{
+    BuildToolchain, BuildToolchainError, BuildToolchainRepair, BuildToolchainStatus,
+};
+
+pub use archive_extract::extract_managed_tool_tar_gz;
+
+pub use openssh::{OpenSshError, OpenSshInstallReport, OpenSshProvider, OpenSshTools};
+pub use steamcmd::{ManagedSteamCmd, ManagedSteamCmdRepair, SteamCmdError};
 
 pub use ecosystem::{
     AcquiredRepository, EcosystemAcquisitionReport, EcosystemBootstrap, EcosystemError,
@@ -91,12 +117,14 @@ pub use host::{
 };
 
 pub use install::{
-    InstallError, InstallReport, ensure_canonical_superworkspace, install_installation,
-    install_installation_for,
+    InstallError, PlayerSetupReport, ensure_canonical_superworkspace, prepare_player_setup,
+    prepare_player_setup_for, register_standalone_machine_integration_at,
 };
 
 pub use installation::{
-    InstallationError, InstallationRootSource, VAPOR_HOME_ENV, VaporInstallation,
+    InstallationError, InstallationRootSource, LegacyHomeMigrationReport, VAPOR_HOME_ENV,
+    VAPOR_HOME_MANIFEST_FILE_NAME, VAPOR_INSTALL_ROOT_ENV, VAPOR_PRODUCT_ROOT_ENV,
+    VaporInstallation,
 };
 
 pub use local::{
@@ -111,9 +139,9 @@ pub use maintenance::{
 };
 
 pub use managed_tool::{
-    ManagedToolError, ManagedToolRequest, ReleaseAssetStatus,
-    download_verified_github_release_asset, find_executable, find_executable_on_path,
-    github_release_client,
+    ManagedToolActivationPolicy, ManagedToolError, ManagedToolRequest, ManagedToolStage,
+    ManagedToolValidationError, ReleaseAssetStatus, download_verified_github_release_asset,
+    find_executable, github_release_client,
 };
 
 pub use manifest::{ContentHeader, ContentManifest, ManifestError, parse_content_manifest};
@@ -150,24 +178,37 @@ pub use profiling::{
 };
 
 pub use product_layout::{
-    user_data_root, ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError,
-    RELEASES_DIRECTORY, StandaloneProductLayout,
+    ACTIVE_VERSION_FILE, APPLICATION_DIRECTORY, ProductLayoutError, RELEASES_DIRECTORY,
+    StandaloneProductLayout, VaporRootLayout, vapor_root,
 };
 
 pub use role::{
     ParseVaporRoleError, RoleError, RoleStatus, RoleTransitionReport, VaporRole, demote_role,
-    git_available, installed_role, promote_role, promote_role_with_context, role_status,
+    ensure_developer_role, ensure_developer_role_with_context, ensure_player_role, installed_role,
+    promote_role, promote_role_with_context, role_status,
 };
 
 pub use source::{
-    ResolvedSourceContext, SourceContextSource, SourceError, SourceState, active_source,
-    close_source, configure_superworkspace, forget_source, open_source, remember_source,
-    resolve_source_context, source_state, source_state_at_user_data_root,
+    CanonicalSuperworkspaceRepairReport, ResolvedSourceContext, SourceContextSource, SourceError,
+    SourcePathRepair, SourcePathRepairReport, SourceState, active_source, close_source,
+    configure_superworkspace, forget_source, open_source, register_restored_sources,
+    remember_source, repair_canonical_superworkspace, repair_source_state_paths,
+    resolve_source_context, source_state, source_state_at_vapor_root,
 };
 
-pub use steam::{
-    EcosystemDistributionManifest, SteamDeploymentError, SteamDeploymentOptions,
-    SteamDeploymentReport, SteamDepotStage, deploy_ecosystem_to_steam,
+pub use setup_profile::{
+    DerivedDataInventory, DeveloperSetupInventory, DirtyTreeSummary, HostIdentity,
+    HostPrerequisiteInventory, InstallationInventory, IntegrationInventory, ManagedToolInventory,
+    PortableDerivedData, PortableDeveloperSetupProfile, PortableHostPrerequisite,
+    PortableManagedTool, PortableRepositoryPin, PortableSuperworkspaceProfile, RepositoryInventory,
+    RoleInventory, SetupProfileError, SetupRoots, SourceInventory, SourceReference,
+    ToolchainInventory, inspect_developer_setup, portable_developer_setup_profile,
+    validate_portable_developer_setup_profile,
+};
+
+pub use setup_restore::{
+    PortableDeveloperRestoreError, PortableDeveloperRestoreReport, PreservedSourceRoot,
+    restore_portable_developer_setup,
 };
 
 pub use superworkspace::{
@@ -175,15 +216,18 @@ pub use superworkspace::{
     SuperworkspaceRepository, SuperworkspaceRepositoryKind, VaporSuperworkspace,
 };
 
-pub use toolchain::{ManagedToolchain, RustToolchainCommandEnvironment, ToolchainError};
+pub use toolchain::{
+    DEVELOPER_TARGETS, LINUX_GNU_TARGET, ManagedToolchain, RustToolchainCommandEnvironment,
+    ToolchainError, WINDOWS_GNU_TARGET,
+};
 
 pub use tracy::{ManagedTracyRepair, ManagedTracyToolset, TRACY_PROFILER_VERSION, TracyError};
 
 pub use uninstall::{
     UninstallError, UninstallOptions, UninstallReport, VaporDataErasurePlan,
     VaporDataErasureReport, erase_all_vapor_data, erase_all_vapor_data_from_plan,
-    plan_vapor_data_erasure,
-    remove_standalone_machine_integration,
+    plan_vapor_data_erasure, plan_vapor_data_erasure_for_root,
+    remove_standalone_machine_integration, remove_standalone_machine_integration_at,
     uninstall_installation, uninstall_installation_for,
 };
 

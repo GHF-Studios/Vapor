@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 pub enum WorkflowTier {
     #[default]
     Player,
-    Composer,
     Developer,
 }
 
@@ -18,9 +17,7 @@ impl WorkflowTier {
     pub const fn includes(self, required: Self) -> bool {
         matches!(
             (self, required),
-            (_, Self::Player)
-                | (Self::Composer | Self::Developer, Self::Composer)
-                | (Self::Developer, Self::Developer)
+            (_, Self::Player) | (Self::Developer, Self::Developer)
         )
     }
 }
@@ -39,13 +36,16 @@ pub enum LocalCapability {
 #[serde(rename_all = "kebab-case")]
 pub enum AuthorityRequirement {
     WorkshopPublisher,
-    RootPublisher,
+    ApplicationPublisher,
 }
 
 /// Static product classification and prerequisites for a client action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ActionProfile {
     pub workflow_tier: WorkflowTier,
+    /// Whether this action consumes the complete, installed Developer role.
+    /// Workflow tier is a product classification and does not imply this gate.
+    pub requires_developer_role: bool,
     pub local_capabilities: &'static [LocalCapability],
     pub authority: &'static [AuthorityRequirement],
 }
@@ -54,9 +54,20 @@ impl ActionProfile {
     pub const fn new(workflow_tier: WorkflowTier) -> Self {
         Self {
             workflow_tier,
+            requires_developer_role: false,
             local_capabilities: &[],
             authority: &[],
         }
+    }
+
+    /// Classify an action that requires the complete installed Developer role.
+    pub const fn developer() -> Self {
+        Self::new(WorkflowTier::Developer).with_developer_role()
+    }
+
+    pub const fn with_developer_role(mut self) -> Self {
+        self.requires_developer_role = true;
+        self
     }
 
     pub const fn with_local_capabilities(
@@ -80,12 +91,8 @@ mod tests {
     #[test]
     fn workflow_tiers_include_all_lower_levels() {
         assert!(WorkflowTier::Player.includes(WorkflowTier::Player));
-        assert!(WorkflowTier::Composer.includes(WorkflowTier::Player));
-        assert!(WorkflowTier::Composer.includes(WorkflowTier::Composer));
         assert!(WorkflowTier::Developer.includes(WorkflowTier::Player));
-        assert!(WorkflowTier::Developer.includes(WorkflowTier::Composer));
         assert!(WorkflowTier::Developer.includes(WorkflowTier::Developer));
-        assert!(!WorkflowTier::Player.includes(WorkflowTier::Composer));
-        assert!(!WorkflowTier::Composer.includes(WorkflowTier::Developer));
+        assert!(!WorkflowTier::Player.includes(WorkflowTier::Developer));
     }
 }

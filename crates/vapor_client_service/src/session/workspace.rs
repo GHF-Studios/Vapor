@@ -155,6 +155,20 @@ impl ClientSession {
                 }
                 WorkspaceOperationKind::RunTool(operation, project_selection, target_triples)
             }
+            WorkspaceAction::RunTask { name, preview } => {
+                if name.trim().is_empty()
+                    || name.len() > 128
+                    || name.contains('/')
+                    || name.contains('\\')
+                    || name == "."
+                    || name == ".."
+                {
+                    return Err(invalid_workspace_request(
+                        "Choose a valid repository task name.",
+                    ));
+                }
+                WorkspaceOperationKind::RunTask { name, preview }
+            }
             WorkspaceAction::RunConfiguration {
                 workspace_root: _,
                 configuration,
@@ -173,21 +187,19 @@ impl ClientSession {
             WorkspaceAction::DeployApplication {
                 target_triples,
                 skip_documentation,
+                release,
             } => {
                 super::validate_runtime_target_matrix(&target_triples)?;
                 WorkspaceOperationKind::DeployApplication {
                     target_triples,
                     skip_documentation,
+                    release,
                 }
             }
             WorkspaceAction::PackageApplication { target_triples } => {
-                super::validate_runtime_target_matrix(&target_triples)?;
-                if target_triples.is_empty() {
-                    return Err(invalid_workspace_request(
-                        "Choose at least one runtime target before packaging the application.",
-                    ));
+                WorkspaceOperationKind::PackageApplication {
+                    target_triples: validate_package_targets(target_triples)?,
                 }
-                WorkspaceOperationKind::PackageApplication { target_triples }
             }
             WorkspaceAction::Clean {
                 confirmed_workspace_root,
@@ -563,6 +575,13 @@ fn invalid_workspace_request(message: &str) -> ServiceError {
     }
 }
 
+fn validate_package_targets(target_triples: Vec<String>) -> Result<Vec<String>, ServiceError> {
+    // An empty list means “use the targets declared by this workspace”. The
+    // application layer resolves that default once it has loaded the manifest.
+    super::validate_runtime_target_matrix(&target_triples)?;
+    Ok(target_triples)
+}
+
 fn validate_clean_confirmation(
     active_root: &Path,
     confirmed_root: &str,
@@ -622,6 +641,8 @@ fn workspace_operation_action_id(kind: &WorkspaceOperationKind) -> &'static str 
         WorkspaceOperationKind::RunTool(WorkspaceToolOperation::BuildRelease, _, _) => {
             "workspace.build-release"
         }
+        WorkspaceOperationKind::RunTask { preview: true, .. } => "workspace.preview-task",
+        WorkspaceOperationKind::RunTask { preview: false, .. } => "workspace.run-task",
         WorkspaceOperationKind::RunTool(WorkspaceToolOperation::Validate, _, _) => {
             "workspace.validate"
         }
@@ -646,13 +667,15 @@ fn workspace_operation_phase(kind: &WorkspaceOperationKind) -> OperationPhase {
         | WorkspaceOperationKind::CreateFile(_)
         | WorkspaceOperationKind::CreateCanonicalRustModule(_) => OperationPhase::Building,
         WorkspaceOperationKind::RunTool(..)
+        | WorkspaceOperationKind::RunTask { preview: false, .. }
         | WorkspaceOperationKind::BuildDocumentation
         | WorkspaceOperationKind::Clean => OperationPhase::Building,
         WorkspaceOperationKind::PublishDocumentation => OperationPhase::Publishing,
         WorkspaceOperationKind::RunConfiguration { .. } => OperationPhase::Running,
         WorkspaceOperationKind::DeployApplication { .. } => OperationPhase::Staging,
         WorkspaceOperationKind::PackageApplication { .. } => OperationPhase::Building,
-        WorkspaceOperationKind::Validate
+        WorkspaceOperationKind::RunTask { preview: true, .. }
+        | WorkspaceOperationKind::Validate
         | WorkspaceOperationKind::Remember
         | WorkspaceOperationKind::AdoptProject(_)
         | WorkspaceOperationKind::UnregisterProject(_) => OperationPhase::Resolving,
@@ -804,6 +827,26 @@ fn execute_workspace_operation(
                 .map(|_| WorkspaceOperationResult::Completed)
             }
         }
+        WorkspaceOperationKind::RunTask { name, preview } => {
+            let path = root.join("tasks").join(format!("{name}.vapor"));
+            let source = std::fs::read_to_string(&path).map_err(|error| {
+                format!(
+                    "could not read repository task '{}': {error}",
+                    path.display()
+                )
+            })?;
+            let task = vapor_client_application::parse_workspace_task(&name, &source)?;
+            if preview {
+                Ok(WorkspaceOperationResult::CompletedWithSummary(
+                    task.preview_summary(),
+                ))
+            } else {
+                vapor_client_application::run_workspace_task_with_context(
+                    executable, root, &task, &context,
+                )
+                .map(WorkspaceOperationResult::CompletedWithSummary)
+            }
+        }
         WorkspaceOperationKind::RunConfiguration { name, profiling } => {
             context.set_phase(application::OperationPhase::Resolving);
             let workspace = vapor_core::VaporWorkspace::discover_from(root)
@@ -817,11 +860,13 @@ fn execute_workspace_operation(
         WorkspaceOperationKind::DeployApplication {
             target_triples,
             skip_documentation,
+            release,
         } => vapor_client_application::deploy_application_with_context(
             executable,
             root,
             &target_triples,
             skip_documentation,
+            release,
             &context,
         )
         .map(WorkspaceOperationResult::CompletedWithSummary),
@@ -863,13 +908,159 @@ fn execute_workspace_operation(
 }
 
 pub(super) fn is_isolated_fixture_workspace(root: &Path) -> bool {
+    let selected_temp = vapor_core::VaporRootLayout::discover().map(|layout| layout.temporary());
+    is_isolated_fixture_workspace_under(root, selected_temp.as_deref(), &std::env::temp_dir())
+}
+
+pub(super) fn is_isolated_fixture_workspace_request(root: &Path) -> bool {
+    let selected_temp = vapor_core::VaporRootLayout::discover().map(|layout| layout.temporary());
+    is_isolated_fixture_workspace_request_under(
+        root,
+        selected_temp.as_deref(),
+        &std::env::temp_dir(),
+    )
+}
+
+fn is_isolated_fixture_workspace_under(
+    root: &Path,
+    selected_temp: Option<&Path>,
+    system_temp: &Path,
+) -> bool {
     let Ok(root) = root.canonicalize() else {
         return false;
     };
-    let Ok(temporary_root) = std::env::temp_dir().canonicalize() else {
+    selected_temp
+        .into_iter()
+        .chain(std::iter::once(system_temp))
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|temporary_root| path_is_within(&root, &temporary_root))
+}
+
+fn is_isolated_fixture_workspace_request_under(
+    root: &Path,
+    selected_temp: Option<&Path>,
+    system_temp: &Path,
+) -> bool {
+    if !root.is_absolute()
+        || root
+            .components()
+            .any(|component| component == std::path::Component::ParentDir)
+    {
         return false;
-    };
-    root.starts_with(temporary_root)
+    }
+
+    if is_isolated_fixture_workspace_under(root, selected_temp, system_temp) {
+        return true;
+    }
+
+    selected_temp
+        .into_iter()
+        .chain(std::iter::once(system_temp))
+        .filter_map(|path| path.canonicalize().ok())
+        .any(|temporary_root| root.starts_with(temporary_root))
+}
+
+#[cfg(not(windows))]
+pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
+}
+
+#[cfg(windows)]
+pub(super) fn path_is_within(path: &Path, root: &Path) -> bool {
+    fn normalized(path: &Path) -> String {
+        path.to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .replace('/', r"\")
+            .trim_end_matches('\\')
+            .to_ascii_lowercase()
+    }
+
+    fn resolved_for_comparison(path: &Path) -> PathBuf {
+        // Canonicalize the nearest existing ancestor, then append any missing
+        // tail. This also normalizes Windows short/long path aliases for an
+        // expected-but-not-created workspace path.
+        let mut ancestor = path;
+        let mut missing = Vec::new();
+        while !ancestor.exists() {
+            let Some(name) = ancestor.file_name() else {
+                return path.to_path_buf();
+            };
+            missing.push(name.to_os_string());
+            let Some(parent) = ancestor.parent() else {
+                return path.to_path_buf();
+            };
+            ancestor = parent;
+        }
+        let mut resolved = ancestor
+            .canonicalize()
+            .unwrap_or_else(|_| ancestor.to_path_buf());
+        for name in missing.into_iter().rev() {
+            resolved.push(name);
+        }
+        resolved
+    }
+
+    let path = resolved_for_comparison(path);
+    let root = resolved_for_comparison(root);
+    let path = normalized(&path);
+    let root = normalized(&root);
+    path == root || path.starts_with(&format!("{root}\\"))
+}
+
+#[cfg(test)]
+mod fixture_temp_tests {
+    use super::{is_isolated_fixture_workspace_request_under, is_isolated_fixture_workspace_under};
+    use std::fs;
+
+    #[test]
+    fn fixture_workspace_is_limited_to_selected_root_or_system_temp() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after Unix epoch")
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!(
+            "vapor-fixture-temp-roots-{}-{nonce}",
+            std::process::id()
+        ));
+        let selected_temp = base.join("vapor/tmp");
+        let system_temp = base.join("system-temp");
+        let selected_workspace = selected_temp.join("workspace");
+        let system_workspace = system_temp.join("workspace");
+        let outside_workspace = base.join("outside");
+        for path in [&selected_workspace, &system_workspace, &outside_workspace] {
+            fs::create_dir_all(path).expect("create fixture path");
+        }
+
+        assert!(is_isolated_fixture_workspace_under(
+            &selected_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(is_isolated_fixture_workspace_under(
+            &system_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(!is_isolated_fixture_workspace_under(
+            &outside_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+
+        let missing_workspace = selected_temp.join("missing");
+        assert!(is_isolated_fixture_workspace_request_under(
+            &missing_workspace,
+            Some(&selected_temp),
+            &system_temp
+        ));
+        assert!(!is_isolated_fixture_workspace_request_under(
+            &base.join("outside-missing"),
+            Some(&selected_temp),
+            &system_temp
+        ));
+
+        fs::remove_dir_all(base).expect("remove fixture roots");
+    }
 }
 
 fn workspace_result_outcome(
@@ -917,7 +1108,7 @@ fn is_content_manifest_path(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_clean_confirmation;
+    use super::{validate_clean_confirmation, validate_package_targets};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
@@ -943,5 +1134,20 @@ mod tests {
 
         std::fs::remove_dir_all(&root).expect("remove active workspace");
         std::fs::remove_dir_all(&other).expect("remove other workspace");
+    }
+
+    #[test]
+    fn package_action_accepts_workspace_declared_targets_as_default() {
+        assert_eq!(
+            validate_package_targets(Vec::new()).expect("empty means workspace defaults"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn package_action_still_rejects_malformed_explicit_targets() {
+        let error = validate_package_targets(vec![" linux-x86_64 ".to_owned()])
+            .expect_err("explicit target triples remain validated");
+        assert!(error.message.contains("unique, non-empty"));
     }
 }

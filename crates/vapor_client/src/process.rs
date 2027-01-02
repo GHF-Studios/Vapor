@@ -50,6 +50,11 @@ pub enum ClientError {
     Spawn(String),
     Protocol(String),
     ServiceExited(Option<i32>),
+    ServiceStartupExited {
+        code: Option<i32>,
+        lines: Vec<String>,
+        connection_error: String,
+    },
     Timeout(&'static str),
     ServiceStartupTimeout(Vec<String>),
     Io(String),
@@ -68,6 +73,20 @@ impl std::fmt::Display for ClientError {
                 formatter,
                 "Vapor Client service exited unexpectedly ({code:?})"
             ),
+            Self::ServiceStartupExited {
+                code,
+                lines,
+                connection_error,
+            } => {
+                write!(
+                    formatter,
+                    "Vapor Client service exited during shared service startup ({code:?}); last endpoint connection error: {connection_error}"
+                )?;
+                if !lines.is_empty() {
+                    write!(formatter, "; recent service output: {}", lines.join(" | "))?;
+                }
+                Ok(())
+            }
             Self::Timeout(phase) => {
                 write!(formatter, "Vapor Client service timed out during {phase}")
             }
@@ -235,6 +254,26 @@ impl Client {
 
     /// Starts the isolated stdio endpoint used only by fixture simulations.
     pub fn spawn(service_path: &Path, bootstrap: ClientHostConfig) -> Result<Self, ClientError> {
+        Self::spawn_inner(service_path, bootstrap, None)
+    }
+
+    /// Starts an isolated service with a specific managed-data root.
+    ///
+    /// This keeps production service tests independent of the developer
+    /// machine's active Vapor role and tool installation.
+    pub fn spawn_with_vapor_root(
+        service_path: &Path,
+        bootstrap: ClientHostConfig,
+        vapor_root: &Path,
+    ) -> Result<Self, ClientError> {
+        Self::spawn_inner(service_path, bootstrap, Some(vapor_root))
+    }
+
+    fn spawn_inner(
+        service_path: &Path,
+        bootstrap: ClientHostConfig,
+        vapor_root: Option<&Path>,
+    ) -> Result<Self, ClientError> {
         let mut command = Command::new(service_path);
         configure_background_process(&mut command);
         command
@@ -244,6 +283,14 @@ impl Client {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if let Some(vapor_root) = vapor_root {
+            configure_vapor_temp_directory(&mut command, vapor_root).map_err(|error| {
+                ClientError::Spawn(format!(
+                    "could not use Vapor's managed temp directory: {error}"
+                ))
+            })?;
+            command.env(vapor_product_layout::VAPOR_ROOT_ENV, vapor_root);
+        }
         if let Some(app_id) = bootstrap.workshop_app_id {
             command.arg("--workshop-app-id").arg(app_id.to_string());
         }
@@ -654,7 +701,7 @@ fn ensure_service_with_timeout(
                     other => other,
                 });
             }
-            Err(_) => {
+            Err(connection_error) => {
                 if let Some(child) = spawned_service.as_mut()
                     && let Some(status) = child
                         .child
@@ -663,7 +710,12 @@ fn ensure_service_with_timeout(
                         .try_wait()
                         .map_err(|error| ClientError::Io(error.to_string()))?
                 {
-                    return Err(ClientError::ServiceExited(status.code()));
+                    let error = startup_exit_error(
+                        status.code(),
+                        &child.log_path,
+                        format!("{connection_error}; expected local endpoint {endpoint}"),
+                    );
+                    return Err(error);
                 }
                 thread::sleep(CONNECT_RETRY);
             }
@@ -710,6 +762,17 @@ fn spawn_shared_service(
         })?;
     let mut command = Command::new(service_path);
     configure_background_process(&mut command);
+    let vapor_root =
+        vapor_product_layout::vapor_root_from_executable(&bootstrap.application_executable)
+            .ok_or_else(|| {
+                ClientError::Spawn("could not resolve Vapor root for the Client service".to_owned())
+            })?;
+    configure_vapor_temp_directory(&mut command, &vapor_root).map_err(|error| {
+        ClientError::Spawn(format!(
+            "could not use Vapor's managed temp directory: {error}"
+        ))
+    })?;
+    command.env(vapor_product_layout::VAPOR_ROOT_ENV, &vapor_root);
     command
         .arg("--serve")
         .arg("--application-executable")
@@ -726,9 +789,13 @@ fn spawn_shared_service(
     if let Some(composition_id) = bootstrap.active_composition_id.as_ref() {
         command.arg("--active-composition").arg(composition_id);
     }
-    if let Some(state_directory) = bootstrap.state_directory.as_ref() {
-        command.arg("--state-dir").arg(state_directory);
-    }
+    // The frontend has already resolved state_directory from the selected
+    // Vapor root and inherited environment. Pass that exact path across the
+    // process boundary instead of asking the service to resolve it again:
+    // Windows may spell the same root differently (for example with an
+    // extended-length path prefix), and the IPC endpoint identity includes
+    // the state path spelling.
+    command.arg("--state-dir").arg(state_directory);
     let child = command
         .spawn()
         .map_err(|error| ClientError::Spawn(error.to_string()))?;
@@ -828,6 +895,44 @@ fn startup_diagnostics(path: &Path) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn startup_exit_error(code: Option<i32>, log_path: &Path, connection_error: String) -> ClientError {
+    ClientError::ServiceStartupExited {
+        code,
+        lines: startup_diagnostics(log_path),
+        connection_error,
+    }
+}
+
+fn configure_vapor_temp_directory(command: &mut Command, vapor_root: &Path) -> std::io::Result<()> {
+    let root = std::fs::symlink_metadata(vapor_root)?;
+    if root.file_type().is_symlink() || !root.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Vapor root is not a real directory",
+        ));
+    }
+    let temporary =
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf()).temporary();
+    match std::fs::symlink_metadata(&temporary) {
+        Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Vapor temp path is not a real directory",
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir(&temporary)?;
+        }
+        Err(error) => return Err(error),
+    }
+    command
+        .env("TMPDIR", &temporary)
+        .env("TEMP", &temporary)
+        .env("TMP", &temporary);
+    Ok(())
+}
+
 #[cfg(windows)]
 fn configure_background_process(command: &mut Command) {
     use std::os::windows::process::CommandExt;
@@ -897,7 +1002,6 @@ fn empty_snapshot() -> ClientSnapshot {
             platform: String::new(),
             steam_client_available: false,
         },
-        root_distribution: vapor_client_protocol::RootDistributionIdentitySnapshot::default(),
         active_composition_id: None,
         durable_state: vapor_client_protocol::DurableStateSnapshot::default(),
         active_operation: None,
@@ -910,7 +1014,6 @@ fn empty_snapshot() -> ClientSnapshot {
         workspace_content: vapor_client_protocol::WorkspaceContentSnapshot::default(),
         superworkspace: vapor_client_protocol::SuperworkspaceSnapshot::default(),
         workshop: vapor_client_protocol::WorkshopSnapshot::default(),
-        root_publishing: None,
         application_release: None,
         profile_traces: Vec::new(),
         profile_trace_error: None,
@@ -923,8 +1026,9 @@ fn empty_snapshot() -> ClientSnapshot {
 #[cfg(test)]
 mod tests {
     use super::{
-        Client, ClientError, ClientHostConfig, ServiceHandshake, empty_snapshot, read_protocol,
-        service_log_path, service_sibling_path_for, startup_diagnostics,
+        Client, ClientError, ClientHostConfig, ServiceHandshake, configure_vapor_temp_directory,
+        empty_snapshot, read_protocol, service_log_path, service_sibling_path_for,
+        startup_diagnostics,
     };
     #[cfg(unix)]
     use super::{ensure_service_with_timeout, resolve_host_context};
@@ -948,6 +1052,52 @@ mod tests {
             legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
             state_directory: None,
         }
+    }
+
+    #[test]
+    fn client_service_temp_environment_uses_the_selected_root() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vapor-client-temp-test-{}-{nonce}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create selected root");
+        let mut command = std::process::Command::new("unused-test-program");
+        configure_vapor_temp_directory(&mut command, &root).expect("configure root temp");
+        for name in ["TMPDIR", "TEMP", "TMP"] {
+            let value = command
+                .get_envs()
+                .find_map(|(key, value)| (key == name).then_some(value).flatten())
+                .expect("temp variable is set");
+            assert_eq!(Path::new(value), root.join("tmp"));
+        }
+        std::fs::remove_dir_all(root).expect("remove selected root");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn client_service_temp_environment_rejects_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after epoch")
+            .as_nanos();
+        let fixture = std::env::temp_dir().join(format!(
+            "vapor-client-temp-link-test-{}-{nonce}",
+            std::process::id()
+        ));
+        let root = fixture.join("root");
+        let outside = fixture.join("outside");
+        std::fs::create_dir_all(&root).expect("create selected root");
+        std::fs::create_dir_all(&outside).expect("create outside temp directory");
+        symlink(&outside, root.join("tmp")).expect("create temp symlink");
+        let mut command = std::process::Command::new("unused-test-program");
+        assert!(configure_vapor_temp_directory(&mut command, &root).is_err());
+        std::fs::remove_dir_all(fixture).expect("remove fixture");
     }
 
     #[test]
@@ -1066,6 +1216,40 @@ mod tests {
     }
 
     #[test]
+    fn early_shared_service_exit_preserves_its_diagnostics() {
+        use std::{fs, time::SystemTime};
+
+        let unique = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .expect("system clock follows epoch")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "vapor-service-exit-diagnostics-{}-{unique}.log",
+            std::process::id()
+        ));
+        fs::write(&path, "shared service listening for local clients\n")
+            .expect("write service log");
+
+        let error = super::startup_exit_error(
+            Some(0),
+            &path,
+            "permission denied while connecting to the named pipe".to_owned(),
+        );
+
+        assert!(matches!(
+            error,
+            ClientError::ServiceStartupExited {
+                code: Some(0),
+                ref lines,
+                ref connection_error,
+            }
+                if lines == &["shared service listening for local clients"]
+                    && connection_error == "permission denied while connecting to the named pipe"
+        ));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
     fn service_log_is_stored_with_other_app_state() {
         assert_eq!(
             service_log_path(Path::new("/app/.vapor/state")),
@@ -1094,6 +1278,15 @@ mod tests {
         let app_executable = root.join("app/bin/vapor-gui");
         let service = root.join("fake-service");
         fs::create_dir_all(&state).expect("create test state directory");
+        fs::create_dir_all(root.join("tmp")).expect("create Vapor temp directory");
+        fs::create_dir_all(app_executable.parent().expect("app executable parent"))
+            .expect("create app executable directory");
+        fs::write(
+            root.join(vapor_product_layout::VAPOR_ROOT_MARKER_FILE_NAME),
+            vapor_product_layout::VAPOR_ROOT_MARKER_CONTENT,
+        )
+        .expect("write Vapor root marker");
+        fs::write(&app_executable, b"test executable").expect("write app executable fixture");
         fs::write(
             &service,
             "#!/bin/sh\necho startup diagnostic >&2\nexec sleep 30\n",

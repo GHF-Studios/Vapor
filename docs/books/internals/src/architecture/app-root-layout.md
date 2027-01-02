@@ -14,8 +14,8 @@ app root/
 ├── bin/<target>/                 platform executables
 ├── resources/vapor/              scripts, templates, managed tools
 ├── docs/                         generated Rustdoc and installed books
-├── output/dev/                   managed development outputs
-├── output/release/               managed release outputs
+├── output/debug/<project>/<target>/ managed debug outputs
+├── output/release/<project>/<target>/ managed release outputs
 └── content/                      cache, installed items, disabled items
 ```
 

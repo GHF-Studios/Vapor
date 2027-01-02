@@ -1,4 +1,6 @@
-use std::{env, ffi::OsString, process::Command};
+use std::ffi::OsString;
+#[cfg(not(test))]
+use std::{env, process::Command};
 
 fn normalize_argument(argument: OsString) -> OsString {
     let Some(value) = argument.to_str() else {

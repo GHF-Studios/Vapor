@@ -11,11 +11,32 @@ A Vapor Workspace has its own `Workspace.vapor.toml`, Cargo workspace, and
 registered projects. `source open PATH` selects it for a Shell session. A
 Vapor Superworkspace is the developer's collection of repositories; it is a
 place to discover, clone, and edit source, not a second semantic content
-registry. Its canonical source directory is `~/Vapor/sources` on Linux and
-`%USERPROFILE%\Vapor\sources` on Windows. The replaceable Steam app owns only
-the shipped runtimes, app payload, and bootstrap entry points. Mutable Vapor
-tools, downloads, documentation, logs, and build output live in Vapor User Data
-(`~/.local/share/vapor` on Linux, `%LOCALAPPDATA%\Vapor` on Windows).
+registry. Each installation has one absolute, user-selected Vapor root on any
+mounted volume. The same relative layout is used on Linux and Windows:
+`apps/vapor/releases/`, `bin/`, `sources/`, `tools/`, `cache/`, `targets/`,
+`output/`, `config/`, `content/`, `data/state/`, `logs/`, and `tmp/`. Cargo and
+Rustup homes, managed tools, downloads, extraction/staging work, and operational
+temporary files also stay below the root. The selected path is recorded in
+`Vapor-Root.toml`; Vapor does not infer a fresh root from HOME, XDG,
+LocalAppData, or UserProfile and does not move existing data.
+
+Vapor's canonical Superworkspace and its cloned first-party repositories live
+under `<root>/sources`. A user may explicitly open another authored project
+outside it; that project remains user-owned and is not included in the root's
+move/restore guarantee. Host-owned dependencies and Steam-owned product
+payloads remain outside by ownership; Vapor does not add itself to PATH,
+profiles, registry, XDG, or home-directory locator files. A Steam/depot
+launcher cannot discover a root on another drive merely by walking up from its
+directory; its root handoff belongs to that product's integration. After
+manually moving the whole root, `bin/vapor` resolves the moved root from its
+own location. If that launcher is missing, use `vapor app
+ensure-launcher --root <absolute-path>` to validate the installation and
+recreate it inside the root.
+
+The new Linux storage volume is mounted read-write at `/mnt/storage_alpha` as
+Btrfs. The selected Vapor root is `/mnt/storage_alpha/Vapor`; no existing
+installation or source data has been migrated. Native
+Windows fresh-install and move behavior remains unverified.
 
 Open a repository directly when you know its path:
 
@@ -32,10 +53,13 @@ current directory to guess which project you meant.
 ## Managed development operations
 
 Use Vapor Shell operations to format, check, test, build, and validate declared
-Cargo workspaces. Vapor selects the pinned toolchain and User Data cache roots.
-The generated artifacts are stored under the User Data output area, not
-inside the source repository. `clean` clears a selected development cache while
-preserving release outputs, documentation, installed content, and source.
+Cargo workspaces. Vapor selects the pinned toolchain and root-local Cargo
+directories. Generated artifacts are stored under the root's `output/` and
+`targets/` areas, not inside the source repository. `clean` clears a selected
+development cache while preserving release outputs, documentation, installed
+content, and source. A source build is not evidence that the full root contract
+works until its selected root, tool state, temporary/staging paths, and child
+process environment all resolve beneath that same root.
 
 An omitted target uses the workspace runtime matrix when it declares one.
 Host-only output is an explicit fast path for local iteration. Do not use it as
@@ -50,7 +74,9 @@ confirmation. A Workshop content release is another separate operation tied to
 the selected content artifact. Local success never implies that either remote
 publication happened.
 
-For scripts and automation, use the Vapor Shell grammar or a checked-in
-`resources/vapor/vapor-scripts/NAME.vapor` script. That keeps automation on the
-same typed operation path as an interactive session.
+For application startup automation, use a checked-in
+`resources/vapor/vapor-scripts/NAME.vapor` script. Repository build, test, and
+packaging operations belong in `tasks/NAME.vapor` and run with
+`vapor task run NAME --workspace PATH`. Both use the Vapor Shell grammar, so
+automation follows the same typed operation path as an interactive session.
 

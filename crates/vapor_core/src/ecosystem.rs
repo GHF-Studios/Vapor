@@ -1,17 +1,20 @@
+use crate::git_provider::{self, GitProvider};
 use crate::installation::VaporInstallation;
 use crate::registry::{RegisteredRepository, RegistryClient, RegistryError};
-use crate::role::git_available;
 use crate::source::SourceError;
-use crate::steam::{INSTALLED_ECOSYSTEM_METADATA_FILE_NAME, ROOT_DISTRIBUTION_MANIFEST_FILE_NAME};
 use crate::superworkspace::{SuperworkspaceError, VaporSuperworkspace};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitStatus;
+
+const INSTALLED_ECOSYSTEM_METADATA_FILE_NAME: &str = "ecosystem.toml";
+const STANDALONE_MANIFEST_FILE_NAME: &str = "Standalone-Release.vapor.toml";
 
 #[derive(Debug, Clone)]
 pub struct EcosystemBootstrap {
@@ -41,7 +44,7 @@ struct BootstrapDocument {
 
 #[derive(Debug, Deserialize)]
 struct BootstrapEcosystem {
-    id: String,
+    reference: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,9 +92,7 @@ pub fn acquire_ecosystem_repositories(
     destination: &Path,
     repository_names: &[&str],
 ) -> Result<EcosystemAcquisitionReport, EcosystemError> {
-    if !git_available() {
-        return Err(EcosystemError::GitUnavailable);
-    }
+    let git = git_provider::resolve().map_err(EcosystemError::GitProviderUnavailable)?;
 
     let bootstrap = load_bootstrap(installation)?;
 
@@ -128,7 +129,7 @@ pub fn acquire_ecosystem_repositories(
         let existing = target.exists();
 
         if existing {
-            validate_existing_checkout(repository, &target)?;
+            validate_existing_checkout(repository, &target, &git)?;
         }
 
         prepared.push((repository, target, existing));
@@ -138,8 +139,8 @@ pub fn acquire_ecosystem_repositories(
 
     for (repository, target, existing) in prepared {
         if !existing {
-            clone_repository(repository, &target)?;
-            initialize_submodules(repository, &target)?;
+            clone_repository(repository, &target, &git)?;
+            initialize_submodules(repository, &target, &git)?;
         }
 
         acquired.push(AcquiredRepository {
@@ -228,7 +229,7 @@ fn load_bootstrap_file(path: &Path) -> Result<Option<EcosystemBootstrap>, Ecosys
         return Ok(None);
     };
 
-    split_ecosystem_id(&ecosystem.id)?;
+    split_ecosystem_id(&ecosystem.reference)?;
 
     if registry.endpoint.trim().is_empty() {
         return Err(EcosystemError::InvalidBootstrap {
@@ -238,7 +239,7 @@ fn load_bootstrap_file(path: &Path) -> Result<Option<EcosystemBootstrap>, Ecosys
     }
 
     Ok(Some(EcosystemBootstrap {
-        ecosystem_id: ecosystem.id,
+        ecosystem_id: ecosystem.reference,
         registry_endpoint: registry.endpoint,
     }))
 }
@@ -250,7 +251,7 @@ fn find_source_bootstrap(start: &Path) -> Result<PathBuf, EcosystemError> {
     })?;
 
     for root in start.ancestors() {
-        let candidate = root.join(ROOT_DISTRIBUTION_MANIFEST_FILE_NAME);
+        let candidate = root.join(STANDALONE_MANIFEST_FILE_NAME);
 
         if candidate.is_file() {
             return Ok(candidate);
@@ -292,13 +293,24 @@ fn prepare_destination(
         source,
     })?;
 
-    let installation =
+    let installation_root =
         fs::canonicalize(&installation.root).unwrap_or_else(|_| installation.root.clone());
 
-    if destination.starts_with(&installation) || installation.starts_with(&destination) {
+    let managed_sources = installation
+        .sources_root()
+        .map_err(EcosystemError::Source)?;
+    let managed_sources = fs::canonicalize(&managed_sources).unwrap_or(managed_sources);
+    let vapor_root = installation.vapor_root();
+    let vapor_root = fs::canonicalize(&vapor_root).unwrap_or(vapor_root);
+    let is_managed_source_destination = destination.starts_with(&managed_sources);
+    let overlaps_installation =
+        destination.starts_with(&installation_root) || installation_root.starts_with(&destination);
+    let overlaps_vapor_root =
+        destination.starts_with(&vapor_root) || vapor_root.starts_with(&destination);
+    if overlaps_vapor_root || (overlaps_installation && !is_managed_source_destination) {
         return Err(EcosystemError::OverlapsInstallation {
             destination,
-            installation,
+            installation: installation_root,
         });
     }
 
@@ -359,12 +371,17 @@ fn validate_repository(repository: &RegisteredRepository) -> Result<(), Ecosyste
 fn validate_existing_checkout(
     repository: &RegisteredRepository,
     target: &Path,
+    git: &GitProvider,
 ) -> Result<(), EcosystemError> {
-    let output = crate::managed_process::background_command("git")
-        .arg("-C")
-        .arg(target)
-        .args(["remote", "get-url", "origin"])
-        .output()
+    let arguments = [
+        OsString::from("-C"),
+        target.as_os_str().to_owned(),
+        OsString::from("remote"),
+        OsString::from("get-url"),
+        OsString::from("origin"),
+    ];
+    let output = git
+        .run_output(arguments)
         .map_err(|source| EcosystemError::GitStart {
             repository: repository.id.clone(),
             operation: "existing-checkout validation",
@@ -409,17 +426,20 @@ fn checkout_path(repository: &RegisteredRepository) -> Result<PathBuf, Ecosystem
 fn clone_repository(
     repository: &RegisteredRepository,
     target: &Path,
+    git: &GitProvider,
 ) -> Result<(), EcosystemError> {
-    let status = crate::managed_process::background_command("git")
-        .arg("clone")
-        .arg("--")
-        .arg(&repository.clone_url)
-        .arg(target)
-        .status()
-        .map_err(|source| EcosystemError::GitStart {
+    let arguments = [
+        OsString::from("clone"),
+        OsString::from("--"),
+        OsString::from(&repository.clone_url),
+        target.as_os_str().to_owned(),
+    ];
+    let status = git
+        .run(arguments)
+        .map_err(|message| EcosystemError::GitStart {
             repository: repository.id.clone(),
             operation: "clone",
-            source,
+            source: io::Error::other(message),
         })?;
 
     ensure_git_success(repository, "clone", status)
@@ -428,16 +448,21 @@ fn clone_repository(
 fn initialize_submodules(
     repository: &RegisteredRepository,
     target: &Path,
+    git: &GitProvider,
 ) -> Result<(), EcosystemError> {
-    let status = crate::managed_process::background_command("git")
-        .arg("-C")
-        .arg(target)
-        .args(["submodule", "update", "--init"])
-        .status()
-        .map_err(|source| EcosystemError::GitStart {
+    let arguments = [
+        OsString::from("-C"),
+        target.as_os_str().to_owned(),
+        OsString::from("submodule"),
+        OsString::from("update"),
+        OsString::from("--init"),
+    ];
+    let status = git
+        .run(arguments)
+        .map_err(|message| EcosystemError::GitStart {
             repository: repository.id.clone(),
             operation: "submodule initialization",
-            source,
+            source: io::Error::other(message),
         })?;
 
     ensure_git_success(repository, "submodule initialization", status)
@@ -465,7 +490,7 @@ pub enum EcosystemError {
 
     CurrentDirectory(io::Error),
 
-    GitUnavailable,
+    GitProviderUnavailable(String),
 
     BootstrapUnavailable {
         installed: PathBuf,
@@ -566,13 +591,15 @@ impl fmt::Display for EcosystemError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Registry(error) => error.fmt(formatter),
-
             Self::CurrentDirectory(error) => {
                 write!(formatter, "failed to determine current directory: {error}")
             }
 
-            Self::GitUnavailable => {
-                formatter.write_str("Git is required to acquire Vapor ecosystem source")
+            Self::GitProviderUnavailable(message) => {
+                write!(
+                    formatter,
+                    "Git is required to acquire Vapor ecosystem source: {message}"
+                )
             }
 
             Self::BootstrapUnavailable { installed } => {
@@ -586,7 +613,7 @@ impl fmt::Display for EcosystemError {
             Self::SourceBootstrapNotFound { start } => {
                 write!(
                     formatter,
-                    "could not find `{ROOT_DISTRIBUTION_MANIFEST_FILE_NAME}` from `{}`",
+                    "could not find `{STANDALONE_MANIFEST_FILE_NAME}` from `{}`",
                     start.display()
                 )
             }
@@ -594,7 +621,7 @@ impl fmt::Display for EcosystemError {
             Self::IncompleteBootstrap { path } => {
                 write!(
                     formatter,
-                    "ecosystem bootstrap `{}` does not declare ecosystem and Registry identity",
+                    "ecosystem bootstrap `{}` does not declare an ecosystem reference and Registry endpoint",
                     path.display()
                 )
             }
@@ -662,7 +689,7 @@ impl fmt::Display for EcosystemError {
             } => {
                 write!(
                     formatter,
-                    "source destination `{}` overlaps Vapor Installation `{}`",
+                    "source destination `{}` overlaps a Vapor runtime or Vapor root `{}`; checkouts belong beneath the separate canonical sources directory",
                     destination.display(),
                     installation.display()
                 )
@@ -746,3 +773,41 @@ impl fmt::Display for EcosystemError {
 }
 
 impl std::error::Error for EcosystemError {}
+
+#[cfg(test)]
+mod tests {
+    use super::{STANDALONE_MANIFEST_FILE_NAME, load_bootstrap_file};
+    use std::fs;
+
+    #[test]
+    fn ecosystem_bootstrap_reads_ecosystem_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(STANDALONE_MANIFEST_FILE_NAME);
+        fs::write(
+            &path,
+            "schema = 1\n\n[ecosystem]\nreference = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",
+        )
+        .unwrap();
+
+        let bootstrap = load_bootstrap_file(&path).unwrap().unwrap();
+
+        assert_eq!(bootstrap.ecosystem_id, "ghf-studios/vapor");
+        assert_eq!(
+            bootstrap.registry_endpoint,
+            "https://vapor.example/api/registry"
+        );
+    }
+
+    #[test]
+    fn ecosystem_bootstrap_rejects_declaration_side_id_field() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(STANDALONE_MANIFEST_FILE_NAME);
+        fs::write(
+            &path,
+            "schema = 1\n\n[ecosystem]\nid = \"ghf-studios/vapor\"\n\n[registry]\nendpoint = \"https://vapor.example/api/registry\"\n",
+        )
+        .unwrap();
+
+        assert!(load_bootstrap_file(&path).is_err());
+    }
+}

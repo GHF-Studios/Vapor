@@ -530,7 +530,6 @@ fn publish_workshop_items_for_targets_checked(
             "real Workshop publication requires --yes after reviewing --dry-run".to_owned(),
         );
     }
-
     let mut staged = Vec::new();
     let mut reviewed_stages = Vec::new();
     for selector in selectors {
@@ -746,12 +745,18 @@ fn run_steamcmd_workshop_builds(
     if scripts.is_empty() {
         return Err("at least one Workshop build script is required".to_owned());
     }
+    vapor_core::distribution::require_steam_publication_job("Steam Workshop uploads")?;
     let steamcmd = steam::executable(paths)?;
     let mut command = vapor_core::managed_process::background_command(&steamcmd);
     command.args(["+login", account]);
     for script in scripts {
         command.arg("+workshop_build_item").arg(script);
     }
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        paths.installation().vapor_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))
@@ -806,6 +811,11 @@ pub(super) fn run_steamcmd_workshop_downloads(
             .arg(download.app_id.to_string())
             .arg(&download.published_file_id);
     }
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        installation.vapor_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
     let status = command
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))

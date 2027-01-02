@@ -2,7 +2,7 @@
 //!
 //! The module keeps SteamUGC and filesystem staging behind Vapor content
 //! operations. Authored intent is read from source role-specific manifests; generated
-//! mutable state is written under Vapor User Data outside the Steam app root.
+//! mutable state is written under Vapor root outside the Steam app root.
 
 use crate::{
     discovery::{EnvironmentPaths, InstallationPaths, ensure_contained},
@@ -52,7 +52,7 @@ use workshop::{
 const CONTENT_STATE_SCHEMA: u32 = 1;
 const FINGERPRINT_ALGORITHM: &str = "vapor-fnv1a-64-v1";
 
-/// Canonical Vapor User Data layout for generated content state.
+/// Canonical Vapor root layout for generated content state.
 #[derive(Debug, Clone)]
 pub struct ContentLayout {
     app_content: PathBuf,
@@ -74,7 +74,10 @@ pub struct ContentLayout {
 impl ContentLayout {
     /// Build mutable content paths outside the replaceable Steam installation.
     pub fn new(installation: &InstallationPaths) -> Self {
-        let app_content = installation.user_data_root().join("content");
+        let app_content = vapor_product_layout::VaporRootLayout::from_root(
+            installation.vapor_root().to_path_buf(),
+        )
+        .content();
         let state = installation.state_dir().join("content");
         Self {
             steam_downloads: app_content.join("workshop/downloads"),
@@ -129,7 +132,7 @@ impl ContentLayout {
         &self.output_packages
     }
 
-    /// Temporary staging roots confined to the app-owned content output tree.
+    /// Temporary staging roots confined to Vapor-home content output.
     pub fn output_temporary(&self) -> &Path {
         &self.output_temporary
     }
@@ -365,7 +368,7 @@ pub fn acquire(
                 .published_file_id()
                 .map_or_else(|| slug(artifact.id()), ToOwned::to_owned);
             let cache_root = layout.cache().join("packages").join(cache_key);
-            reset_directory(installation.user_data_root(), &cache_root)?;
+            reset_directory(installation.vapor_root(), &cache_root)?;
             copy_tree(package.root(), &cache_root, package.root(), &[])?;
             let receipt = write_receipt(
                 installation,
@@ -588,7 +591,7 @@ fn import_workshop_item_with_constraints(
         .steam_downloads()
         .join(app_id.to_string())
         .join(published_file_id);
-    reset_directory(installation.user_data_root(), &observed_root)?;
+    reset_directory(installation.vapor_root(), &observed_root)?;
     copy_tree(provider_root, &observed_root, provider_root, &[])?;
     let artifact = read_deployed_manifest(&observed_root)?;
     if let Some(requirements) = constraints.and_then(|all| all.get(artifact.id())) {
@@ -978,7 +981,7 @@ pub fn uninstall(
         layout.disabled().join(&artifact_id),
     ] {
         if root.exists() {
-            remove_directory(installation.user_data_root(), &root)?;
+            remove_directory(installation.vapor_root(), &root)?;
             removed = true;
         }
     }
@@ -1157,6 +1160,16 @@ pub fn repair(
     for report in reports {
         if report.ok() {
             continue;
+        }
+        if load_index(&layout)?
+            .installed
+            .get(report.artifact_id())
+            .is_some_and(|record| record.source == "steam-depot")
+        {
+            return Err(format!(
+                "Steam-depot product '{}' failed verification; repair it through Steam so Vapor never mutates depot-owned files",
+                report.artifact_id()
+            ));
         }
         let corrupt = layout.installed().join(report.artifact_id());
         if corrupt.exists() {
@@ -1958,21 +1971,33 @@ fn install_selector(
         ));
     }
 
+    if let Some(seed) = root_content_seed(context.installation, selector)? {
+        install_steam_depot_product(
+            context,
+            &seed,
+            expected_id,
+            parent_kind,
+            relationship,
+            state,
+        )?;
+        return Ok(());
+    }
+
     if state.index.cache_by_selector(selector).is_none()
         && let Some(seed) = root_content_seed(context.installation, selector)?
-        && let Some(workshop_id) = seed.workshop_id
+        && let Some(workshop_id) = seed.workshop_id.as_deref()
     {
         let acquired = acquire_workshop_item(
             context.installation,
             seed.app_id,
-            &workshop_id,
+            workshop_id,
             context.account,
         )?;
         state.index.caches.insert(
             acquired.artifact_id().to_owned(),
             CacheRecord {
                 artifact_id: acquired.artifact_id().to_owned(),
-                workshop_id: Some(workshop_id),
+                workshop_id: Some(workshop_id.to_owned()),
                 version: read_deployed_manifest(acquired.cache_root())?
                     .version()
                     .map(ToOwned::to_owned),
@@ -2104,6 +2129,17 @@ fn install_selector(
                     continue;
                 }
             }
+            if let Some(seed) = root_content_seed(context.installation, dependency.id())? {
+                install_steam_depot_product(
+                    context,
+                    &seed,
+                    Some(dependency.id()),
+                    Some(pseudo.kind()),
+                    Some(dependency.relationship()),
+                    state,
+                )?;
+                continue;
+            }
             return Err(format!(
                 "{} requires {} '{}' at {}, but no compatible installed, local, or cached version is available",
                 pseudo.id(),
@@ -2142,6 +2178,167 @@ fn install_selector(
     result
 }
 
+fn install_steam_depot_product(
+    context: &InstallContext<'_>,
+    seed: &RootContentSeed,
+    expected_id: Option<&str>,
+    parent_kind: Option<ContentKind>,
+    relationship: Option<&str>,
+    state: &mut InstallState<'_>,
+) -> Result<(), String> {
+    let root = product_path_for_seed(context.installation, seed)?;
+    let artifact = read_deployed_manifest(&root)?;
+    validate_root_seed_artifact(seed, &artifact)?;
+    if expected_id.is_some_and(|expected| artifact.id() != expected) {
+        return Err(format!(
+            "Steam-depot selector '{}' resolved to '{}', expected '{}'",
+            seed.id,
+            artifact.id(),
+            expected_id.unwrap_or_default()
+        ));
+    }
+    if let (Some(parent_kind), Some(relationship)) = (parent_kind, relationship) {
+        validate_dependency_edge(parent_kind, relationship, &artifact)?;
+    }
+    validate_artifact_dependency_roles(&artifact)?;
+    let id = artifact.id().to_owned();
+    if !state.visiting.insert(id.clone()) {
+        return Err(format!("content dependency cycle includes {id}"));
+    }
+
+    let result = (|| {
+        for dependency in artifact
+            .dependencies()
+            .iter()
+            .filter(|item| !item.optional())
+        {
+            let requirement = dependency
+                .version()
+                .map(semver::VersionReq::parse)
+                .transpose()
+                .map_err(|error| {
+                    format!(
+                        "{} has invalid version requirement for {}: {error}",
+                        artifact.id(),
+                        dependency.id()
+                    )
+                })?;
+            let installed = state
+                .index
+                .installed
+                .get(dependency.id())
+                .is_some_and(|item| {
+                    item.enabled && version_satisfies(item.version.as_deref(), requirement.as_ref())
+                });
+            if installed {
+                let installed = state
+                    .index
+                    .installed
+                    .get(dependency.id())
+                    .expect("enabled installed dependency was checked above");
+                let installed_artifact = read_deployed_manifest(&installed.installed_root)?;
+                validate_dependency_edge(
+                    artifact.kind(),
+                    dependency.relationship(),
+                    &installed_artifact,
+                )?;
+                continue;
+            }
+            let seed = root_content_seed(
+                context.installation,
+                dependency.workshop_id().unwrap_or(dependency.id()),
+            )?
+            .or(root_content_seed(context.installation, dependency.id())?)
+            .ok_or_else(|| {
+                format!(
+                    "{} requires {}, but no installed or Steam-depot product is available",
+                    artifact.id(),
+                    dependency.id()
+                )
+            })?;
+            install_steam_depot_product(
+                context,
+                &seed,
+                Some(dependency.id()),
+                Some(artifact.kind()),
+                Some(dependency.relationship()),
+                state,
+            )?;
+        }
+        for conflict in artifact.conflicts() {
+            if state
+                .index
+                .installed
+                .get(conflict.id())
+                .is_some_and(|record| record.enabled)
+            {
+                return Err(format!(
+                    "{} conflicts with installed content '{}'",
+                    artifact.id(),
+                    conflict.id()
+                ));
+            }
+        }
+
+        let fingerprint = fingerprint_tree(&root)?;
+        let record = InstalledRecord {
+            artifact_id: artifact.id().to_owned(),
+            kind: artifact.kind().to_string(),
+            version: artifact.version().map(ToOwned::to_owned),
+            workshop_id: None,
+            enabled: true,
+            installed_root: root.clone(),
+            fingerprint: fingerprint.clone(),
+            dependencies: artifact.dependencies().to_vec(),
+            conflicts: artifact.conflicts().to_vec(),
+            installed_at: now_seconds(),
+            source: "steam-depot".to_owned(),
+        };
+        state.index.installed.insert(id.clone(), record.clone());
+        write_lock(context.layout, &record)?;
+        let receipt = write_receipt(
+            context.installation,
+            "reference",
+            &id,
+            "steam-depot",
+            Some(&format!("root={}", root.display())),
+        )?;
+        state.reports.push(InstallReport {
+            artifact_id: id.clone(),
+            version: artifact.version().map(ToOwned::to_owned),
+            installed_root: root,
+            fingerprint,
+            receipt,
+        });
+        Ok(())
+    })();
+    state.visiting.remove(&id);
+    result
+}
+
+fn validate_root_seed_artifact(
+    seed: &RootContentSeed,
+    artifact: &ContentArtifact,
+) -> Result<(), String> {
+    if seed.id != artifact.id() {
+        return Err(format!(
+            "root product '{}' declares identity '{}', but its content manifest declares '{}'",
+            seed.id,
+            seed.id,
+            artifact.id()
+        ));
+    }
+    if seed.kind != artifact.kind().to_string() {
+        return Err(format!(
+            "root product '{}' declares kind '{}', but its content manifest declares '{}'",
+            seed.id,
+            seed.kind,
+            artifact.kind()
+        ));
+    }
+    Ok(())
+}
+
 fn install_package(
     installation: &InstallationPaths,
     layout: &ContentLayout,
@@ -2152,7 +2349,7 @@ fn install_package(
     source: &str,
 ) -> Result<InstallReport, String> {
     let target = layout.installed().join(artifact.id());
-    reset_directory(installation.user_data_root(), &target)?;
+    reset_directory(installation.vapor_root(), &target)?;
     fs::create_dir_all(&target).map_err(io("create installed content", &target))?;
     copy_tree(artifact_root, &target, artifact_root, &[])?;
     let fingerprint = fingerprint_tree(&target)?;
@@ -2212,6 +2409,13 @@ fn move_enabled_state(
         .installed
         .get_mut(&artifact_id)
         .ok_or_else(|| format!("content is not installed: {artifact_id}"))?;
+    if record.source == "steam-depot" {
+        return Err(format!(
+            "cannot {} Steam-depot product '{}'; manage its availability through Steam",
+            if enable { "enable" } else { "disable" },
+            artifact_id
+        ));
+    }
     let (from_root, to_root) = if enable {
         (
             layout.disabled().join(&artifact_id),
@@ -2235,7 +2439,7 @@ fn move_enabled_state(
         fs::create_dir_all(parent).map_err(io("create content state parent", parent))?;
     }
     if to_root.exists() {
-        remove_directory(installation.user_data_root(), &to_root)?;
+        remove_directory(installation.vapor_root(), &to_root)?;
     }
     fs::rename(&from_root, &to_root).map_err(io("move content artifact root", &from_root))?;
     let fingerprint = fingerprint_tree(&to_root)?;
@@ -2325,35 +2529,7 @@ fn select_artifacts<'a>(
 }
 
 fn root_steam_app_id(installation: &InstallationPaths) -> Result<u32, String> {
-    #[derive(Deserialize)]
-    struct RootManifest {
-        root: Option<RootSection>,
-    }
-    #[derive(Deserialize)]
-    struct RootSection {
-        steam: Option<RootSteam>,
-    }
-    #[derive(Deserialize)]
-    #[serde(rename_all = "kebab-case")]
-    struct RootSteam {
-        app_id: Option<u32>,
-    }
-
-    let path = installation.root().join(manifest::APP_FILE_NAME);
-    let source = fs::read_to_string(&path).map_err(io("read root manifest", &path))?;
-    let manifest: RootManifest = toml::from_str(&source)
-        .map_err(|error| format!("failed to parse '{}': {error}", path.display()))?;
-    manifest
-        .root
-        .and_then(|root| root.steam)
-        .and_then(|steam| steam.app_id)
-        .filter(|app_id| *app_id != 0)
-        .ok_or_else(|| {
-            format!(
-                "cannot infer Steam AppID for Workshop download; '{}' needs [root.steam].app-id",
-                path.display()
-            )
-        })
+    crate::source::installation_app_id(installation)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -2364,6 +2540,13 @@ struct RootContentSeed {
     app_id: u32,
     workshop_id: Option<String>,
     default_launch: Option<String>,
+}
+
+fn root_manifest_path(installation: &InstallationPaths) -> PathBuf {
+    installation
+        .product_root()
+        .unwrap_or_else(|| installation.root())
+        .join(manifest::APP_FILE_NAME)
 }
 
 fn root_content_seed(
@@ -2380,7 +2563,7 @@ fn root_content_seed(
         content: Vec<RootContentSeed>,
     }
 
-    let path = installation.root().join(manifest::APP_FILE_NAME);
+    let path = root_manifest_path(installation);
     let source = fs::read_to_string(&path).map_err(io("read root manifest", &path))?;
     let manifest: RootManifest = toml::from_str(&source)
         .map_err(|error| format!("failed to parse '{}': {error}", path.display()))?;
@@ -2410,6 +2593,40 @@ fn root_content_seed_matches(seed: &RootContentSeed, selector: &str) -> bool {
             .default_launch
             .as_deref()
             .is_some_and(|launch| launch == selector)
+}
+
+fn product_path_for_seed(
+    installation: &InstallationPaths,
+    seed: &RootContentSeed,
+) -> Result<PathBuf, String> {
+    let root = installation.product_root().ok_or_else(|| {
+        format!(
+            "Steam product '{}' requires an explicit {} context",
+            seed.id,
+            vapor_core::VAPOR_PRODUCT_ROOT_ENV
+        )
+    })?;
+    let relative = Path::new("content/installed").join(&seed.id);
+    if relative.is_absolute()
+        || relative
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "Steam product seed '{}' has an unsafe relative path",
+            seed.id
+        ));
+    }
+    let product = root.join(&relative);
+    let canonical = fs::canonicalize(&product).map_err(io("resolve Steam product", &product))?;
+    ensure_contained(root, &canonical)?;
+    if !canonical.is_dir() {
+        return Err(format!(
+            "Steam product path is not a directory: {}",
+            canonical.display()
+        ));
+    }
+    Ok(canonical)
 }
 
 fn fingerprint_tree(root: &Path) -> Result<Fingerprint, String> {
@@ -2676,10 +2893,18 @@ title = "Movement"
         let workspace_root = root.join("workspace");
         fs::create_dir_all(installation_root.join("bin")).unwrap();
         fs::create_dir_all(workspace_root.join("fixtures/base")).unwrap();
-        fs::write(installation_root.join("bin/vapor"), "").unwrap();
+        let executable = installation_root
+            .join("bin")
+            .join(format!("vapor{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&executable, "").unwrap();
         fs::write(
             installation_root.join(manifest::APP_FILE_NAME),
             "schema = 1\n\n[root]\nname = \"test-app\"\norganization = \"test\"\n",
+        )
+        .unwrap();
+        fs::write(
+            installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
         )
         .unwrap();
         fs::write(
@@ -2700,7 +2925,7 @@ title = "Movement"
 
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let paths = EnvironmentPaths::from_installation_and_source_path(
             installation.clone(),
             &workspace_root,
@@ -2800,15 +3025,23 @@ title = "Movement"
         let root = std::env::temp_dir().join(format!("vapor-cache-collection-{stamp}"));
         let installation_root = root.join("installation");
         fs::create_dir_all(installation_root.join("bin")).unwrap();
-        fs::write(installation_root.join("bin/vapor"), "").unwrap();
+        let executable = installation_root
+            .join("bin")
+            .join(format!("vapor{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&executable, "").unwrap();
         fs::write(
             installation_root.join(manifest::APP_FILE_NAME),
             "schema = 1\n\n[root]\nname = \"test-app\"\norganization = \"test\"\n",
         )
         .unwrap();
+        fs::write(
+            installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        )
+        .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let layout = ContentLayout::new(&installation);
         let content_id = "publisher/project/cache-me";
         let cache_root = layout.cache().join("packages/3762162550");
@@ -2853,15 +3086,23 @@ title = "Movement"
         let provider_root = root.join("provider");
         fs::create_dir_all(installation_root.join("bin")).unwrap();
         fs::create_dir_all(&provider_root).unwrap();
-        fs::write(installation_root.join("bin/vapor"), "").unwrap();
+        let executable = installation_root
+            .join("bin")
+            .join(format!("vapor{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&executable, "").unwrap();
         fs::write(
             installation_root.join(manifest::APP_FILE_NAME),
             "schema = 1\n\n[root]\nname = \"test-app\"\norganization = \"test\"\n",
         )
         .unwrap();
+        fs::write(
+            installation_root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        )
+        .unwrap();
         let installation = InstallationPaths::from_executable(&installation_root.join("bin/vapor"))
             .expect("test installation is valid")
-            .with_test_user_data_root(root.join("user-data"));
+            .with_test_vapor_root(root.join("user-data"));
         let layout = ContentLayout::new(&installation);
         let content_id = "publisher/project/versioned";
         let published_file_id = "3762162551";

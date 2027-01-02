@@ -23,7 +23,7 @@ pub fn run_simulator(
     run_interactive(service_executable)
 }
 
-fn spawn_fixture_client(executable: &Path) -> Result<Client, String> {
+fn spawn_fixture_client(executable: &Path, state_directory: PathBuf) -> Result<Client, String> {
     Client::spawn(
         executable,
         ClientBootstrap {
@@ -33,7 +33,7 @@ fn spawn_fixture_client(executable: &Path) -> Result<Client, String> {
             active_composition_id: Some("default".to_owned()),
             fixture_mode: true,
             legacy_storage: vapor_client_protocol::LegacyStorageSeed::default(),
-            state_directory: None,
+            state_directory: Some(state_directory),
         },
     )
     .map_err(|error| error.to_string())
@@ -42,7 +42,8 @@ fn spawn_fixture_client(executable: &Path) -> Result<Client, String> {
 fn run_scenario(executable: &Path, scenario_path: &Path) -> Result<(), String> {
     let scenario = load_scenario(scenario_path)?;
     let fixture_workspace = FixtureWorkspace::create()?;
-    let mut client = spawn_fixture_client(executable)?;
+    let mut client =
+        spawn_fixture_client(executable, fixture_workspace.path.join("service-state"))?;
     println!("Scenario: {}", scenario.name);
     println!("Service: fixture mode; no production provider is available.");
     for (index, mut step) in scenario.steps.into_iter().enumerate() {
@@ -297,11 +298,20 @@ struct FixtureWorkspace {
 
 impl FixtureWorkspace {
     fn create() -> Result<Self, String> {
+        let vapor_root = vapor_core::product_layout::vapor_root().ok_or_else(|| {
+            "could not locate the selected Vapor root for simulator files".to_owned()
+        })?;
+        Self::create_under(&vapor_root)
+    }
+
+    fn create_under(vapor_root: &Path) -> Result<Self, String> {
+        let temporary = vapor_core::managed_process::vapor_temp_directory(vapor_root)
+            .map_err(|error| format!("could not prepare selected-root temporary space: {error}"))?;
         let nonce = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(|error| format!("system clock is before the epoch: {error}"))?
             .as_nanos();
-        let path = std::env::temp_dir().join(format!(
+        let path = temporary.join(format!(
             "vapor-studio-scenario-{}-{nonce}",
             std::process::id()
         ));
@@ -318,7 +328,9 @@ impl Drop for FixtureWorkspace {
 }
 
 fn run_interactive(executable: &Path) -> Result<(), String> {
-    let mut client = spawn_fixture_client(executable)?;
+    let fixture_workspace = FixtureWorkspace::create()?;
+    let mut client =
+        spawn_fixture_client(executable, fixture_workspace.path.join("service-state"))?;
     println!("Vapor Vapor Client service simulator · fixture mode");
     print_snapshot(client.latest_snapshot());
     println!("Type help for commands; this process cannot publish to Workshop or Steam.");
@@ -473,5 +485,38 @@ fn print_snapshot(snapshot: &vapor_client_protocol::ClientSnapshot) {
     }
     if let Some(composition) = &snapshot.active_composition_id {
         println!("active composition: {composition}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FixtureWorkspace;
+    use std::fs;
+
+    #[test]
+    fn fixture_workspace_is_created_under_the_selected_root_temp_directory() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "vapor-simulator-selected-root-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&root).expect("create test Vapor root");
+
+        let workspace = FixtureWorkspace::create_under(&root)
+            .expect("create fixture workspace beneath the selected root");
+        let expected_parent = root.join("tmp");
+        assert_eq!(workspace.path.parent(), Some(expected_parent.as_path()));
+        assert!(workspace.path.is_dir());
+
+        let fixture_path = workspace.path.clone();
+        drop(workspace);
+        assert!(
+            !fixture_path.exists(),
+            "fixture directory is cleaned on drop"
+        );
+        fs::remove_dir_all(root).expect("remove test Vapor root");
     }
 }

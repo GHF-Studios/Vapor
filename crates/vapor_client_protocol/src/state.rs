@@ -73,6 +73,8 @@ impl AvailableAction {
 pub struct ActionProfileSnapshot {
     pub workflow_tier: vapor_client_domain::WorkflowTier,
     #[serde(default)]
+    pub requires_developer_role: bool,
+    #[serde(default)]
     pub local_capabilities: Vec<vapor_client_domain::LocalCapability>,
     #[serde(default)]
     pub authority_requirements: Vec<vapor_client_domain::AuthorityRequirement>,
@@ -82,6 +84,7 @@ impl From<ActionProfile> for ActionProfileSnapshot {
     fn from(profile: ActionProfile) -> Self {
         Self {
             workflow_tier: profile.workflow_tier,
+            requires_developer_role: profile.requires_developer_role,
             local_capabilities: profile.local_capabilities.to_vec(),
             authority_requirements: profile.authority.to_vec(),
         }
@@ -92,8 +95,6 @@ impl From<ActionProfile> for ActionProfileSnapshot {
 pub struct ClientSnapshot {
     pub revision: ClientRevision,
     pub host: HostSummary,
-    #[serde(default)]
-    pub root_distribution: RootDistributionIdentitySnapshot,
     pub active_composition_id: Option<String>,
     #[serde(default)]
     pub durable_state: DurableStateSnapshot,
@@ -119,8 +120,6 @@ pub struct ClientSnapshot {
     #[serde(default)]
     pub workshop: WorkshopSnapshot,
     #[serde(default)]
-    pub root_publishing: Option<RootPublishingSnapshot>,
-    #[serde(default)]
     pub application_release: Option<ApplicationReleaseSnapshot>,
     #[serde(default)]
     pub profile_traces: Vec<ProfileTraceSnapshot>,
@@ -136,9 +135,20 @@ pub struct ClientSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct InstallationRoleSnapshot {
     pub role: String,
+    #[serde(default)]
+    pub git_ready: bool,
+    /// Host-owned Git detection failure and install/repair guidance, when unavailable.
+    #[serde(default)]
+    pub git_error: Option<String>,
+    #[serde(default)]
+    pub steamcmd_ready: bool,
     pub rust_ready: bool,
     #[serde(default)]
     pub rust_analyzer_ready: bool,
+    #[serde(default)]
+    pub linux_gnu_target_ready: bool,
+    #[serde(default)]
+    pub linux_gnu_linker_ready: bool,
     pub windows_gnu_target_ready: bool,
     pub windows_gnu_linker_ready: bool,
     pub tracy_profiler_ready: bool,
@@ -146,11 +156,89 @@ pub struct InstallationRoleSnapshot {
     pub error: Option<String>,
 }
 
-/// Canonical Steam identity for the installed Vapor root application.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootDistributionIdentitySnapshot {
-    pub app_id: u32,
-    pub depot_id: u32,
+impl InstallationRoleSnapshot {
+    /// Whether the complete tool set promised by the Developer role is ready.
+    pub fn developer_tools_ready(&self) -> bool {
+        self.error.is_none()
+            && self.git_ready
+            && self.steamcmd_ready
+            && self.rust_ready
+            && self.rust_analyzer_ready
+            && self.linux_gnu_target_ready
+            && self.linux_gnu_linker_ready
+            && self.windows_gnu_target_ready
+            && self.windows_gnu_linker_ready
+            && self.tracy_profiler_ready
+            && self.tracy_analysis_ready
+    }
+}
+
+#[cfg(test)]
+mod installation_role_snapshot_tests {
+    use super::InstallationRoleSnapshot;
+
+    fn ready_snapshot() -> InstallationRoleSnapshot {
+        InstallationRoleSnapshot {
+            role: "developer".to_owned(),
+            git_ready: true,
+            git_error: None,
+            steamcmd_ready: true,
+            rust_ready: true,
+            rust_analyzer_ready: true,
+            linux_gnu_target_ready: true,
+            linux_gnu_linker_ready: true,
+            windows_gnu_target_ready: true,
+            windows_gnu_linker_ready: true,
+            tracy_profiler_ready: true,
+            tracy_analysis_ready: true,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn developer_readiness_requires_system_git_and_managed_steamcmd() {
+        let mut snapshot = ready_snapshot();
+        assert!(snapshot.developer_tools_ready());
+
+        snapshot.git_ready = false;
+        assert!(!snapshot.developer_tools_ready());
+
+        snapshot.git_ready = true;
+        snapshot.steamcmd_ready = false;
+        assert!(!snapshot.developer_tools_ready());
+    }
+
+    #[test]
+    fn older_role_snapshots_decode_without_claiming_git_or_steamcmd_readiness() {
+        let snapshot: InstallationRoleSnapshot = serde_json::from_str(
+            r#"{"role":"developer","rust_ready":true,"rust_analyzer_ready":true,"linux_gnu_target_ready":true,"linux_gnu_linker_ready":true,"windows_gnu_target_ready":true,"windows_gnu_linker_ready":true,"tracy_profiler_ready":true,"tracy_analysis_ready":true,"error":null}"#,
+        )
+        .expect("decode a snapshot from an older client");
+
+        assert!(!snapshot.git_ready);
+        assert!(snapshot.git_error.is_none());
+        assert!(!snapshot.steamcmd_ready);
+        assert!(!snapshot.developer_tools_ready());
+    }
+
+    #[test]
+    fn role_snapshot_carries_system_git_readiness_guidance() {
+        let snapshot = InstallationRoleSnapshot {
+            git_ready: false,
+            git_error: Some("Git is missing; install it with the host package manager.".into()),
+            ..ready_snapshot()
+        };
+
+        let encoded = serde_json::to_string(&snapshot).expect("serialize role snapshot");
+        let decoded: InstallationRoleSnapshot =
+            serde_json::from_str(&encoded).expect("decode role snapshot");
+
+        assert!(!decoded.git_ready);
+        assert_eq!(
+            decoded.git_error.as_deref(),
+            Some("Git is missing; install it with the host package manager.")
+        );
+    }
 }
 
 /// A saved Tracy capture projected from the Client service's managed library.
@@ -213,7 +301,41 @@ pub struct SuperworkspaceSnapshot {
     pub available_repositories_loaded: bool,
     #[serde(default)]
     pub available_repositories_error: Option<String>,
+    /// Most recently requested local patch preview. Kept out of durable state.
+    #[serde(default)]
+    pub git_diff_preview: Option<GitDiffPreviewSnapshot>,
+    /// One explicitly requested remote branch push plan. Credentials and remote
+    /// URLs are intentionally excluded; the opaque token is session-scoped.
+    #[serde(default)]
+    pub git_push_preview: Option<GitPushPreviewSnapshot>,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitDiffPreviewSnapshot {
+    pub repository_name: String,
+    pub staged: bool,
+    /// Exact selected Git paths. Empty means the preview covers all paths.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    pub patch: String,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitPushPreviewSnapshot {
+    pub repository_name: String,
+    pub source_branch: String,
+    pub source_commit: String,
+    pub remote: String,
+    pub destination_branch: String,
+    pub destination_ref: String,
+    #[serde(default)]
+    pub remote_commit: Option<String>,
+    #[serde(default)]
+    pub commits_to_send: Vec<String>,
+    pub has_local_changes: bool,
+    pub confirmation_token: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +343,254 @@ pub struct SuperworkspaceRepositorySnapshot {
     pub name: String,
     pub root: String,
     pub kind: String,
+    /// Current branch and local/cached branch refs, inspected by the Client service.
+    #[serde(default)]
+    pub current_branch: Option<String>,
+    #[serde(default)]
+    pub local_branches: Vec<String>,
+    #[serde(default)]
+    pub remote_tracking_branches: Vec<String>,
+    #[serde(default)]
+    pub git_error: Option<String>,
+    #[serde(default)]
+    pub local_changes: GitLocalChangesSnapshot,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitLocalChangesSnapshot {
+    #[serde(default)]
+    pub staged: Vec<String>,
+    #[serde(default)]
+    pub unstaged: Vec<String>,
+    #[serde(default)]
+    pub untracked: Vec<String>,
+    #[serde(default)]
+    pub conflicted: Vec<String>,
+    /// Bounded merge-side data for the current unmerged paths, when the
+    /// provider can identify the operation as an ordinary merge.
+    #[serde(default)]
+    pub conflict_details: Vec<GitMergeConflictSnapshot>,
+    #[serde(default)]
+    pub conflict_inspection_error: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<GitChangePathSnapshot>,
+    /// Present only when this in-progress merge matches a saved Vapor branch task.
+    #[serde(default)]
+    pub branch_task_merge: Option<SavedBranchTaskMergeSnapshot>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedBranchTaskMergeSnapshot {
+    pub task_id: String,
+    pub branch: String,
+    #[serde(default)]
+    pub base_branch: Option<String>,
+    pub base_commit: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitConflictSideKindSnapshot {
+    Blob,
+    SubmoduleCommit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitConflictSideSnapshot {
+    pub kind: GitConflictSideKindSnapshot,
+    /// Text is present only for small UTF-8 blob sides. Submodule IDs are
+    /// provided separately and binary/oversized blobs are summarized.
+    #[serde(default)]
+    pub text: Option<String>,
+    pub byte_len: usize,
+    pub binary: bool,
+    pub too_large: bool,
+    #[serde(default)]
+    pub object_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitMergeConflictSnapshot {
+    pub path: String,
+    /// `None` represents a deleted side, distinct from an empty file blob.
+    pub base: Option<GitConflictSideSnapshot>,
+    pub ours: Option<GitConflictSideSnapshot>,
+    pub theirs: Option<GitConflictSideSnapshot>,
+}
+
+/// A UI-safe label paired with the exact pathspec identity used by Git.
+/// Non-UTF-8 Git paths remain visible but are not selectable through the
+/// current cross-platform string action protocol.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GitChangePathSnapshot {
+    pub id: String,
+    pub display: String,
+    #[serde(default)]
+    pub pathspecs: Vec<String>,
+    pub selectable: bool,
+    #[serde(default)]
+    pub staged: bool,
+    #[serde(default)]
+    pub unstaged: bool,
+    #[serde(default)]
+    pub untracked: bool,
+    #[serde(default)]
+    pub conflicted: bool,
+}
+
+#[cfg(test)]
+mod superworkspace_repository_snapshot_tests {
+    use super::SuperworkspaceRepositorySnapshot;
+
+    #[test]
+    fn older_repository_snapshots_decode_without_git_inventory() {
+        let repository: SuperworkspaceRepositorySnapshot = serde_json::from_str(
+            r#"{"name":"Vapor","root":"/home/example/Vapor","kind":"source"}"#,
+        )
+        .expect("decode an older repository snapshot");
+
+        assert!(repository.current_branch.is_none());
+        assert!(repository.local_branches.is_empty());
+        assert!(repository.remote_tracking_branches.is_empty());
+        assert!(repository.git_error.is_none());
+        assert!(repository.local_changes.staged.is_empty());
+        assert!(repository.local_changes.conflict_details.is_empty());
+        assert!(repository.local_changes.conflict_inspection_error.is_none());
+        assert!(repository.local_changes.branch_task_merge.is_none());
+        assert!(repository.local_changes.error.is_none());
+    }
+
+    #[test]
+    fn local_git_change_snapshot_round_trips_all_change_categories() {
+        let repository = SuperworkspaceRepositorySnapshot {
+            name: "Vapor".to_owned(),
+            root: "/workspace/Vapor".to_owned(),
+            kind: "source".to_owned(),
+            local_changes: super::GitLocalChangesSnapshot {
+                staged: vec!["staged.rs".to_owned()],
+                unstaged: vec!["modified.rs".to_owned()],
+                untracked: vec!["new.rs".to_owned()],
+                conflicted: vec!["conflict.rs".to_owned()],
+                conflict_details: vec![super::GitMergeConflictSnapshot {
+                    path: "conflict.rs".to_owned(),
+                    base: Some(super::GitConflictSideSnapshot {
+                        kind: super::GitConflictSideKindSnapshot::Blob,
+                        text: Some("base\n".to_owned()),
+                        byte_len: 5,
+                        binary: false,
+                        too_large: false,
+                        object_id: None,
+                    }),
+                    ours: None,
+                    theirs: Some(super::GitConflictSideSnapshot {
+                        kind: super::GitConflictSideKindSnapshot::SubmoduleCommit,
+                        text: None,
+                        byte_len: 0,
+                        binary: false,
+                        too_large: false,
+                        object_id: Some("0123456789abcdef".to_owned()),
+                    }),
+                }],
+                conflict_inspection_error: None,
+                branch_task_merge: Some(super::SavedBranchTaskMergeSnapshot {
+                    task_id: "release-flow".to_owned(),
+                    branch: "task/release-flow".to_owned(),
+                    base_branch: Some("dev".to_owned()),
+                    base_commit: "abcdef0123456789".to_owned(),
+                }),
+                paths: vec![super::GitChangePathSnapshot {
+                    id: "git-path-01".to_owned(),
+                    display: "staged.rs".to_owned(),
+                    pathspecs: vec!["staged.rs".to_owned()],
+                    selectable: true,
+                    staged: true,
+                    unstaged: false,
+                    untracked: false,
+                    conflicted: false,
+                }],
+                error: None,
+            },
+            current_branch: None,
+            local_branches: Vec::new(),
+            remote_tracking_branches: Vec::new(),
+            git_error: None,
+        };
+
+        let encoded = serde_json::to_string(&repository).expect("serialize Git snapshot");
+        let decoded: SuperworkspaceRepositorySnapshot =
+            serde_json::from_str(&encoded).expect("decode Git snapshot");
+
+        assert_eq!(decoded, repository);
+    }
+
+    #[test]
+    fn older_superworkspace_snapshots_decode_without_a_diff_preview() {
+        let snapshot: super::SuperworkspaceSnapshot = serde_json::from_str(
+            r#"{"status":"ready","root":"/home/example/Vapor","repositories":[],"error":null}"#,
+        )
+        .expect("decode an older Superworkspace snapshot");
+
+        assert!(snapshot.git_diff_preview.is_none());
+        assert!(snapshot.git_push_preview.is_none());
+    }
+
+    #[test]
+    fn git_diff_preview_round_trips_as_transient_superworkspace_state() {
+        let snapshot = super::SuperworkspaceSnapshot {
+            git_diff_preview: Some(super::GitDiffPreviewSnapshot {
+                repository_name: "Vapor".to_owned(),
+                staged: true,
+                paths: vec!["Vapor.toml".to_owned()],
+                patch: "+change\n".to_owned(),
+                truncated: true,
+            }),
+            ..super::SuperworkspaceSnapshot::default()
+        };
+
+        let encoded = serde_json::to_string(&snapshot).expect("serialize diff preview");
+        let decoded: super::SuperworkspaceSnapshot =
+            serde_json::from_str(&encoded).expect("deserialize diff preview");
+
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn older_git_diff_previews_decode_without_selected_paths() {
+        let preview: super::GitDiffPreviewSnapshot = serde_json::from_str(
+            r#"{"repository_name":"Vapor","staged":false,"patch":"+old\n","truncated":false}"#,
+        )
+        .expect("decode previous diff preview shape");
+
+        assert!(preview.paths.is_empty());
+    }
+
+    #[test]
+    fn git_push_preview_round_trips_without_remote_credentials() {
+        let snapshot = super::SuperworkspaceSnapshot {
+            git_push_preview: Some(super::GitPushPreviewSnapshot {
+                repository_name: "Vapor-Client".to_owned(),
+                source_branch: "dev".to_owned(),
+                source_commit: "0123456789abcdef".to_owned(),
+                remote: "origin".to_owned(),
+                destination_branch: "dev".to_owned(),
+                destination_ref: "refs/heads/dev".to_owned(),
+                remote_commit: Some("abcdef0123456789".to_owned()),
+                commits_to_send: vec!["0123456 feat: add change".to_owned()],
+                has_local_changes: true,
+                confirmation_token: "session-preview-token".to_owned(),
+            }),
+            ..super::SuperworkspaceSnapshot::default()
+        };
+
+        let encoded = serde_json::to_string(&snapshot).expect("serialize push preview");
+        let decoded: super::SuperworkspaceSnapshot =
+            serde_json::from_str(&encoded).expect("deserialize push preview");
+
+        assert_eq!(decoded, snapshot);
+        assert!(!encoded.contains("remote_url"));
+    }
 }
 
 /// A source repository offered by the configured Vapor registry.
@@ -231,26 +601,6 @@ pub struct AvailableSuperworkspaceRepositorySnapshot {
     pub kind: String,
     pub checkout_path: String,
     pub acquired: bool,
-}
-
-/// Service-owned preview and outcome for a first-party Steam root upload.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RootPublishingSnapshot {
-    pub review_id: String,
-    pub planned: bool,
-    pub app_id: u32,
-    pub depot_id: u32,
-    pub account: String,
-    pub description: String,
-    pub set_live: Option<String>,
-    pub steamcmd: String,
-    pub package_root: String,
-    pub copied_files: usize,
-    #[serde(default)]
-    pub fingerprint: String,
-    pub included_roots: Vec<String>,
-    pub status: Option<String>,
-    pub succeeded: bool,
 }
 
 /// Service-owned review or outcome for the split-depot application release.
@@ -265,7 +615,7 @@ pub struct ApplicationReleaseSnapshot {
     pub account: String,
     pub description: String,
     #[serde(default)]
-    pub release_build_validated: bool,
+    pub payload_reviewed: bool,
     pub package_root: String,
     pub build_script: String,
     pub files: usize,

@@ -15,6 +15,8 @@ pub struct RootAssetReport {
     pub tools: usize,
     /// Platform-specific launch scripts installed.
     pub launch_scripts: usize,
+    /// Shared SteamPipe templates installed for optional app/depot packaging.
+    pub steam_templates: usize,
 }
 
 /// Synchronize Vapor tools into User Data and launch shims into the Steam app.
@@ -35,6 +37,12 @@ pub fn sync_release_assets(
             "resources/vapor/tools",
             false,
         )?,
+        steam_templates: sync_source_tree(
+            paths,
+            "resources/steam/steampipe-templates",
+            "resources/steam/steampipe-templates",
+            false,
+        )?,
         launch_scripts: sync_launch_scripts(paths, targets)?,
     })
 }
@@ -46,8 +54,8 @@ fn sync_source_tree(
     clear_when_missing: bool,
 ) -> Result<usize, String> {
     let source = paths.source().root().join(source_relative);
-    let target = paths.installation().user_data_root().join(target_relative);
-    ensure_contained(paths.installation().user_data_root(), &target)?;
+    let target = paths.installation().vapor_root().join(target_relative);
+    ensure_contained(paths.installation().vapor_root(), &target)?;
     if source.is_dir() {
         let canonical =
             fs::canonicalize(&source).map_err(|error| path_error("resolve", &source, error))?;

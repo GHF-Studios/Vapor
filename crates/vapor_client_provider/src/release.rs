@@ -8,7 +8,7 @@ use crate::{
     discovery::{EnvironmentPaths, ensure_contained},
     managed_cargo::ApplicationCargo,
     process_output,
-    target::host_runtime_target,
+    target::host_rust_target,
     workspace::{CargoProject, WorkspaceManifest},
 };
 use std::{
@@ -146,7 +146,7 @@ impl BuildStep {
         match self {
             Self::Fmt => "fmt --check",
             Self::Check => "check",
-            Self::Test if target == host_runtime_target() => "test",
+            Self::Test if target == host_rust_target() => "test",
             Self::Test => "test --no-run",
             Self::Clippy => "clippy",
             Self::Doc => "doc",
@@ -158,11 +158,13 @@ impl BuildStep {
         match self {
             Self::Fmt => vec!["fmt", "--all"],
             Self::Check => vec!["check", "--workspace", "--all-targets", "--locked"],
-            Self::Test if target == host_runtime_target() => {
+            Self::Test if target == host_rust_target() => {
                 vec!["test", "--workspace", "--all-targets", "--locked"]
             }
             Self::Test => vec![
                 "test",
+                "--profile",
+                "dev",
                 "--workspace",
                 "--all-targets",
                 "--locked",
@@ -176,11 +178,7 @@ impl BuildStep {
 }
 
 fn cargo_target_args(target: &str) -> Vec<&str> {
-    if target == host_runtime_target() {
-        Vec::new()
-    } else {
-        vec!["--target", target]
-    }
+    vec!["--target", target]
 }
 
 fn run_step(
@@ -196,7 +194,6 @@ fn run_step(
         Option<String>,
     ),
 ) -> Result<(), String> {
-    let installation = paths.installation();
     let source_manifest = paths.source().root().join(project.manifest());
     let working_directory = source_manifest.parent().ok_or_else(|| {
         format!(
@@ -204,15 +201,8 @@ fn run_step(
             source_manifest.display()
         )
     })?;
-    let output_profile = if matches!(step, BuildStep::Release) {
-        "release"
-    } else {
-        "dev"
-    };
-    let target_directory = installation
-        .output_root()
-        .join(output_profile)
-        .join(project.name());
+    let _cache_lock = crate::workspace_build::lock_project_cargo_targets(paths, project)?;
+    let target_directory = crate::workspace_build::cargo_target_directory(paths, project, target)?;
     let mut command = toolchain.command();
     command.args(step.cargo_args(target));
     if !matches!(step, BuildStep::Fmt) {
@@ -220,15 +210,22 @@ fn run_step(
     }
     command
         .arg("--manifest-path")
-        .arg(&source_manifest)
-        .current_dir(working_directory)
-        .env("CARGO_TARGET_DIR", target_directory);
+        .arg(vapor_core::managed_process::external_process_path(
+            &source_manifest,
+        ))
+        .current_dir(vapor_core::managed_process::external_process_path(
+            working_directory,
+        ))
+        .env(
+            "CARGO_TARGET_DIR",
+            vapor_core::managed_process::external_process_path(&target_directory),
+        );
     if matches!(step, BuildStep::Fmt) {
         command.args(["--", "--check"]);
-    } else if target != host_runtime_target() {
+    } else {
         cross_toolchain::configure_linker_env(
             &mut command,
-            paths.installation().user_data_root(),
+            paths.installation().vapor_root(),
             target,
         )?;
         command.args(cargo_target_args(target));
@@ -270,6 +267,9 @@ fn run_step(
         )
     })?;
     if status.success() {
+        if matches!(step, BuildStep::Release) {
+            crate::workspace_build::materialize_project_outputs(paths, project, target, "release")?;
+        }
         Ok(())
     } else {
         Err(format!(
@@ -313,7 +313,7 @@ fn promote_release_outputs(
                     format!("promoted binary has no parent: {}", destination.display())
                 })?;
                 promoted += cross_toolchain::copy_windows_runtime_dlls(
-                    paths.installation().user_data_root(),
+                    paths.installation().vapor_root(),
                     target,
                     parent,
                 )?;
@@ -341,12 +341,7 @@ fn promote_release_outputs(
 }
 
 fn release_output_root(output: &Path, project: &str, target: &str) -> PathBuf {
-    let root = output.join("release").join(project);
-    if target == host_runtime_target() {
-        root.join("release")
-    } else {
-        root.join(target).join("release")
-    }
+    crate::workspace_build::staged_project_profile_root(output, project, target, "release")
 }
 
 fn promote_file(source: &Path, destination: &Path) -> Result<(), String> {
@@ -407,9 +402,52 @@ mod target_tests {
     use std::path::Path;
 
     #[test]
-    fn release_build_omits_the_target_flag_for_the_host_triple() {
+    fn local_release_build_is_not_restricted_to_the_distribution_job() {
+        let temporary = std::env::temp_dir().join(format!(
+            "vapor-release-build-policy-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&temporary);
+        std::fs::create_dir_all(&temporary).expect("temporary directory");
+        let home = temporary.join("vapor");
+        let binary_dir = home.join("bin");
+        let source = temporary.join("source");
+        std::fs::create_dir_all(&binary_dir).expect("Vapor bin directory");
+        std::fs::create_dir_all(&source).expect("source directory");
+        std::fs::write(
+            home.join(vapor_core::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        )
+        .expect("Vapor home marker");
+        let executable = binary_dir.join(format!("vapor{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&executable, "test executable").expect("Vapor executable");
+        std::fs::write(
+            source.join(crate::manifest::WORKSPACE_FILE_NAME),
+            "schema = 1\n\n[workspace]\nname = \"fixture\"\norganization = \"ghf-studios\"\nversion = \"0.1.0\"\nrepository = \"https://example.invalid/fixture\"\n",
+        )
+        .expect("source workspace marker");
+
+        let paths = crate::discovery::EnvironmentPaths::from_paths(&executable, &source)
+            .expect("valid Vapor and source paths");
+        let error = super::build_application_release_with_structured_events(
+            &paths,
+            &[],
+            |_, _, _| {},
+            |_, _, _, _| {},
+        )
+        .expect_err("empty target list should fail before attempting any build");
+
+        assert_eq!(
+            error,
+            "application release needs at least one runtime target"
+        );
+        std::fs::remove_dir_all(temporary).expect("remove temporary directory");
+    }
+
+    #[test]
+    fn release_build_selects_the_runtime_triple_explicitly() {
         let host = crate::host_runtime_target();
-        assert!(cargo_target_args(&host).is_empty());
+        assert_eq!(cargo_target_args(&host), ["--target", host.as_str()]);
     }
 
     #[test]
@@ -421,16 +459,16 @@ mod target_tests {
     }
 
     #[test]
-    fn release_promotion_uses_default_layout_for_host_and_triple_layout_for_cross_target() {
+    fn release_promotion_uses_explicit_target_layout_for_all_runtime_targets() {
         let installation = Path::new("/vapor");
         let host = crate::host_runtime_target();
         assert_eq!(
             release_output_root(installation, "vapor", &host),
-            Path::new("/vapor/release/vapor/release")
+            Path::new("/vapor/release/vapor/x86_64-unknown-linux-gnu")
         );
         assert_eq!(
             release_output_root(installation, "vapor", "x86_64-pc-windows-gnullvm"),
-            Path::new("/vapor/release/vapor/x86_64-pc-windows-gnullvm/release")
+            Path::new("/vapor/release/vapor/x86_64-pc-windows-gnullvm")
         );
     }
 }

@@ -271,7 +271,8 @@ fn build_plan(
 
     let idea_root = superworkspace.root.join(IDEA_DIR);
 
-    let run_configurations = run_configurations::build(&superworkspace.root, &toolchain.vapor_home);
+    let run_configurations =
+        run_configurations::build(superworkspace, &toolchain.data_root, &toolchain.vapor_home);
 
     let mut legacy_paths = vec![
         idea_root.join(LEGACY_CARGO_PROJECTS_FILE),
@@ -684,14 +685,14 @@ fn reconcile_rust_component(
 ///
 /// Current managed topology:
 ///
-/// <installation>
-/// ├── cargo-home/
-/// └── rustup-home/
+/// <VAPOR_ROOT>/tools
+/// ├── cargo/home/
+/// └── rustup/home/
 ///     └── toolchains/
 ///         └── <toolchain>/
 ///             └── bin/
 ///
-/// This deliberately keys off the named `rustup-home` boundary rather than a
+/// This deliberately keys off the `tools/rustup/home` boundary rather than a
 /// fixed number of parent traversals.
 fn managed_rust_environment_from_toolchain_home(
     toolchain_home: &Path,
@@ -699,15 +700,16 @@ fn managed_rust_environment_from_toolchain_home(
     let rustup_home = toolchain_home
         .ancestors()
         .find(|ancestor| {
-            ancestor
-                .file_name()
-                .is_some_and(|name| name == "rustup-home")
+            ancestor.file_name().is_some_and(|name| name == "home")
+                && ancestor
+                    .parent()
+                    .and_then(Path::file_name)
+                    .is_some_and(|name| name == "rustup")
         })?
         .to_path_buf();
 
-    let installation_root = rustup_home.parent()?;
-
-    let cargo_home = installation_root.join("cargo-home");
+    let tools_root = rustup_home.parent()?.parent()?;
+    let cargo_home = tools_root.join("cargo/home");
 
     Some((rustup_home, cargo_home))
 }

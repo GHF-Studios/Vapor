@@ -330,14 +330,14 @@ fn stage_runtime_outputs(
     }
     if !staged.binaries.is_empty() {
         cross_toolchain::copy_windows_runtime_dlls(
-            paths.installation().user_data_root(),
+            paths.installation().vapor_root(),
             runtime_target.triple(),
             &bin_root,
         )?;
     }
     if !staged.libraries.is_empty() {
         cross_toolchain::copy_windows_runtime_dlls(
-            paths.installation().user_data_root(),
+            paths.installation().vapor_root(),
             runtime_target.triple(),
             &lib_root,
         )?;
@@ -358,7 +358,7 @@ impl RuntimeTarget {
                 validate_runtime_target(target)?;
                 Ok(Self {
                     triple: target.to_owned(),
-                    explicit: target != host_runtime_target(),
+                    explicit: true,
                 })
             }
             None => Ok(Self::host()),
@@ -384,7 +384,7 @@ impl RuntimeTarget {
     fn host() -> Self {
         Self {
             triple: host_runtime_target(),
-            explicit: false,
+            explicit: true,
         }
     }
 
@@ -465,12 +465,17 @@ fn content_build_output_root(
                 path.display()
             )
         })?;
-    let root = paths.installation().output_root().join("dev").join(name);
-    if runtime_target.explicit {
-        Ok(root.join(runtime_target.triple()).join("debug"))
+    let target = if runtime_target.explicit {
+        runtime_target.triple().to_owned()
     } else {
-        Ok(root.join("debug"))
-    }
+        crate::target::host_runtime_target()
+    };
+    Ok(crate::workspace_build::staged_project_profile_root(
+        &paths.installation().output_root(),
+        &name,
+        &target,
+        "debug",
+    ))
 }
 
 fn find_built_binary(build_root: &Path, name: &str, target: &str) -> Result<PathBuf, String> {
@@ -828,7 +833,7 @@ mod target_tests {
         let target = RuntimeTarget::many(std::slice::from_ref(&host))
             .expect("valid host target")
             .remove(0);
-        assert!(!target.explicit);
+        assert!(target.explicit);
         assert_eq!(target.triple(), host);
     }
 

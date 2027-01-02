@@ -241,6 +241,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
+dependencies = [
+ "derive_arbitrary",
+]
+
+[[package]]
 name = "arboard"
 version = "3.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -856,6 +865,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
+name = "derive_arbitrary"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.5",
+]
+
+[[package]]
 name = "dispatch"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1200,6 +1220,16 @@ name = "fearless_simd"
 version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b97b65636e5b9ef369943878ac74335ba1c55c1cb6adbf1e2c293c624248d693"
+
+[[package]]
+name = "filetime"
+version = "0.2.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c287a33c7f0a620c38e641e7f60827713987b3c0f26e8ddc9462cc69cf75759"
+dependencies = [
+ "cfg-if",
+ "libc",
+]
 
 [[package]]
 name = "find-msvc-tools"
@@ -3161,6 +3191,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
 
 [[package]]
+name = "ruzstd"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69e4ce4a039f42bf25920b95667e4d789e98749ab11bbb8d2c2936f788421bb5"
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3545,6 +3581,16 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "tar"
+version = "0.4.46"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+dependencies = [
+ "filetime",
+ "libc",
 ]
 
 [[package]]
@@ -3943,6 +3989,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vapor_atomic_fs"
+version = "0.5.0"
+dependencies = [
+ "rustix 1.1.5",
+]
+
+[[package]]
 name = "vapor_client"
 version = "0.5.0"
 dependencies = [
@@ -3950,6 +4003,7 @@ dependencies = [
  "serde_json",
  "vapor_client_domain",
  "vapor_client_protocol",
+ "vapor_product_layout",
  "widestring",
  "windows-sys 0.61.2",
 ]
@@ -3958,6 +4012,8 @@ dependencies = [
 name = "vapor_client_application"
 version = "0.5.0"
 dependencies = [
+ "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "syn 2.0.118",
@@ -3966,6 +4022,7 @@ dependencies = [
  "vapor_client_provider",
  "vapor_core",
  "vapor_steam",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -3994,6 +4051,7 @@ name = "vapor_client_provider"
 version = "0.5.0"
 dependencies = [
  "reqwest",
+ "ring",
  "semver",
  "serde",
  "serde_json",
@@ -4002,6 +4060,7 @@ dependencies = [
  "vapor_client_domain",
  "vapor_content",
  "vapor_core",
+ "vapor_product_layout",
  "vapor_steam",
 ]
 
@@ -4042,17 +4101,26 @@ name = "vapor_core"
 version = "0.5.0"
 dependencies = [
  "clap",
+ "crc32fast",
  "csv",
+ "flate2",
  "pathdiff",
  "reqwest",
+ "ring",
+ "ruzstd",
  "semver",
  "serde",
  "serde_json",
+ "tar",
+ "tempfile",
  "toml",
+ "vapor_atomic_fs",
  "vapor_console_core",
  "vapor_content",
  "vapor_product_layout",
  "vapor_telemetry",
+ "xz-native",
+ "zip",
 ]
 
 [[package]]
@@ -4067,6 +4135,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vapor_linux_cc"
+version = "0.5.0"
+
+[[package]]
 name = "vapor_macros"
 version = "0.5.0"
 
@@ -4074,6 +4146,7 @@ version = "0.5.0"
 name = "vapor_product_layout"
 version = "0.5.0"
 dependencies = [
+ "semver",
  "windows-sys 0.61.2",
 ]
 
@@ -4090,7 +4163,19 @@ dependencies = [
 name = "vapor_steam"
 version = "0.5.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "vapor_core",
+]
+
+[[package]]
+name = "vapor_steam_provider"
+version = "0.5.0"
+dependencies = [
+ "serde_json",
  "steamworks",
+ "vapor_core",
+ "vapor_steam",
 ]
 
 [[package]]
@@ -4946,6 +5031,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
+name = "xz-native"
+version = "1.1.0+xz.5.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc8237bd71ca68c6fd1c7778fe7c4ef2ee774f44b64e2209be8c763fa2037b93"
+
+[[package]]
 name = "yoke"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5155,6 +5246,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "zip"
+version = "2.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+dependencies = [
+ "arbitrary",
+ "crc32fast",
+ "crossbeam-utils",
+ "flate2",
+ "indexmap",
+ "memchr",
+ "zopfli",
+]
+
+[[package]]
 name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5165,6 +5271,18 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[package]]
+name = "zopfli"
+version = "0.8.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aaf7fc5d30c28483d93805c4a5e12b05bbb52407fa67c5f8bd552374cd01fb11"
+dependencies = [
+ "bumpalo",
+ "crc32fast",
+ "log",
+ "simd-adler32",
+]
 
 [[package]]
 name = "zune-core"

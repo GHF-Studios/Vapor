@@ -8,8 +8,12 @@ mod composition;
 mod content;
 mod deployment;
 mod documentation;
+mod journey;
 mod operation;
+/// Shared local SSH access request and managed connection operations.
+pub mod platform_access;
 mod publishing;
+mod tasks;
 mod workspace;
 mod workspace_files;
 
@@ -38,11 +42,21 @@ pub use content::{
 pub use deployment::{deploy_application_with_context, package_application_with_context};
 pub use documentation::build_documentation_with_context;
 pub use documentation::publish_documentation_with_context;
+pub use journey::{
+    JourneyDefinition, JourneyProgressSnapshot, JourneySnapshot, QuestAvailability,
+    QuestCompletion, QuestDefinition, QuestEvidence, QuestEvidenceKind, QuestSnapshot,
+    confirm_journey_quest, journey_catalog, journey_progress, observe_developer_toolchain,
+    observe_installed_composition, observe_successful_operation, wheel_salvage_workspace,
+};
 pub use operation::{
     CoreOperationEvent, CoreOperationRequest, OperationCancellation, OperationContext,
     OperationEvent, OperationEventSink, OperationId, OperationKind, OperationOutput,
     OperationOutputStream, OperationPhase, OperationRequest, OperationService, OperationStatus,
     Progress,
+};
+pub use platform_access::{
+    AuthorizationFlow, AuthorizationProgress, PlatformAccess, PlatformAccessError,
+    SshAccessRequest, SshCommandResult, SshRequestReceipt, SshRequestStatus,
 };
 pub use publishing::{
     ApplicationReleaseResult, ApplicationReleaseReview, BuildMode, BuildReport,
@@ -55,6 +69,10 @@ pub use publishing::{
     run_workspace_tool_with_context, run_workspace_tool_with_events,
     run_workspace_tool_with_progress, stage_application_release, stage_workshop_batch_preview,
     stage_workshop_preview, validate_application_release_request,
+};
+pub use tasks::{
+    WorkspaceTask, WorkspaceTaskCatalogEntry, WorkspaceTaskStep, WorkspaceTaskTargets,
+    list_workspace_tasks, parse_workspace_task, run_workspace_task_with_context,
 };
 pub use vapor_client_domain::can_auto_install_library_item;
 
@@ -180,8 +198,13 @@ fn installation_role_snapshot_for(
     match tools {
         Ok(tools) => vapor_client_protocol::InstallationRoleSnapshot {
             role: role.to_owned(),
+            git_ready: tools.git_installed,
+            git_error: tools.git_error,
+            steamcmd_ready: tools.steamcmd_installed,
             rust_ready: tools.rust_installed,
             rust_analyzer_ready: tools.rust_analyzer_installed,
+            linux_gnu_target_ready: tools.linux_gnu_target_installed,
+            linux_gnu_linker_ready: tools.linux_gnu_linker_installed,
             windows_gnu_target_ready: tools.windows_gnu_target_installed,
             windows_gnu_linker_ready: tools.windows_gnu_linker_installed,
             tracy_profiler_ready: tools.tracy_profiler_installed,
@@ -218,9 +241,16 @@ fn promote_installation_role_inner(
     let installation =
         vapor_core::VaporInstallation::discover().map_err(|error| error.to_string())?;
     let target = vapor_core::VaporRole::from_str(target).map_err(|error| error.to_string())?;
-    let report = match context {
-        Some(context) => vapor_core::promote_role_with_context(&installation, target, context),
-        None => vapor_core::promote_role(&installation, target),
+    let report = if target == vapor_core::VaporRole::Developer {
+        match context {
+            Some(context) => vapor_core::ensure_developer_role_with_context(&installation, context),
+            None => vapor_core::ensure_developer_role(&installation),
+        }
+    } else {
+        match context {
+            Some(context) => vapor_core::promote_role_with_context(&installation, target, context),
+            None => vapor_core::promote_role(&installation, target),
+        }
     }
     .map_err(|error| error.to_string())?;
     Ok(format!(
@@ -281,6 +311,22 @@ pub use workspace_files::{
 mod installation_role_snapshot_tests {
     use super::installation_role_snapshot_for;
 
+    fn ready_tools() -> vapor_core::DeveloperEnvironmentStatus {
+        vapor_core::DeveloperEnvironmentStatus {
+            git_installed: true,
+            git_error: None,
+            steamcmd_installed: true,
+            rust_installed: true,
+            rust_analyzer_installed: true,
+            linux_gnu_target_installed: true,
+            linux_gnu_linker_installed: true,
+            windows_gnu_target_installed: true,
+            windows_gnu_linker_installed: true,
+            tracy_profiler_installed: true,
+            tracy_analysis_installed: true,
+        }
+    }
+
     #[test]
     fn readiness_failure_does_not_erase_the_installed_role() {
         let snapshot = installation_role_snapshot_for(
@@ -294,5 +340,29 @@ mod installation_role_snapshot_tests {
             snapshot.error.as_deref(),
             Some("packaged toolchain pin is missing")
         );
+    }
+
+    #[test]
+    fn snapshot_includes_git_and_steamcmd_in_developer_readiness() {
+        let snapshot = installation_role_snapshot_for("developer", Ok(ready_tools()));
+        assert!(snapshot.git_ready);
+        assert!(snapshot.steamcmd_ready);
+        assert!(snapshot.developer_tools_ready());
+
+        let mut missing_git = ready_tools();
+        missing_git.git_installed = false;
+        missing_git.git_error =
+            Some("Git is missing. Install it with the host package manager.".into());
+        let snapshot = installation_role_snapshot_for("developer", Ok(missing_git));
+        assert!(!snapshot.developer_tools_ready());
+        assert_eq!(
+            snapshot.git_error.as_deref(),
+            Some("Git is missing. Install it with the host package manager.")
+        );
+
+        let mut missing_steamcmd = ready_tools();
+        missing_steamcmd.steamcmd_installed = false;
+        let snapshot = installation_role_snapshot_for("developer", Ok(missing_steamcmd));
+        assert!(!snapshot.developer_tools_ready());
     }
 }

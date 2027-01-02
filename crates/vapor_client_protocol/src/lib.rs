@@ -17,9 +17,9 @@ pub use language_server::{LanguageServerDiagnostics, parse_publish_diagnostics};
 
 pub use action::{
     AuthoringAction, CatalogAction, ClientAction, CompositionAction, CompositionDependency,
-    DeveloperAction, LanguageServerAction, LibraryAction, PublishingAction, SessionAction,
-    WorkshopAction, WorkshopMetadataDraft, WorkspaceAction, WorkspaceProjectSelection,
-    WorkspaceToolOperation,
+    DeveloperAction, GitConflictChoice, LanguageServerAction, LibraryAction, PublishingAction,
+    SessionAction, WorkshopAction, WorkshopMetadataDraft, WorkspaceAction,
+    WorkspaceProjectSelection, WorkspaceToolOperation,
 };
 pub use composition::{
     COMPOSITION_SCHEMA_VERSION, Composition, CompositionDocument, ContentReference,
@@ -45,17 +45,18 @@ pub use state::{
     CatalogConflict, CatalogDependency, CatalogEntry, CatalogItemAction, CatalogItemRole,
     CatalogLocation, CatalogLocationKind, ClientEvent, ClientRevision, ClientSnapshot,
     CompositionPreviewDependency, CompositionPreviewNode, CompositionPreviewSnapshot,
-    CompositionPreviewSource, DevelopmentSessionSnapshot, DurableStateSnapshot, HostSummary,
-    InstallationRoleSnapshot, LanguageServerStatus, OperationEvent, OperationOutputEvent,
-    OperationOutputStream, OperationPhase, OperationStatus, OperationSummary,
-    ProfileReportSnapshot, ProfileTraceSnapshot, ProfileZoneSnapshot,
-    RootDistributionIdentitySnapshot, RootPublishingSnapshot, SourceMetadataRepairAction,
-    SuperworkspaceRepositorySnapshot, SuperworkspaceSnapshot, WorkshopAcquisitionBatchSnapshot,
-    WorkshopAcquisitionSnapshot, WorkshopBatchReviewSnapshot, WorkshopItemSnapshot,
-    WorkshopPackagePreviewSnapshot, WorkshopReviewItemSnapshot, WorkshopReviewSnapshot,
-    WorkshopSearchSnapshot, WorkshopSnapshot, WorkshopSubscriptionSnapshot,
-    WorkspaceContentSnapshot, WorkspaceFileResult, WorkspaceProjectCandidate,
-    WorkspaceSourceProject, WorkspaceWorkshopPolicy,
+    CompositionPreviewSource, DevelopmentSessionSnapshot, DurableStateSnapshot,
+    GitChangePathSnapshot, GitConflictSideKindSnapshot, GitConflictSideSnapshot,
+    GitDiffPreviewSnapshot, GitLocalChangesSnapshot, GitMergeConflictSnapshot,
+    GitPushPreviewSnapshot, HostSummary, InstallationRoleSnapshot, LanguageServerStatus,
+    OperationEvent, OperationOutputEvent, OperationOutputStream, OperationPhase, OperationStatus,
+    OperationSummary, ProfileReportSnapshot, ProfileTraceSnapshot, ProfileZoneSnapshot,
+    SavedBranchTaskMergeSnapshot, SourceMetadataRepairAction, SuperworkspaceRepositorySnapshot,
+    SuperworkspaceSnapshot, WorkshopAcquisitionBatchSnapshot, WorkshopAcquisitionSnapshot,
+    WorkshopBatchReviewSnapshot, WorkshopItemSnapshot, WorkshopPackagePreviewSnapshot,
+    WorkshopReviewItemSnapshot, WorkshopReviewSnapshot, WorkshopSearchSnapshot, WorkshopSnapshot,
+    WorkshopSubscriptionSnapshot, WorkspaceContentSnapshot, WorkspaceFileResult,
+    WorkspaceProjectCandidate, WorkspaceSourceProject, WorkspaceWorkshopPolicy,
 };
 
 /// Maximum serialized service protocol frame, including no line terminator.
@@ -200,6 +201,19 @@ mod tests {
             ClientAction::Workspace(WorkspaceAction::Discover { root: ".".into() }),
             ClientAction::Workspace(WorkspaceAction::DiscoverWorkspace { root: ".".into() }),
             ClientAction::Workspace(WorkspaceAction::Open { root: ".".into() }),
+            ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+                repository_name: "Vapor".into(),
+                path: "src/lib.rs".into(),
+                choice: GitConflictChoice::Theirs,
+            }),
+            ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+                task_id: "release-flow".into(),
+                repository_name: "Vapor".into(),
+            }),
+            ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+                task_id: "release-flow".into(),
+                repository_name: "Vapor".into(),
+            }),
             ClientAction::LanguageServer(LanguageServerAction::Start {
                 workspace_root: "/work".into(),
             }),
@@ -212,6 +226,10 @@ mod tests {
                 project_selection: vapor_client_domain::WorkspaceProjectSelection::Installable,
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],
             }),
+            ClientAction::Workspace(WorkspaceAction::RunTask {
+                name: "release-build-both".into(),
+                preview: true,
+            }),
             ClientAction::Workspace(WorkspaceAction::RunConfiguration {
                 workspace_root: "/workspace/game".into(),
                 configuration: "default".into(),
@@ -220,6 +238,7 @@ mod tests {
             ClientAction::Workspace(WorkspaceAction::DeployApplication {
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],
                 skip_documentation: true,
+                release: false,
             }),
             ClientAction::Workspace(WorkspaceAction::PackageApplication {
                 target_triples: vec!["x86_64-unknown-linux-gnu".into()],
@@ -372,27 +391,17 @@ mod tests {
                 change_note: "Batch update".into(),
             }),
             ClientAction::Workshop(WorkshopAction::DiscardReview),
-            ClientAction::Publishing(PublishingAction::StageRoot {
-                account: "publisher".into(),
-                description: "release".into(),
-                set_live: None,
-            }),
             ClientAction::Publishing(PublishingAction::StageApplication {
                 account: "publisher".into(),
-                branch: Some("vapor-dev".into()),
+                branch: Some("dev".into()),
                 description: "release".into(),
                 runtime_targets: vec!["x86_64-unknown-linux-gnu".into()],
-                build_release: true,
-            }),
-            ClientAction::Publishing(PublishingAction::PublishRoot {
-                review_id: "root-review".into(),
-                confirmation: "confirm".into(),
             }),
             ClientAction::Publishing(PublishingAction::PublishApplication {
                 review_id: "application-review".into(),
-                confirmation: "PUBLISH APPLICATION 2122620 TO vapor-dev".into(),
+                confirmation: "PUBLISH APPLICATION 2122620 TO dev".into(),
             }),
-            ClientAction::Publishing(PublishingAction::DiscardRootReview),
+            ClientAction::Publishing(PublishingAction::DiscardApplicationReview),
             ClientAction::Developer(DeveloperAction::RefreshInstallationRole),
             ClientAction::Developer(DeveloperAction::PromoteInstallationRole {
                 target: "developer".into(),
@@ -418,7 +427,7 @@ mod tests {
         ];
         assert_eq!(
             actions.len(),
-            97,
+            99,
             "update this catalog when adding/removing action variants"
         );
         for action in actions {
@@ -623,10 +632,6 @@ mod tests {
                 platform: "linux".into(),
                 steam_client_available: true,
             },
-            root_distribution: RootDistributionIdentitySnapshot {
-                app_id: 2_122_620,
-                depot_id: 2_122_621,
-            },
             active_composition_id: None,
             durable_state: DurableStateSnapshot::default(),
             active_operation: Some(OperationSummary {
@@ -694,17 +699,16 @@ mod tests {
                 workspace_validation_error: Some("metadata needs repair".into()),
             },
             superworkspace: SuperworkspaceSnapshot::default(),
-            root_publishing: None,
             application_release: Some(ApplicationReleaseSnapshot {
                 review_id: "application-review-1".into(),
                 planned: true,
                 app_id: 2122620,
                 depot_ids: vec![2122621, 2122622],
                 runtime_targets: vec!["x86_64-unknown-linux-gnu".into()],
-                branch: "vapor-dev".into(),
+                branch: "dev".into(),
                 account: "builder".into(),
                 description: "release candidate".into(),
-                release_build_validated: true,
+                payload_reviewed: true,
                 package_root: "/stage/application".into(),
                 build_script: "/stage/app_build.vdf".into(),
                 files: 12,
@@ -1018,10 +1022,6 @@ mod tests {
             "\"player\""
         );
         assert_eq!(
-            serde_json::to_string(&WorkflowTier::Composer).unwrap(),
-            "\"composer\""
-        );
-        assert_eq!(
             serde_json::to_string(&WorkflowTier::Developer).unwrap(),
             "\"developer\""
         );
@@ -1043,6 +1043,7 @@ mod tests {
 
         assert_eq!(action.id, "workshop.publish");
         assert_eq!(action.profile.workflow_tier, WorkflowTier::Developer);
+        assert!(action.profile.requires_developer_role);
         assert_eq!(
             action.profile.authority_requirements,
             vec![AuthorityRequirement::WorkshopPublisher]
@@ -1051,5 +1052,18 @@ mod tests {
             action.reason.as_deref(),
             Some("Publisher access is unavailable.")
         );
+    }
+
+    #[test]
+    fn action_profile_snapshot_defaults_role_requirement_for_older_payloads() {
+        let legacy = serde_json::json!({
+            "workflow_tier": "developer",
+            "local_capabilities": [],
+            "authority_requirements": []
+        });
+        let profile: ActionProfileSnapshot =
+            serde_json::from_value(legacy).expect("older profile payload remains readable");
+
+        assert!(!profile.requires_developer_role);
     }
 }

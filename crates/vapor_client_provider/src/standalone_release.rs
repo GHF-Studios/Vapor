@@ -27,9 +27,9 @@ pub fn stage_standalone_release(
         return Err("standalone release staging needs at least one runtime target".to_owned());
     }
 
-    let user_data_root = vapor_core::product_layout::user_data_root()
-        .ok_or_else(|| "could not resolve the canonical Vapor User Data location".to_owned())?;
-    let output_root = user_data_root.join("output");
+    let vapor_root = vapor_core::product_layout::vapor_root()
+        .ok_or_else(|| "could not resolve the canonical Vapor root location".to_owned())?;
+    let output_root = vapor_core::VaporRootLayout::from_root(vapor_root.clone()).output();
     let final_root = output_root.join("standalone/release");
     let parent = final_root
         .parent()
@@ -140,13 +140,22 @@ fn stage_into(
         .map_err(|error| format!("failed to write '{}': {error}", metadata_path.display()))?;
 
     copy_required(
-        &source_root.join("Standalone-App.vapor.toml"),
-        &staging_root.join("App.vapor.toml"),
+        &source_root.join("Product.vapor.toml"),
+        &staging_root.join("Product.vapor.toml"),
+    )?;
+    copy_required(
+        &source_root.join("Standalone-Release.vapor.toml"),
+        &staging_root.join("Standalone-Release.vapor.toml"),
+    )?;
+    copy_required(
+        &source_root.join("release/Vapor-Home.toml"),
+        &staging_root.join("Vapor-Home.toml"),
     )?;
     copy_tree(
         &source_root.join("resources/vapor/tools"),
         &staging_root.join("resources/vapor/tools"),
     )?;
+    stage_additional_payloads(source_root, staging_root)?;
 
     for target in targets {
         let (platform, launcher) = if target.contains("windows") {
@@ -169,11 +178,33 @@ fn stage_into(
         }
     }
 
-    crate::release::promotion::stage_release_for_targets(
-        manifest,
-        targets,
-        staging_root,
-    )
+    crate::release::promotion::stage_release_for_targets(manifest, targets, staging_root)
+}
+
+fn stage_additional_payloads(source_root: &Path, staging_root: &Path) -> Result<(), String> {
+    crate::docs_publish::stage_standalone_docs(source_root, &staging_root.join("docs"))?;
+
+    let examples_root = source_root.join("Vapor-Examples");
+    let examples_destination = staging_root.join("examples");
+    fs::create_dir_all(&examples_destination).map_err(|error| {
+        format!(
+            "failed to create standalone examples directory '{}': {error}",
+            examples_destination.display()
+        )
+    })?;
+    for name in [
+        "README.md",
+        "Cargo.toml",
+        "Cargo.lock",
+        "Workspace.vapor.toml",
+    ] {
+        copy_required(&examples_root.join(name), &examples_destination.join(name))?;
+    }
+    copy_tree(
+        &examples_root.join("content"),
+        &examples_destination.join("content"),
+    )?;
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -269,4 +300,73 @@ fn unique_suffix() -> Result<String, String> {
         .map_err(|error| format!("system clock is before Unix epoch: {error}"))?
         .as_nanos();
     Ok(format!("{}-{nanos}", std::process::id()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stage_additional_payloads;
+    use std::{fs, path::PathBuf, time::SystemTime};
+
+    struct Fixture(PathBuf);
+
+    impl Fixture {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "vapor-standalone-payload-test-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stages_offline_docs_and_curated_examples_without_repository_internals() {
+        let fixture = Fixture::new();
+        let source = &fixture.0;
+        fs::write(source.join("Source.vapor.toml"), "schema = 1\n").unwrap();
+        fs::write(source.join("README.md"), "client readme\n").unwrap();
+        fs::write(source.join("Product.vapor.toml"), "schema = 1\n").unwrap();
+        fs::write(source.join("Standalone-Release.vapor.toml"), "schema = 1\n").unwrap();
+        let example_content = source.join("Vapor-Examples/content/example/src");
+        fs::create_dir_all(&example_content).unwrap();
+        fs::write(example_content.join("lib.rs"), "pub fn example() {}\n").unwrap();
+        let examples = source.join("Vapor-Examples");
+        for (name, body) in [
+            ("README.md", "examples\n"),
+            ("Cargo.toml", "[workspace]\n"),
+            ("Cargo.lock", "version = 4\n"),
+            ("Workspace.vapor.toml", "schema = 1\n"),
+            ("AGENT.md", "private instructions\n"),
+        ] {
+            fs::write(examples.join(name), body).unwrap();
+        }
+        fs::write(
+            examples.join(".git"),
+            "gitdir: ../.git/modules/Vapor-Examples\n",
+        )
+        .unwrap();
+
+        let output = source.join("stage");
+        stage_additional_payloads(source, &output)
+            .expect("stage package documentation and examples");
+
+        assert!(output.join("docs/index.html").is_file());
+        assert!(output.join("docs/client/README.md").is_file());
+        assert!(output.join("examples/README.md").is_file());
+        assert!(output.join("examples/Workspace.vapor.toml").is_file());
+        assert!(output.join("examples/content/example/src/lib.rs").is_file());
+        assert!(!output.join("examples/AGENT.md").exists());
+        assert!(!output.join("examples/.git").exists());
+    }
 }

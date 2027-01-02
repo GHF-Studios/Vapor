@@ -7,16 +7,352 @@ use crate::{
     ContentKind, ContentVersionId, LocalCatalog, LocalContent, ManagedToolchain,
     ResolvedComposition, ToolchainError, VaporWorkspace,
 };
+use ring::digest::{self, SHA256};
 use semver::Version;
 use serde::Deserialize;
 use std::fmt;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
 const APP_PACKAGE: &str = "vapor-generated-app";
 const APP_BINARY: &str = "vapor-app";
+
+/// Return the stable, opaque cache identity for a Cargo workspace declared by
+/// a Vapor Workspace. The identifier is independent of checkout location and
+/// project display name.
+pub fn stable_workspace_project_id(
+    workspace_identity: &str,
+    relative_manifest_path: &Path,
+) -> Result<String, WorkspaceCargoPathError> {
+    if workspace_identity.trim().is_empty() {
+        return Err(WorkspaceCargoPathError::EmptyWorkspaceIdentity);
+    }
+
+    let relative_path = normalized_relative_manifest(relative_manifest_path)?;
+    let mut identity = b"vapor-cargo-workspace-v1\0".to_vec();
+    append_identity_field(&mut identity, workspace_identity.as_bytes());
+    append_identity_field(&mut identity, relative_path.as_bytes());
+
+    let digest = digest::digest(&SHA256, &identity);
+    Ok(digest
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}
+
+/// Resolve the shared Cargo target parent for one supported build host.
+/// `runtime_target` is validated but deliberately does not add another Vapor
+/// directory: the workspace target root is shared, and Cargo owns its
+/// explicit target-triple/profile layout beneath it.
+pub fn cargo_snapshot_parent(
+    vapor_root: &Path,
+    build_host: &str,
+    runtime_target: &str,
+) -> Result<PathBuf, WorkspaceCargoPathError> {
+    let build_host_component = crate::target::cargo_host_component(build_host)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
+    crate::target::cargo_cache_component(runtime_target)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(runtime_target.to_owned()))?;
+    Ok(
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf())
+            .cargo_targets()
+            .join(build_host_component),
+    )
+}
+
+/// Return the operating-system directory containing this host's Cargo target
+/// trees. Only explicitly supported Vapor toolchain hosts are accepted.
+pub fn cargo_host_targets_root(
+    vapor_root: &Path,
+    build_host: &str,
+) -> Result<PathBuf, WorkspaceCargoPathError> {
+    let component = crate::target::cargo_host_component(build_host)
+        .ok_or_else(|| WorkspaceCargoPathError::InvalidTarget(build_host.to_owned()))?;
+    Ok(
+        vapor_product_layout::VaporRootLayout::from_root(vapor_root.to_path_buf())
+            .cargo_targets()
+            .join(component),
+    )
+}
+
+/// Hold a workspace's Cargo targets against concurrent workspace builds,
+/// cache cleanup, or whole-snapshot replacement.
+///
+/// The host lock is shared so unrelated Cargo workspaces remain concurrent;
+/// the workspace lock is exclusive so two operations cannot mutate the same
+/// workspace's target trees at once. Whole-snapshot restore/activation must
+/// acquire the exclusive host lock from [`lock_cargo_snapshot_host`].
+pub fn lock_cargo_workspace(
+    vapor_root: &Path,
+    build_host: &str,
+    project_id: &str,
+) -> io::Result<CargoWorkspaceLock> {
+    validate_target_segment(build_host).map_err(invalid_lock_path)?;
+    if project_id != "core"
+        && (project_id.len() != 64 || !project_id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid Cargo workspace project id `{project_id}`"),
+        ));
+    }
+
+    let lock_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .build_locks()
+        .join(build_host);
+    ensure_lock_directory_chain(vapor_root, &lock_root)?;
+    ensure_lock_directory_chain(vapor_root, &lock_root.join("projects"))?;
+
+    loop {
+        let host_lock = open_lock_file(&lock_root.join("host.lock"))?;
+        host_lock.lock_shared()?;
+        let workspace_lock = open_lock_file(
+            &lock_root
+                .join("projects")
+                .join(format!("{project_id}.lock")),
+        )?;
+        workspace_lock.lock()?;
+
+        match crate::build_snapshot::has_pending_snapshot_activation(vapor_root, build_host) {
+            Ok(false) => {
+                return Ok(CargoWorkspaceLock {
+                    _host: host_lock,
+                    _workspace: workspace_lock,
+                });
+            }
+            Ok(true) => {
+                drop(workspace_lock);
+                drop(host_lock);
+                let _exclusive = lock_cargo_snapshot_host(vapor_root, build_host)?;
+                crate::build_snapshot::recover_snapshot_activations_under_lock(
+                    vapor_root, build_host,
+                )
+                .map_err(|error| io::Error::new(io::ErrorKind::Other, error))?;
+            }
+            Err(error) => {
+                return Err(io::Error::new(io::ErrorKind::Other, error));
+            }
+        }
+    }
+}
+
+/// Exclusively lock a build host while preparing or atomically activating a
+/// replacement snapshot. This blocks all Cargo work on that host until the
+/// transition is complete, including operations for a newly introduced target.
+pub fn lock_cargo_snapshot_host(
+    vapor_root: &Path,
+    build_host: &str,
+) -> io::Result<CargoSnapshotHostLock> {
+    validate_target_segment(build_host).map_err(invalid_lock_path)?;
+    let lock_root = crate::VaporRootLayout::from_root(vapor_root.to_path_buf())
+        .build_locks()
+        .join(build_host);
+    ensure_lock_directory_chain(vapor_root, &lock_root)?;
+    let lock = open_lock_file(&lock_root.join("host.lock"))?;
+    lock.lock()?;
+    Ok(CargoSnapshotHostLock {
+        _host: lock,
+        vapor_root: vapor_root.to_path_buf(),
+        build_host: build_host.to_owned(),
+    })
+}
+
+/// RAII guard for a workspace's shared snapshot-parent and exclusive target
+/// locks. Dropping it releases both locks.
+#[derive(Debug)]
+pub struct CargoWorkspaceLock {
+    _host: File,
+    _workspace: File,
+}
+
+/// Exclusive cross-process guard for replacing or recovering Cargo snapshots
+/// on one compiler host. Keep it alive through the complete transition.
+#[derive(Debug)]
+pub struct CargoSnapshotHostLock {
+    _host: File,
+    vapor_root: PathBuf,
+    build_host: String,
+}
+
+impl CargoSnapshotHostLock {
+    pub(crate) fn covers(&self, vapor_root: &Path, build_host: &str) -> bool {
+        self.vapor_root == vapor_root && self.build_host == build_host
+    }
+}
+
+fn invalid_lock_path(error: WorkspaceCargoPathError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, error)
+}
+
+fn ensure_lock_directory_chain(root: &Path, leaf: &Path) -> io::Result<()> {
+    let relative = leaf.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Cargo lock directory escaped Vapor root",
+        )
+    })?;
+    let root_metadata = fs::symlink_metadata(root)?;
+    if !root_metadata.is_dir() || root_metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Vapor root is not a real directory: {}", root.display()),
+        ));
+    }
+
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let std::path::Component::Normal(name) = component else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Cargo lock directory contains an unsafe path component",
+            ));
+        };
+        current.push(name);
+        match fs::create_dir(&current) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+        let metadata = fs::symlink_metadata(&current)?;
+        if !metadata.is_dir() || metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "Cargo lock path is not a real directory: {}",
+                    current.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if !metadata.is_file() || metadata.file_type().is_symlink() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Cargo lock path is not a regular file: {}", path.display()),
+            ));
+        }
+    }
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("Cargo lock path is not a regular file: {}", path.display()),
+        ));
+    }
+    Ok(file)
+}
+
+/// Resolve a Cargo target root reserved for Vapor Core's own native work.
+pub fn core_cargo_target_dir(
+    vapor_root: &Path,
+    build_host: &str,
+    runtime_target: &str,
+) -> Result<PathBuf, WorkspaceCargoPathError> {
+    Ok(cargo_snapshot_parent(vapor_root, build_host, runtime_target)?.join("core"))
+}
+
+/// Resolve one isolated workspace Cargo target root within the shared snapshot
+/// parent. The root is shared across runtime targets and Cargo profiles; Cargo
+/// owns those dimensions beneath it.
+pub fn workspace_cargo_target_dir(
+    vapor_root: &Path,
+    build_host: &str,
+    runtime_target: &str,
+    project_id: &str,
+) -> Result<PathBuf, WorkspaceCargoPathError> {
+    if project_id.len() != 64 || !project_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(WorkspaceCargoPathError::InvalidProjectId(
+            project_id.to_owned(),
+        ));
+    }
+    Ok(cargo_snapshot_parent(vapor_root, build_host, runtime_target)?.join(project_id))
+}
+
+fn normalized_relative_manifest(path: &Path) -> Result<String, WorkspaceCargoPathError> {
+    if path.is_absolute() {
+        return Err(WorkspaceCargoPathError::InvalidManifestPath(
+            path.to_path_buf(),
+        ));
+    }
+    let mut parts = Vec::new();
+    for component in path.components() {
+        let std::path::Component::Normal(part) = component else {
+            return Err(WorkspaceCargoPathError::InvalidManifestPath(
+                path.to_path_buf(),
+            ));
+        };
+        let part = part
+            .to_str()
+            .ok_or_else(|| WorkspaceCargoPathError::InvalidManifestPath(path.to_path_buf()))?;
+        parts.push(part);
+    }
+    if parts.is_empty() || parts.last() != Some(&"Cargo.toml") {
+        return Err(WorkspaceCargoPathError::InvalidManifestPath(
+            path.to_path_buf(),
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+fn append_identity_field(identity: &mut Vec<u8>, field: &[u8]) {
+    identity.extend_from_slice(&(field.len() as u64).to_be_bytes());
+    identity.extend_from_slice(field);
+}
+
+pub(crate) fn validate_target_segment(target: &str) -> Result<(), WorkspaceCargoPathError> {
+    if target.is_empty()
+        || !target
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+    {
+        return Err(WorkspaceCargoPathError::InvalidTarget(target.to_owned()));
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkspaceCargoPathError {
+    EmptyWorkspaceIdentity,
+    InvalidManifestPath(PathBuf),
+    InvalidTarget(String),
+    InvalidProjectId(String),
+}
+
+impl fmt::Display for WorkspaceCargoPathError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyWorkspaceIdentity => formatter.write_str("workspace identity is empty"),
+            Self::InvalidManifestPath(path) => write!(
+                formatter,
+                "expected a relative Cargo manifest path within the Vapor Workspace, got `{}`",
+                path.display()
+            ),
+            Self::InvalidTarget(target) => write!(
+                formatter,
+                "invalid build-host or runtime-target path segment `{target}`"
+            ),
+            Self::InvalidProjectId(project_id) => write!(
+                formatter,
+                "invalid opaque Cargo workspace project id `{project_id}`"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkspaceCargoPathError {}
 
 /// Cargo-native description of the package physically associated with one
 /// locally available Vapor Content artifact.
@@ -371,10 +707,15 @@ pub fn generate_local_cargo_realization(
     let toolchain = ManagedToolchain::for_workspace(&workspace)?;
     let packages = AppPackages::from_composition(catalog, composition)?;
 
-    let root = source_root
-        .join(".vapor/build")
+    let root = crate::VaporRootLayout::from_root(toolchain.data_root.clone())
+        .extraction_cache()
+        .join("compositions")
         .join(filesystem_name(&composition.root));
-    let target_dir = cargo_realization_target_dir(&toolchain.user_data_root, &composition.root);
+    let target_dir = cargo_realization_target_dir(
+        &toolchain.data_root,
+        toolchain.host_triple,
+        toolchain.build_target,
+    );
 
     let source = root.join("src");
 
@@ -413,9 +754,20 @@ fn run_cargo(
     operation: &'static str,
     arguments: &[&str],
 ) -> Result<(), CargoRealizationError> {
-    let status = realization
-        .toolchain
-        .cargo_command()?
+    let _cache_lock = lock_cargo_workspace(
+        &realization.toolchain.data_root,
+        realization.toolchain.host_triple,
+        "core",
+    )
+    .map_err(|error| io_error(&realization.manifest_path, error))?;
+    let mut command = realization.toolchain.cargo_command()?;
+    crate::cross_target_toolchain::configure_runtime_target_linker_env(
+        &mut command,
+        &realization.toolchain.data_root,
+        realization.toolchain.build_target,
+    )
+    .map_err(|error| CargoRealizationError::CrossToolchain(error.to_string()))?;
+    let status = command
         .arg(operation)
         .args(arguments)
         .arg("--manifest-path")
@@ -432,11 +784,13 @@ fn run_cargo(
     }
 }
 
-fn cargo_realization_target_dir(user_data_root: &Path, identity: &ContentVersionId) -> PathBuf {
-    user_data_root
-        .join("development/compositions")
-        .join(filesystem_name(identity))
-        .join("target")
+fn cargo_realization_target_dir(
+    vapor_root: &Path,
+    build_host: &str,
+    runtime_target: &str,
+) -> PathBuf {
+    core_cargo_target_dir(vapor_root, build_host, runtime_target)
+        .expect("managed Rust target is a safe path segment")
 }
 
 struct AppPackages {
@@ -622,6 +976,8 @@ pub enum CargoRealizationError {
 
     Toolchain(ToolchainError),
 
+    CrossToolchain(String),
+
     Io {
         path: PathBuf,
         source: io::Error,
@@ -668,6 +1024,8 @@ impl fmt::Display for CargoRealizationError {
                 write!(formatter, "{error}")
             }
 
+            Self::CrossToolchain(error) => write!(formatter, "{error}"),
+
             Self::Io { path, source } => {
                 write!(formatter, "failed to access `{}`: {source}", path.display())
             }
@@ -709,17 +1067,223 @@ mod tests {
 
     #[test]
     fn cargo_realization_target_uses_vapor_managed_cache() {
-        let identity = ContentVersionId {
-            id: "ghf-studios/example/packagepack".parse().unwrap(),
-            version: Version::parse("1.2.3").unwrap(),
-        };
-        let managed_state = Path::new("/vapor-user-data");
+        let vapor_root = Path::new("/vapor-user-data");
 
         assert_eq!(
-            cargo_realization_target_dir(managed_state, &identity),
-            Path::new(
-                "/vapor-user-data/development/compositions/ghf-studios-example-packagepack-1.2.3/target"
-            )
+            cargo_realization_target_dir(
+                vapor_root,
+                "x86_64-unknown-linux-gnu",
+                "x86_64-unknown-linux-gnu"
+            ),
+            Path::new("/vapor-user-data/targets/linux/core")
         );
+    }
+
+    #[test]
+    fn cargo_roots_use_os_and_workspace_identity_while_preserving_triples() {
+        let vapor_root = Path::new("/vapor-user-data");
+        let windows_host = "x86_64-pc-windows-msvc";
+        let windows_runtime = crate::target::WINDOWS_GNU_TARGET;
+        let project_id = "a".repeat(64);
+
+        assert_eq!(
+            cargo_snapshot_parent(vapor_root, windows_host, windows_runtime).unwrap(),
+            Path::new("/vapor-user-data/targets/windows")
+        );
+        assert_eq!(
+            workspace_cargo_target_dir(vapor_root, windows_host, windows_runtime, &project_id)
+                .unwrap(),
+            Path::new(&format!("/vapor-user-data/targets/windows/{project_id}"))
+        );
+        assert_eq!(
+            workspace_cargo_target_dir(
+                vapor_root,
+                windows_host,
+                crate::target::LINUX_GNU_TARGET,
+                &project_id
+            )
+            .unwrap(),
+            Path::new(&format!("/vapor-user-data/targets/windows/{project_id}")),
+            "cross-target builds reuse the workspace root; Cargo separates target triples"
+        );
+        assert_eq!(
+            cargo_host_targets_root(vapor_root, windows_host).unwrap(),
+            Path::new("/vapor-user-data/targets/windows")
+        );
+    }
+
+    #[test]
+    fn snapshot_host_lock_is_bound_to_its_vapor_root_and_host() {
+        let first_root = tempfile::tempdir().expect("first Vapor root root");
+        let other_root = tempfile::tempdir().expect("other Vapor root root");
+        let host = "x86_64-unknown-linux-gnu";
+        let lock = lock_cargo_snapshot_host(first_root.path(), host).expect("host lock");
+
+        assert!(lock.covers(first_root.path(), host));
+        assert!(!lock.covers(other_root.path(), host));
+        assert!(!lock.covers(first_root.path(), "aarch64-unknown-linux-gnu"));
+    }
+
+    #[test]
+    fn windows_gnullvm_cargo_outputs_use_the_managed_compiler_host() {
+        let vapor_root = Path::new("/vapor-user-data");
+        let host = crate::HostTarget::WINDOWS_X86_64_GNULLVM;
+        let project_id = "a".repeat(64);
+        let core_root = cargo_realization_target_dir(
+            vapor_root,
+            host.rustup_host_triple().unwrap(),
+            host.triple(),
+        );
+        let project_root = workspace_cargo_target_dir(
+            vapor_root,
+            host.rustup_host_triple().unwrap(),
+            host.triple(),
+            &project_id,
+        )
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("core");
+
+        assert_eq!(core_root, project_root);
+    }
+
+    #[test]
+    fn workspace_target_roots_are_stable_and_isolated_by_manifest_location() {
+        let vapor_root = Path::new("/vapor-user-data");
+        let first_id = stable_workspace_project_id(
+            "ghf-studios/vapor-client",
+            Path::new("crates/vapor_cli/Cargo.toml"),
+        )
+        .unwrap();
+        let same_id = stable_workspace_project_id(
+            "ghf-studios/vapor-client",
+            Path::new("crates/vapor_cli/Cargo.toml"),
+        )
+        .unwrap();
+        let sibling_id = stable_workspace_project_id(
+            "ghf-studios/vapor-client",
+            Path::new("crates/vapor_gui/Cargo.toml"),
+        )
+        .unwrap();
+        let first = workspace_cargo_target_dir(
+            vapor_root,
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            &first_id,
+        )
+        .unwrap();
+        let same_workspace = workspace_cargo_target_dir(
+            vapor_root,
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            &same_id,
+        )
+        .unwrap();
+        let sibling_workspace = workspace_cargo_target_dir(
+            vapor_root,
+            "x86_64-unknown-linux-gnu",
+            "x86_64-unknown-linux-gnu",
+            &sibling_id,
+        )
+        .unwrap();
+
+        assert_eq!(first, same_workspace);
+        assert_ne!(first, sibling_workspace);
+        assert_eq!(
+            first,
+            Path::new(&format!("/vapor-user-data/targets/linux/{first_id}"))
+        );
+    }
+
+    #[test]
+    fn canonical_shared_home_keeps_the_windows_linker_output_below_legacy_path_limit() {
+        let vapor_root = Path::new(r"C:\Users\runneradmin\Vapor\user-data");
+        let target_root = workspace_cargo_target_dir(
+            vapor_root,
+            "x86_64-pc-windows-msvc",
+            "x86_64-pc-windows-gnullvm",
+            "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5",
+        )
+        .unwrap();
+        let linker_output = target_root.join(
+            "debug/build/icu_normalizer_data-d35608bed61ed569/build_script_build-d35608bed61ed569.exe",
+        );
+
+        assert!(
+            linker_output.to_string_lossy().len() < 240,
+            "Cargo build-script output path is {} characters: {}",
+            linker_output.to_string_lossy().len(),
+            linker_output.display()
+        );
+        assert!(target_root.ends_with(format!(
+            "targets/windows/{}",
+            "fe96664249db5832db6aa9cb994e7019c29bb489d3ab28a2cef37179defcdff5"
+        )));
+    }
+
+    #[test]
+    fn workspace_target_root_rejects_absolute_manifest_paths() {
+        let error =
+            stable_workspace_project_id("ghf-studios/vapor-client", Path::new("/tmp/Cargo.toml"))
+                .unwrap_err();
+
+        assert!(error.to_string().contains("relative Cargo manifest"));
+    }
+
+    #[test]
+    fn workspace_locks_allow_independent_work_and_block_host_replacement() {
+        let vapor_root = temporary_lock_test_root();
+        let first_id = "a".repeat(64);
+        let second_id = "b".repeat(64);
+        let first = lock_cargo_workspace(&vapor_root, "x86_64-unknown-linux-gnu", &first_id)
+            .expect("first workspace lock");
+        let second = lock_cargo_workspace(&vapor_root, "x86_64-unknown-linux-gnu", &second_id)
+            .expect("independent workspace may build concurrently");
+
+        let host_file = open_lock_file(
+            &vapor_root.join("cache/build-locks/x86_64-unknown-linux-gnu/host.lock"),
+        )
+        .expect("host lock file");
+        assert!(matches!(
+            host_file.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+
+        let workspace_file = open_lock_file(&vapor_root.join(format!(
+            "cache/build-locks/x86_64-unknown-linux-gnu/projects/{first_id}.lock"
+        )))
+        .expect("workspace lock file");
+        assert!(matches!(
+            workspace_file.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+
+        drop(first);
+        assert!(workspace_file.try_lock().is_ok());
+        drop(second);
+        assert!(host_file.try_lock().is_ok());
+        drop(workspace_file);
+        drop(host_file);
+        assert!(
+            vapor_root
+                .join("cache/build-locks/x86_64-unknown-linux-gnu")
+                .exists()
+        );
+        fs::remove_dir_all(vapor_root).expect("remove lock test data");
+    }
+
+    fn temporary_lock_test_root() -> PathBuf {
+        let unique = format!(
+            "vapor-cargo-lock-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock after epoch")
+                .as_nanos()
+        );
+        let path = std::env::temp_dir().join(unique);
+        fs::create_dir_all(&path).expect("create lock test root");
+        path
     }
 }

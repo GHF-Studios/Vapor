@@ -1,8 +1,8 @@
 //! SteamCMD-backed beta-branch SteamPipe publishing.
 
 use crate::{
-    discovery::{EnvironmentPaths, InstallationPaths, ensure_contained},
-    distribution::{self, DistributionManifest, StageOptions, SteamDepotKind},
+    discovery::{EnvironmentPaths, InstallationPaths},
+    distribution::{self, DistributionManifest, StageOptions, SteamDepotKind, SteamProductKind},
     manifest,
 };
 use std::{
@@ -13,34 +13,34 @@ use std::{
     process::Stdio,
 };
 
-const STEAMPIPE_TEMPLATE_ROOT: &str = "resources/steam/steampipe-templates";
-const APP_BUILD_TEMPLATE: &str = "app_build.vdf.tpl";
-const APP_BUILD_DEPOT_ENTRY_TEMPLATE: &str = "app_build_depot_entry.vdf.tpl";
-const DEPOT_BUILD_TEMPLATE: &str = "depot_build.vdf.tpl";
+const APP_BUILD_TEMPLATE_TEXT: &str =
+    include_str!("../../../../resources/steam/steampipe-templates/app_build.vdf.tpl");
+const APP_BUILD_DEPOT_ENTRY_TEMPLATE_TEXT: &str =
+    include_str!("../../../../resources/steam/steampipe-templates/app_build_depot_entry.vdf.tpl");
+const DEPOT_BUILD_TEMPLATE_TEXT: &str =
+    include_str!("../../../../resources/steam/steampipe-templates/depot_build.vdf.tpl");
 
 /// Locate Vapor's SteamCMD executable.
 pub fn executable(paths: &EnvironmentPaths) -> Result<PathBuf, String> {
     executable_for_installation(paths.installation())
 }
 
-/// Locate SteamCMD in persistent Vapor User Data, accepting legacy app-local installs.
+/// Locate SteamCMD only in persistent Vapor root.
 pub fn executable_for_installation(installation: &InstallationPaths) -> Result<PathBuf, String> {
-    let root = installation.root();
-    let user_data = installation.user_data_root();
+    let vapor_root = installation.vapor_root();
     let names = if cfg!(windows) {
         vec!["steamcmd.exe"]
     } else {
         vec!["steamcmd", "steamcmd.sh"]
     };
-    [
-        user_data.join("tools/steamcmd"),
-        root.join("tools/steamcmd"),
-        root.join("steam/steamcmd"),
-    ]
-    .into_iter()
-    .flat_map(|directory| names.iter().map(move |name| directory.join(name)))
-    .find(|path| path.is_file())
-    .ok_or_else(|| "SteamCMD is not installed in Vapor User Data".to_owned())
+    let roots = [
+        vapor_core::VaporRootLayout::from_root(vapor_root.to_path_buf())
+            .tools()
+            .join("steamcmd"),
+    ];
+    let names = names.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    vapor_core::managed_tool::find_executable_in_roots(roots, &names)
+        .ok_or_else(|| "SteamCMD is not installed in Vapor root".to_owned())
 }
 
 /// Options for a SteamPipe publication attempt.
@@ -119,7 +119,7 @@ pub fn publish(
         return Err("Steam build description must contain 1 to 256 bytes".to_owned());
     }
     let stage = distribution::stage_with_options(paths, manifest, options.stage_options.clone())?;
-    smoke(&stage, &options.stage_options)?;
+    smoke(&stage, manifest, &options.stage_options)?;
     let fingerprint = fingerprint_stage(&stage)?;
     if options
         .expected_fingerprint
@@ -145,13 +145,21 @@ pub fn publish(
             fingerprint,
         });
     }
+    vapor_core::distribution::require_steam_publication_job("SteamPipe uploads")?;
     let steamcmd = executable(paths)?;
-    let output = vapor_core::managed_process::background_command(&steamcmd)
+    let mut command = vapor_core::managed_process::background_command(&steamcmd);
+    command
         .args(["+login", options.account, "+run_app_build"])
         .arg(&script)
         .arg("+quit")
         .current_dir(steamcmd.parent().expect("SteamCMD has a parent"))
-        .stdin(Stdio::inherit())
+        .stdin(Stdio::inherit());
+    vapor_core::managed_process::configure_vapor_temp_directory(
+        &mut command,
+        paths.installation().vapor_root(),
+    )
+    .map_err(|error| format!("could not use Vapor's managed temp directory: {error}"))?;
+    let output = command
         .output()
         .map_err(|error| format!("failed to start SteamCMD: {error}"))?;
     forward_steamcmd_output(&output.stdout, &output.stderr);
@@ -263,11 +271,55 @@ impl Hasher for Fnv64 {
     }
 }
 
-/// Validate essential staged self-hosting inputs.
-pub fn smoke(stage: &distribution::StageReport, options: &StageOptions) -> Result<(), String> {
+/// Validate the composition manifest and required manifest-selected product paths.
+pub fn smoke(
+    stage: &distribution::StageReport,
+    manifest: &DistributionManifest,
+    options: &StageOptions,
+) -> Result<(), String> {
     let common = stage
         .depot(SteamDepotKind::Common)
         .ok_or_else(|| "staged application has no common depot".to_owned())?;
+    if manifest.application().product() == SteamProductKind::Packagepack {
+        let manifest_path = common.root().join(manifest::PACKAGEPACK_FILE_NAME);
+        let source = fs::read_to_string(&manifest_path).map_err(|error| {
+            format!(
+                "failed to read staged Packagepack manifest '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+        let parsed: toml::Value = toml::from_str(&source).map_err(|error| {
+            format!(
+                "failed to parse staged Packagepack manifest '{}': {error}",
+                manifest_path.display()
+            )
+        })?;
+        let binaries = parsed
+            .get("packagepack")
+            .and_then(|packagepack| packagepack.get("binaries"))
+            .and_then(toml::Value::as_array)
+            .ok_or("staged Packagepack manifest has no packagepack.binaries list")?
+            .iter()
+            .map(|binary| {
+                binary
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| "staged Packagepack binary names must be strings".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let depot_roots = stage
+            .depots()
+            .iter()
+            .map(|depot| (depot.kind(), depot.root().to_path_buf()))
+            .collect::<Vec<_>>();
+        return smoke_standalone_packagepack_payload(
+            common.root(),
+            &depot_roots,
+            &binaries,
+            options.runtime_targets(),
+        );
+    }
+
     let path = common.root().join(manifest::APP_FILE_NAME);
     if !path.exists() {
         return Err(format!(
@@ -335,6 +387,14 @@ pub fn smoke(stage: &distribution::StageReport, options: &StageOptions) -> Resul
                         .root()
                         .join("bin")
                         .join(target)
+                        .join("vapor-steam-provider"),
+                    "staged Linux depot has no target Steam provider binary",
+                )?;
+                require_file(
+                    depot
+                        .root()
+                        .join("bin")
+                        .join(target)
                         .join("libsteam_api.so"),
                     "staged Linux depot has no Steamworks runtime library",
                 )?;
@@ -395,6 +455,14 @@ pub fn smoke(stage: &distribution::StageReport, options: &StageOptions) -> Resul
                         .root()
                         .join("bin")
                         .join(target)
+                        .join("vapor-steam-provider.exe"),
+                    "staged Windows depot has no target Steam provider binary",
+                )?;
+                require_file(
+                    depot
+                        .root()
+                        .join("bin")
+                        .join(target)
                         .join("steam_api64.dll"),
                     "staged Windows depot has no Steamworks runtime library",
                 )?;
@@ -407,27 +475,46 @@ pub fn smoke(stage: &distribution::StageReport, options: &StageOptions) -> Resul
     }
     Ok(())
 }
-
-fn require_file(path: PathBuf, message: &str) -> Result<(), String> {
-    if path.is_file() {
-        Ok(())
-    } else {
-        Err(format!("{message}: {}", path.display()))
+fn smoke_standalone_packagepack_payload(
+    common: &Path,
+    depots: &[(SteamDepotKind, PathBuf)],
+    binaries: &[String],
+    targets: &[String],
+) -> Result<(), String> {
+    if !common.join(manifest::PACKAGEPACK_FILE_NAME).is_file() {
+        return Err(format!(
+            "staged common depot has no {}",
+            manifest::PACKAGEPACK_FILE_NAME
+        ));
     }
-}
-
-fn require_script_target(path: &Path, expected_line: &str, message: &str) -> Result<(), String> {
-    let script = fs::read_to_string(path).map_err(|error| {
-        format!(
-            "failed to read staged launch script '{}': {error}",
-            path.display()
-        )
-    })?;
-    if script.lines().any(|line| line.trim() == expected_line) {
-        Ok(())
-    } else {
-        Err(format!("{message}: {}", path.display()))
+    if binaries.is_empty() {
+        return Err("staged Packagepack declares no launch binaries".to_owned());
     }
+    for binary in binaries {
+        let path = Path::new(binary);
+        if path.file_name().and_then(|name| name.to_str()) != Some(binary.as_str()) {
+            return Err(format!("Packagepack binary must be a basename: {binary}"));
+        }
+    }
+    for target in targets {
+        let kind = SteamDepotKind::for_runtime_target(target)?;
+        let root = depots
+            .iter()
+            .find_map(|(depot_kind, root)| (*depot_kind == kind).then_some(root))
+            .ok_or_else(|| format!("staged application has no {} depot", kind.label()))?;
+        for binary in binaries {
+            let name = if kind == SteamDepotKind::Windows {
+                format!("{binary}.exe")
+            } else {
+                binary.clone()
+            };
+            require_file(
+                root.join(name),
+                "staged Packagepack depot is missing a declared launch binary",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn write_build_script(
@@ -451,7 +538,10 @@ fn write_build_script(
     };
     let mut depot_entries = String::new();
     for depot in stage.depots() {
-        let depot_id = manifest.application().depot_id(depot.kind());
+        let depot_id = manifest
+            .application()
+            .depot_id(depot.kind())
+            .ok_or_else(|| format!("staged {} depot is not configured", depot.kind().label()))?;
         let depot_script = scripts.join(format!("depot_build_{depot_id}.vdf"));
         let depot_vdf = render_template(
             &templates.depot_build,
@@ -495,25 +585,31 @@ struct SteamPipeTemplates {
 }
 
 impl SteamPipeTemplates {
-    fn load(source_root: &Path) -> Result<Self, String> {
-        let root = source_root.join(STEAMPIPE_TEMPLATE_ROOT);
-        ensure_contained(source_root, &root)?;
+    fn load(_source_root: &Path) -> Result<Self, String> {
         Ok(Self {
-            app_build: read_template(&root, APP_BUILD_TEMPLATE)?,
-            app_build_depot_entry: read_template(&root, APP_BUILD_DEPOT_ENTRY_TEMPLATE)?,
-            depot_build: read_template(&root, DEPOT_BUILD_TEMPLATE)?,
+            app_build: APP_BUILD_TEMPLATE_TEXT.to_owned(),
+            app_build_depot_entry: APP_BUILD_DEPOT_ENTRY_TEMPLATE_TEXT.to_owned(),
+            depot_build: DEPOT_BUILD_TEMPLATE_TEXT.to_owned(),
         })
     }
 }
 
-fn read_template(root: &Path, name: &str) -> Result<String, String> {
-    let path = root.join(name);
-    fs::read_to_string(&path).map_err(|error| {
-        format!(
-            "failed to read SteamPipe template '{}': {error}\nhelp: keep Vapor Client SteamPipe templates checked in under {STEAMPIPE_TEMPLATE_ROOT}",
-            path.display()
-        )
-    })
+fn require_file(path: PathBuf, message: &str) -> Result<(), String> {
+    if path.is_file() {
+        Ok(())
+    } else {
+        Err(format!("{message}: {}", path.display()))
+    }
+}
+
+fn require_script_target(path: &Path, expected: &str, message: &str) -> Result<(), String> {
+    let source = fs::read_to_string(path)
+        .map_err(|error| format!("failed to read launch script '{}': {error}", path.display()))?;
+    if source.contains(expected) {
+        Ok(())
+    } else {
+        Err(format!("{message}: {}", path.display()))
+    }
 }
 
 fn render_template(template: &str, values: &[(&str, String)]) -> String {
@@ -542,6 +638,41 @@ mod tests {
             "vapor-steam-fingerprint-{label}-{}-{unique}",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn standalone_packagepack_smoke_requires_the_declared_binary_for_each_target() {
+        use super::{SteamDepotKind, smoke_standalone_packagepack_payload};
+        use std::fs;
+
+        let root = temporary_root("packagepack-smoke");
+        let common = root.join("common");
+        let linux = root.join("linux");
+        let windows = root.join("windows");
+        fs::create_dir_all(&common).unwrap();
+        fs::create_dir_all(&linux).unwrap();
+        fs::create_dir_all(&windows).unwrap();
+        fs::write(common.join("Packagepack.vapor.toml"), "manifest").unwrap();
+        fs::write(linux.join("loo-cast-packagepack"), "linux").unwrap();
+        fs::write(windows.join("loo-cast-packagepack.exe"), "windows").unwrap();
+        let depots = [
+            (SteamDepotKind::Linux, linux.clone()),
+            (SteamDepotKind::Windows, windows.clone()),
+        ];
+        let binaries = ["loo-cast-packagepack".to_owned()];
+        let targets = [
+            "x86_64-unknown-linux-gnu".to_owned(),
+            "x86_64-pc-windows-gnullvm".to_owned(),
+        ];
+
+        assert!(
+            smoke_standalone_packagepack_payload(&common, &depots, &binaries, &targets).is_ok()
+        );
+        fs::remove_file(windows.join("loo-cast-packagepack.exe")).unwrap();
+        assert!(
+            smoke_standalone_packagepack_payload(&common, &depots, &binaries, &targets).is_err()
+        );
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

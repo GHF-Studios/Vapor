@@ -13,6 +13,8 @@ pub mod cross_toolchain;
 /// Commands using the Rust toolchain bundled with the selected Vapor app.
 pub mod managed_cargo;
 mod process_output;
+/// Fixed-route transport for the current signed Build Cache snapshot.
+pub mod snapshot_transport;
 mod source;
 mod target;
 pub mod workspace_build;

@@ -1,7 +1,7 @@
 //! SDK workspace command specifications.
 
 use super::{CommandSpec, StateSurface, spec};
-use crate::workspace::WorkspaceCommand;
+use crate::workspace::{LockfileRefreshMode, WorkspaceCommand};
 
 pub(super) fn describe(command: &WorkspaceCommand) -> CommandSpec {
     match command {
@@ -19,19 +19,34 @@ pub(super) fn describe(command: &WorkspaceCommand) -> CommandSpec {
             &["Workspace.vapor.toml declares [[workspace.projects]]"],
             &["create missing managed workspace files and directories"],
         ),
-        WorkspaceCommand::ResolveLockfile => spec(
-            "sdk workspace resolve-lockfile",
-            "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo using the local cache only, preserving already locked registry versions.",
-            StateSurface::AuthoredSource,
-            &["Vapor-managed Cargo and rustc are present", "Workspace.vapor.toml exists at or above the invocation directory"],
-            &["run cargo update --workspace --offline in the selected workspace"],
-        ),
+        WorkspaceCommand::ResolveLockfile { mode } => match mode {
+            LockfileRefreshMode::Offline => spec(
+                "sdk workspace resolve-lockfile",
+                "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo using the local cache only.",
+                StateSurface::AuthoredSource,
+                &[
+                    "Vapor-managed Cargo and rustc are present",
+                    "Workspace.vapor.toml exists at or above the invocation directory",
+                ],
+                &["run cargo update --workspace --offline in the selected workspace"],
+            ),
+            LockfileRefreshMode::Online => spec(
+                "sdk workspace resolve-lockfile --online",
+                "Update workspace dependencies in Cargo.lock through Vapor-managed Cargo with registry network access enabled.",
+                StateSurface::AuthoredSource,
+                &[
+                    "Vapor-managed Cargo and rustc are present",
+                    "Workspace.vapor.toml exists at or above the invocation directory",
+                ],
+                &["run cargo update --workspace in the selected workspace"],
+            ),
+        },
         WorkspaceCommand::Check => spec(
             "sdk check",
-            "Check the current workspace through the Vapor-managed Cargo binary.",
+            "Check the current workspace through Vapor-managed Cargo without changing Cargo.lock.",
             StateSurface::BuildArtifact,
             &["Vapor toolchain is installed"],
-            &["run cargo check without falling back to system Cargo"],
+            &["run cargo check --locked without falling back to system Cargo"],
         ),
         WorkspaceCommand::Fmt => spec(
             "sdk fmt",
@@ -42,17 +57,30 @@ pub(super) fn describe(command: &WorkspaceCommand) -> CommandSpec {
         ),
         WorkspaceCommand::Build => spec(
             "sdk build",
-            "Build the current workspace through the Vapor-managed Cargo binary.",
+            "Build the current workspace through Vapor-managed Cargo without changing Cargo.lock.",
             StateSurface::BuildArtifact,
             &["Vapor toolchain is installed"],
-            &["write build artifacts under the Vapor output root"],
+            &[
+                "run cargo build --locked",
+                "write build artifacts under the Vapor-managed build-cache root",
+            ],
+        ),
+        WorkspaceCommand::BuildRelease => spec(
+            "sdk build-release",
+            "Build the current workspace in Cargo's release profile through Vapor-managed Cargo without changing Cargo.lock.",
+            StateSurface::BuildArtifact,
+            &["Vapor toolchain is installed"],
+            &[
+                "run cargo build --release --locked",
+                "write optimized build artifacts under the Vapor-managed build-cache root",
+            ],
         ),
         WorkspaceCommand::Test => spec(
             "sdk test",
-            "Test the current workspace through the Vapor-managed Cargo binary.",
+            "Test the current workspace through Vapor-managed Cargo without changing Cargo.lock.",
             StateSurface::BuildArtifact,
             &["Vapor toolchain is installed"],
-            &["run cargo test --workspace without falling back to system Cargo"],
+            &["run cargo test --workspace --locked without falling back to system Cargo"],
         ),
         WorkspaceCommand::Deploy => spec(
             "sdk deploy",

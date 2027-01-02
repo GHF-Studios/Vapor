@@ -3,35 +3,31 @@
 mod install;
 mod plan;
 
-use std::env;
 use std::error::Error;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use vapor_core::{HostTarget, ManagedToolchain};
+use vapor_core::{HostTarget, InstallationRootSource, ManagedToolchain};
 
 pub use install::{ToolchainInstallError, ToolchainInstallReport, toolchain_install};
 pub use plan::{ToolchainInstallPlan, ToolchainPlanError, toolchain_install_plan};
 
-/// Environment variable that overrides where Vapor stores executable-local state.
-pub const VAPOR_HOME_ENV: &str = "VAPOR_HOME";
+/// Directory under Vapor root that owns the Rustup bootstrap binary.
+pub const RUSTUP_DIR: &str = "tools/rustup";
 
-/// Directory under `VAPOR_HOME` that contains the Rustup binary Vapor prefers.
-pub const RUSTUP_DIR: &str = "rustup";
-
-/// Directory under `VAPOR_HOME/rustup` that contains the Rustup executable.
+/// Directory under Vapor root/tools/rustup that contains Rustup.
 pub const RUSTUP_BIN_DIR: &str = "bin";
 
-/// Directory under `VAPOR_HOME` used as Rustup's managed home.
-pub const RUSTUP_HOME_DIR: &str = "rustup-home";
+/// Directory under Vapor root used as Rustup's managed home.
+pub const RUSTUP_HOME_DIR: &str = "tools/rustup/home";
 
-/// Directory under `VAPOR_HOME` used as Cargo's managed home.
-pub const CARGO_HOME_DIR: &str = "cargo-home";
+/// Directory under Vapor root used as Cargo's managed home.
+pub const CARGO_HOME_DIR: &str = "tools/cargo/home";
 
-/// Directory under `VAPOR_HOME` reserved for Rustup acquisition/bootstrap state.
+/// Directory under Vapor root reserved for Rustup acquisition/bootstrap state.
 pub const TOOLCHAIN_BOOTSTRAP_DIR: &str = "toolchain-bootstrap";
 
-/// Directory under `VAPOR_HOME` for SDK-managed build outputs.
+/// Directory under Vapor root for SDK-managed build outputs.
 pub const OUTPUT_DIR: &str = "output";
 
 /// Toolchain commands for the pinned SDK-managed Rust/Cargo toolchain.
@@ -51,8 +47,12 @@ pub struct ToolchainStatus {
     pub toolchain: CanonicalToolchain,
     pub host_triple: &'static str,
     pub host_supported: bool,
-    pub vapor_home_source: VaporHomeSource,
-    pub vapor_home: PathBuf,
+    /// How the active Vapor installation was resolved.
+    pub installation_source: InstallationRootSource,
+    /// App release directory containing Vapor's installed executables.
+    pub installation_root: PathBuf,
+    /// Explicitly selected, movable Vapor root containing all owned state.
+    pub vapor_root: PathBuf,
     /// App-local Rustup executable path Vapor prefers over PATH lookup.
     pub local_rustup_path: PathBuf,
     /// Rustup executable Vapor will invoke, if one is available.
@@ -140,27 +140,10 @@ impl ToolchainStatus {
     }
 }
 
-/// Where `VAPOR_HOME` came from for this process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VaporHomeSource {
-    Environment,
-    ExecutableRoot,
-}
-
-impl VaporHomeSource {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Environment => VAPOR_HOME_ENV,
-            Self::ExecutableRoot => "executable root",
-        }
-    }
-}
-
 /// Where the Rustup executable came from for this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RustupSource {
     VaporLocal,
-    PathLookup,
     Unavailable,
 }
 
@@ -168,7 +151,6 @@ impl RustupSource {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::VaporLocal => "vapor-local",
-            Self::PathLookup => "path",
             Self::Unavailable => "unavailable",
         }
     }
@@ -208,13 +190,9 @@ pub fn toolchain_status() -> Result<ToolchainStatus, ToolchainStatusError> {
         version: Some(managed.pin.version.clone()),
         date: managed.pin.date.clone(),
     };
-    let vapor_home = managed.vapor_home.clone();
-    let vapor_home_source = if env::var_os(VAPOR_HOME_ENV).is_some() {
-        VaporHomeSource::Environment
-    } else {
-        VaporHomeSource::ExecutableRoot
-    };
-    let local_rustup_path = vapor_home
+    let roots = ToolchainRootIdentity::from_managed(&managed);
+    let local_rustup_path = managed
+        .data_root
         .join(RUSTUP_DIR)
         .join(RUSTUP_BIN_DIR)
         .join(executable_name("rustup"));
@@ -227,8 +205,8 @@ pub fn toolchain_status() -> Result<ToolchainStatus, ToolchainStatusError> {
         .and_then(Path::parent)
         .unwrap_or(&managed.rustup_home)
         .to_path_buf();
-    let bootstrap_root = managed.user_data_root.join(TOOLCHAIN_BOOTSTRAP_DIR);
-    let output_root = managed.user_data_root.join(OUTPUT_DIR);
+    let bootstrap_root = roots.vapor_root.join(TOOLCHAIN_BOOTSTRAP_DIR);
+    let output_root = roots.vapor_root.join(OUTPUT_DIR);
     let cargo_path = managed.cargo_path.clone();
     let rustc_path = managed.rustc_path.clone();
     let install_state =
@@ -238,8 +216,9 @@ pub fn toolchain_status() -> Result<ToolchainStatus, ToolchainStatusError> {
         host_supported: toolchain.supports_host(host_triple),
         toolchain,
         host_triple,
-        vapor_home_source,
-        vapor_home,
+        installation_source: roots.installation_source,
+        installation_root: roots.installation_root,
+        vapor_root: roots.vapor_root,
         local_rustup_path,
         rustup_path,
         rustup_source,
@@ -254,8 +233,25 @@ pub fn toolchain_status() -> Result<ToolchainStatus, ToolchainStatusError> {
     })
 }
 
+#[derive(Debug)]
+struct ToolchainRootIdentity {
+    installation_source: InstallationRootSource,
+    installation_root: PathBuf,
+    vapor_root: PathBuf,
+}
+
+impl ToolchainRootIdentity {
+    fn from_managed(managed: &ManagedToolchain) -> Self {
+        Self {
+            installation_source: managed.installation_source,
+            installation_root: managed.vapor_home.clone(),
+            vapor_root: managed.data_root.clone(),
+        }
+    }
+}
+
 fn executable_name(stem: &str) -> String {
-    format!("{stem}{}", env::consts::EXE_SUFFIX)
+    format!("{stem}{}", std::env::consts::EXE_SUFFIX)
 }
 
 fn resolve_rustup(local_rustup_path: &Path) -> (Option<PathBuf>, RustupSource) {
@@ -265,19 +261,6 @@ fn resolve_rustup(local_rustup_path: &Path) -> (Option<PathBuf>, RustupSource) {
             RustupSource::VaporLocal,
         );
     }
-
-    let Some(path) = env::var_os("PATH") else {
-        return (None, RustupSource::Unavailable);
-    };
-
-    let rustup_name = executable_name("rustup");
-    for root in env::split_paths(&path) {
-        let candidate = root.join(&rustup_name);
-        if candidate.is_file() {
-            return (Some(candidate), RustupSource::PathLookup);
-        }
-    }
-
     (None, RustupSource::Unavailable)
 }
 
@@ -331,5 +314,45 @@ impl Error for ToolchainStatusError {
         match self {
             Self::Core(_) => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod root_identity_tests {
+    use super::ToolchainRootIdentity;
+    use std::path::PathBuf;
+    use vapor_core::{InstallationRootSource, ManagedToolchain, ToolchainPin};
+
+    #[test]
+    fn status_keeps_installation_and_selected_vapor_root_distinct() {
+        let installation_root = PathBuf::from("/mnt/vapor/apps/vapor/releases/1");
+        let vapor_root = PathBuf::from("/mnt/vapor");
+        let managed = ManagedToolchain {
+            workspace_root: PathBuf::from("/src/vapor"),
+            vapor_home: installation_root.clone(),
+            data_root: vapor_root.clone(),
+            installation_source: InstallationRootSource::Environment,
+            rustup_home: vapor_root.join("tools/rustup/home"),
+            cargo_home: vapor_root.join("tools/cargo/home"),
+            host_triple: "x86_64-unknown-linux-gnu",
+            build_target: "x86_64-unknown-linux-gnu",
+            pin: ToolchainPin {
+                channel: "stable".into(),
+                version: "1.97.0".into(),
+                date: "2026-12-01".into(),
+            },
+            cargo_path: PathBuf::from("/unused/cargo"),
+            rustc_path: PathBuf::from("/unused/rustc"),
+            rust_analyzer_path: PathBuf::from("/unused/rust-analyzer"),
+        };
+
+        let identity = ToolchainRootIdentity::from_managed(&managed);
+
+        assert_eq!(
+            identity.installation_source,
+            InstallationRootSource::Environment
+        );
+        assert_eq!(identity.installation_root, installation_root);
+        assert_eq!(identity.vapor_root, vapor_root);
     }
 }

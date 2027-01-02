@@ -70,6 +70,74 @@ pub enum WorkspaceAction {
     AcquireSuperworkspaceRepositories {
         repository_names: Vec<String>,
     },
+    /// Refresh local branch and working-tree facts for registered repositories.
+    RefreshSuperworkspaceGitState,
+    /// Preview a staged or unstaged local patch from one registered repository.
+    InspectGitDiff {
+        repository_name: String,
+        staged: bool,
+        #[serde(default)]
+        paths: Vec<String>,
+    },
+    /// Stage only explicitly selected paths in one registered repository.
+    StageGitPaths {
+        repository_name: String,
+        paths: Vec<String>,
+    },
+    /// Unstage only explicitly selected paths without changing worktree files.
+    UnstageGitPaths {
+        repository_name: String,
+        paths: Vec<String>,
+    },
+    /// Commit only explicitly selected, staged paths in one repository.
+    CommitGitPaths {
+        repository_name: String,
+        message: String,
+        paths: Vec<String>,
+    },
+    /// Preview a one-ref remote branch push; this contacts the selected remote.
+    PreviewBranchPush {
+        repository_name: String,
+        remote: String,
+        destination_branch: String,
+    },
+    /// Push only the previously previewed branch update after explicit confirmation.
+    ConfirmBranchPush {
+        repository_name: String,
+        remote: String,
+        destination_branch: String,
+        confirmation_token: String,
+    },
+    /// Create a branch in a named repository from the registered Vapor
+    /// Superworkspace without switching the repository's current checkout.
+    CreateLocalBranch {
+        repository_name: String,
+        branch: String,
+        from: Option<String>,
+    },
+    /// Switch a named Superworkspace repository to an existing local branch.
+    CheckoutLocalBranch {
+        repository_name: String,
+        branch: String,
+    },
+    /// Resolve exactly one path from an active merge using an explicit side.
+    /// This stages the chosen side but never commits or continues the merge.
+    ResolveGitMergeConflict {
+        repository_name: String,
+        path: String,
+        choice: GitConflictChoice,
+    },
+    /// Finish the merge that integrates one registered Vapor branch task.
+    /// The service verifies the saved task provenance before committing.
+    ContinueBranchTaskMerge {
+        task_id: String,
+        repository_name: String,
+    },
+    /// Abort the in-progress merge only when it matches the saved task link.
+    AbortBranchTaskMerge {
+        task_id: String,
+        repository_name: String,
+    },
     Discover {
         root: String,
     },
@@ -89,6 +157,12 @@ pub enum WorkspaceAction {
         #[serde(default)]
         target_triples: Vec<String>,
     },
+    /// Execute a repository-authored task through Vapor's shared task engine.
+    RunTask {
+        name: String,
+        #[serde(default)]
+        preview: bool,
+    },
     /// Run an authored workspace configuration through the shared Client service.
     RunConfiguration {
         workspace_root: String,
@@ -102,6 +176,9 @@ pub enum WorkspaceAction {
         target_triples: Vec<String>,
         #[serde(default)]
         skip_documentation: bool,
+        /// Promote release-profile build outputs instead of debug-profile outputs.
+        #[serde(default)]
+        release: bool,
     },
     /// Build release outputs and stage the local first-party application package.
     PackageApplication {
@@ -143,6 +220,13 @@ pub enum WorkspaceAction {
         expected_parent_fingerprint: String,
         module_kind: CanonicalRustModuleKind,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GitConflictChoice {
+    Ours,
+    Theirs,
 }
 
 /// Managed development action for an opened workspace.
@@ -341,27 +425,17 @@ pub enum WorkshopAction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum PublishingAction {
-    StageRoot {
-        account: String,
-        description: String,
-        set_live: Option<String>,
-    },
     StageApplication {
         account: String,
         branch: Option<String>,
         description: String,
         runtime_targets: Vec<String>,
-        build_release: bool,
-    },
-    PublishRoot {
-        review_id: String,
-        confirmation: String,
     },
     PublishApplication {
         review_id: String,
         confirmation: String,
     },
-    DiscardRootReview,
+    DiscardApplicationReview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,7 +474,8 @@ impl ClientAction {
         const TRACY: &[LocalCapability] = &[LocalCapability::TracyProfiler];
         const WORKSHOP_PUBLISHER: &[AuthorityRequirement] =
             &[AuthorityRequirement::WorkshopPublisher];
-        const ROOT_PUBLISHER: &[AuthorityRequirement] = &[AuthorityRequirement::RootPublisher];
+        const APPLICATION_PUBLISHER: &[AuthorityRequirement] =
+            &[AuthorityRequirement::ApplicationPublisher];
 
         match self {
             Self::Catalog(action) => match action {
@@ -408,9 +483,7 @@ impl ClientAction {
                 | CatalogAction::Search { .. }
                 | CatalogAction::Inspect { .. } => ActionProfile::new(WorkflowTier::Player),
                 CatalogAction::DiscoverContentProjects
-                | CatalogAction::AdoptWorkspaceProject { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer)
-                }
+                | CatalogAction::AdoptWorkspaceProject { .. } => ActionProfile::developer(),
             },
             Self::Composition(action) => match action {
                 CompositionAction::Create { .. }
@@ -423,8 +496,8 @@ impl ClientAction {
                 | CompositionAction::SetLaunchArguments { .. }
                 | CompositionAction::AdoptVerifiedGraph { .. }
                 | CompositionAction::InvalidateContent { .. }
-                | CompositionAction::Preview { .. } => ActionProfile::new(WorkflowTier::Composer),
-                CompositionAction::RunSource { .. } => ActionProfile::new(WorkflowTier::Developer),
+                | CompositionAction::Preview { .. } => ActionProfile::developer(),
+                CompositionAction::RunSource { .. } => ActionProfile::developer(),
                 CompositionAction::Select { .. }
                 | CompositionAction::Install { .. }
                 | CompositionAction::Verify { .. }
@@ -434,8 +507,24 @@ impl ClientAction {
             },
             Self::Library(_) => ActionProfile::new(WorkflowTier::Player),
             Self::Workspace(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
+                    // Opening a workspace only selects source context. The
+                    // action itself does not mutate workspace files or invoke
+                    // developer tooling; those actions enforce their own
+                    // capabilities when dispatched.
+                    WorkspaceAction::Open { .. }
+                    | WorkspaceAction::RefreshSuperworkspaceGitState => {
+                        ActionProfile::new(WorkflowTier::Developer)
+                    }
+                    WorkspaceAction::RunTool {
+                        operation: WorkspaceToolOperation::BuildRelease,
+                        ..
+                    } => ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST),
+                    WorkspaceAction::RunTask { preview: true, .. } => profile,
+                    WorkspaceAction::RunTask { preview: false, .. } => {
+                        profile.with_local_capabilities(RUST)
+                    }
                     WorkspaceAction::RunTool { .. }
                     | WorkspaceAction::BuildDocumentation
                     | WorkspaceAction::RunConfiguration { .. }
@@ -446,7 +535,7 @@ impl ClientAction {
                 }
             }
             Self::LanguageServer(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
                     LanguageServerAction::Start { .. } => {
                         profile.with_local_capabilities(RUST_ANALYZER)
@@ -456,16 +545,14 @@ impl ClientAction {
             }
             Self::Authoring(action) => match action {
                 AuthoringAction::LoadComposition { .. }
-                | AuthoringAction::SaveComposition { .. } => {
-                    ActionProfile::new(WorkflowTier::Composer)
-                }
+                | AuthoringAction::SaveComposition { .. } => ActionProfile::developer(),
                 AuthoringAction::PackageContent { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
                 AuthoringAction::ValidateContent { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
-                _ => ActionProfile::new(WorkflowTier::Developer),
+                _ => ActionProfile::developer(),
             },
             Self::Workshop(action) => match action {
                 WorkshopAction::Search { .. }
@@ -474,25 +561,22 @@ impl ClientAction {
                 | WorkshopAction::Unsubscribe { .. }
                 | WorkshopAction::Acquire { .. } => ActionProfile::new(WorkflowTier::Player),
                 WorkshopAction::Stage { .. } | WorkshopAction::StageBatch { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                    ActionProfile::developer().with_local_capabilities(RUST)
                 }
                 WorkshopAction::Publish { .. } | WorkshopAction::PublishBatch { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_authority(WORKSHOP_PUBLISHER)
+                    ActionProfile::developer().with_authority(WORKSHOP_PUBLISHER)
                 }
-                WorkshopAction::DiscardReview => ActionProfile::new(WorkflowTier::Developer),
+                WorkshopAction::DiscardReview => ActionProfile::developer(),
             },
             Self::Publishing(action) => match action {
-                PublishingAction::StageRoot { .. } | PublishingAction::StageApplication { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_local_capabilities(RUST)
+                PublishingAction::StageApplication { .. } => ActionProfile::developer(),
+                PublishingAction::PublishApplication { .. } => {
+                    ActionProfile::developer().with_authority(APPLICATION_PUBLISHER)
                 }
-                PublishingAction::PublishRoot { .. }
-                | PublishingAction::PublishApplication { .. } => {
-                    ActionProfile::new(WorkflowTier::Developer).with_authority(ROOT_PUBLISHER)
-                }
-                PublishingAction::DiscardRootReview => ActionProfile::new(WorkflowTier::Developer),
+                PublishingAction::DiscardApplicationReview => ActionProfile::developer(),
             },
             Self::Developer(action) => {
-                let profile = ActionProfile::new(WorkflowTier::Developer);
+                let profile = ActionProfile::developer();
                 match action {
                     DeveloperAction::OpenProfiler => profile.with_local_capabilities(TRACY),
                     _ => profile,
@@ -560,6 +644,24 @@ impl ClientAction {
                 WorkspaceAction::AcquireSuperworkspaceRepositories { .. } => {
                     "workspace.acquire-superworkspace-repositories"
                 }
+                WorkspaceAction::RefreshSuperworkspaceGitState => {
+                    "workspace.refresh-superworkspace-git-state"
+                }
+                WorkspaceAction::InspectGitDiff { .. } => "workspace.inspect-git-diff",
+                WorkspaceAction::StageGitPaths { .. } => "workspace.stage-git-paths",
+                WorkspaceAction::UnstageGitPaths { .. } => "workspace.unstage-git-paths",
+                WorkspaceAction::CommitGitPaths { .. } => "workspace.commit-git-paths",
+                WorkspaceAction::PreviewBranchPush { .. } => "workspace.preview-branch-push",
+                WorkspaceAction::ConfirmBranchPush { .. } => "workspace.confirm-branch-push",
+                WorkspaceAction::CreateLocalBranch { .. } => "workspace.create-local-branch",
+                WorkspaceAction::CheckoutLocalBranch { .. } => "workspace.checkout-local-branch",
+                WorkspaceAction::ResolveGitMergeConflict { .. } => {
+                    "workspace.resolve-git-merge-conflict"
+                }
+                WorkspaceAction::ContinueBranchTaskMerge { .. } => {
+                    "workspace.continue-branch-task-merge"
+                }
+                WorkspaceAction::AbortBranchTaskMerge { .. } => "workspace.abort-branch-task-merge",
                 WorkspaceAction::Discover { .. } => "workspace.discover",
                 WorkspaceAction::DiscoverWorkspace { .. } => "workspace.discover-workspace",
                 WorkspaceAction::Open { .. } => "workspace.open",
@@ -575,6 +677,8 @@ impl ClientAction {
                     WorkspaceToolOperation::BuildRelease => "workspace.build-release",
                     WorkspaceToolOperation::Validate => "workspace.validate",
                 },
+                WorkspaceAction::RunTask { preview: true, .. } => "workspace.preview-task",
+                WorkspaceAction::RunTask { preview: false, .. } => "workspace.run-task",
                 WorkspaceAction::RunConfiguration { .. } => "workspace.run-configuration",
                 WorkspaceAction::DeployApplication { .. } => "workspace.deploy-application",
                 WorkspaceAction::PackageApplication { .. } => "workspace.package-application",
@@ -630,11 +734,11 @@ impl ClientAction {
                 WorkshopAction::DiscardReview => "workshop.discard-review",
             },
             Self::Publishing(action) => match action {
-                PublishingAction::StageRoot { .. } => "publishing.stage-root",
                 PublishingAction::StageApplication { .. } => "publishing.stage-application",
-                PublishingAction::PublishRoot { .. } => "publishing.publish-root",
                 PublishingAction::PublishApplication { .. } => "publishing.publish-application",
-                PublishingAction::DiscardRootReview => "publishing.discard-root-review",
+                PublishingAction::DiscardApplicationReview => {
+                    "publishing.discard-application-review"
+                }
             },
             Self::Developer(action) => match action {
                 DeveloperAction::RefreshInstallationRole => "developer.refresh-installation-role",
@@ -661,7 +765,7 @@ impl ClientAction {
 #[cfg(test)]
 mod workflow_tests {
     use super::{
-        AuthoringAction, AuthorityRequirement, ClientAction, CompositionAction,
+        AuthoringAction, AuthorityRequirement, ClientAction, CompositionAction, GitConflictChoice,
         LanguageServerAction, LocalCapability, SessionAction, WorkflowTier, WorkshopAction,
         WorkspaceAction,
     };
@@ -677,7 +781,7 @@ mod workflow_tests {
                 name: "My composition".to_owned(),
             })
             .workflow_tier(),
-            WorkflowTier::Composer
+            WorkflowTier::Developer
         );
         assert_eq!(
             ClientAction::Workspace(WorkspaceAction::OpenFile {
@@ -722,5 +826,125 @@ mod workflow_tests {
             .authority,
             &[AuthorityRequirement::WorkshopPublisher]
         );
+    }
+
+    #[test]
+    fn release_build_uses_build_toolchain_without_requiring_developer_role() {
+        let open_workspace = ClientAction::Workspace(WorkspaceAction::Open {
+            root: "/workspace".to_owned(),
+        })
+        .profile();
+        assert_eq!(open_workspace.workflow_tier, WorkflowTier::Developer);
+        assert!(!open_workspace.requires_developer_role);
+        assert!(open_workspace.local_capabilities.is_empty());
+
+        let profile = ClientAction::Workspace(WorkspaceAction::RunTool {
+            operation: super::WorkspaceToolOperation::BuildRelease,
+            project_selection: Default::default(),
+            target_triples: Vec::new(),
+        })
+        .profile();
+
+        assert_eq!(profile.workflow_tier, WorkflowTier::Developer);
+        assert!(!profile.requires_developer_role);
+        assert_eq!(
+            profile.local_capabilities,
+            &[LocalCapability::ManagedRustToolchain]
+        );
+
+        let full_developer_profile = ClientAction::Workspace(WorkspaceAction::RunConfiguration {
+            workspace_root: "/workspace".to_owned(),
+            configuration: "default".to_owned(),
+            profiling: false,
+        })
+        .profile();
+        assert!(full_developer_profile.requires_developer_role);
+    }
+
+    #[test]
+    fn task_execution_requires_managed_rust_but_preview_does_not() {
+        let preview = ClientAction::Workspace(WorkspaceAction::RunTask {
+            name: "check".to_owned(),
+            preview: true,
+        })
+        .profile();
+        assert!(preview.requires_developer_role);
+        assert!(preview.local_capabilities.is_empty());
+
+        let execution = ClientAction::Workspace(WorkspaceAction::RunTask {
+            name: "check".to_owned(),
+            preview: false,
+        })
+        .profile();
+        assert!(execution.requires_developer_role);
+        assert_eq!(
+            execution.local_capabilities,
+            &[LocalCapability::ManagedRustToolchain]
+        );
+    }
+
+    #[test]
+    fn shared_branch_actions_are_developer_actions_with_stable_ids() {
+        let create = ClientAction::Workspace(WorkspaceAction::CreateLocalBranch {
+            repository_name: "Vapor-Client".to_owned(),
+            branch: "feature/example".to_owned(),
+            from: None,
+        });
+        assert_eq!(create.id(), "workspace.create-local-branch");
+        assert!(create.profile().requires_developer_role);
+
+        let checkout = ClientAction::Workspace(WorkspaceAction::CheckoutLocalBranch {
+            repository_name: "Vapor-Client".to_owned(),
+            branch: "dev".to_owned(),
+        });
+        assert_eq!(checkout.id(), "workspace.checkout-local-branch");
+        assert!(checkout.profile().requires_developer_role);
+
+        let diff = ClientAction::Workspace(WorkspaceAction::InspectGitDiff {
+            repository_name: "Vapor".to_owned(),
+            staged: true,
+            paths: Vec::new(),
+        });
+        assert_eq!(diff.id(), "workspace.inspect-git-diff");
+        assert!(diff.profile().requires_developer_role);
+
+        let push_preview = ClientAction::Workspace(WorkspaceAction::PreviewBranchPush {
+            repository_name: "Vapor-Client".to_owned(),
+            remote: "origin".to_owned(),
+            destination_branch: "dev".to_owned(),
+        });
+        assert_eq!(push_preview.id(), "workspace.preview-branch-push");
+        assert!(push_preview.profile().requires_developer_role);
+
+        let push_confirm = ClientAction::Workspace(WorkspaceAction::ConfirmBranchPush {
+            repository_name: "Vapor-Client".to_owned(),
+            remote: "origin".to_owned(),
+            destination_branch: "dev".to_owned(),
+            confirmation_token: "preview-token".to_owned(),
+        });
+        assert_eq!(push_confirm.id(), "workspace.confirm-branch-push");
+        assert!(push_confirm.profile().requires_developer_role);
+
+        let resolve = ClientAction::Workspace(WorkspaceAction::ResolveGitMergeConflict {
+            repository_name: "Vapor".to_owned(),
+            path: "src/lib.rs".to_owned(),
+            choice: GitConflictChoice::Theirs,
+        });
+        assert_eq!(resolve.id(), "workspace.resolve-git-merge-conflict");
+        assert!(resolve.profile().requires_developer_role);
+
+        let continue_merge = ClientAction::Workspace(WorkspaceAction::ContinueBranchTaskMerge {
+            task_id: "release-flow".to_owned(),
+            repository_name: "Vapor-Client".to_owned(),
+        });
+        assert_eq!(continue_merge.id(), "workspace.continue-branch-task-merge");
+        assert!(continue_merge.profile().requires_developer_role);
+
+        let abort_merge = ClientAction::Workspace(WorkspaceAction::AbortBranchTaskMerge {
+            task_id: "release-flow".to_owned(),
+            repository_name: "Vapor-Client".to_owned(),
+        });
+        assert_eq!(abort_merge.id(), "workspace.abort-branch-task-merge");
+        assert!(abort_merge.profile().requires_developer_role);
     }
 }

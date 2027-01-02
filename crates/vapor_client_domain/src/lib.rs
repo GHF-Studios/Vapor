@@ -16,8 +16,8 @@ mod workflow;
 
 pub use actions::{
     AuthoringAction, CatalogAction, ClientAction, CompositionDependency, DeveloperAction,
-    LanguageServerAction, PublishingAction, SessionAction, WorkshopAction, WorkshopMetadataDraft,
-    WorkspaceAction, WorkspaceProjectSelection, WorkspaceToolOperation,
+    GitConflictChoice, LanguageServerAction, PublishingAction, SessionAction, WorkshopAction,
+    WorkshopMetadataDraft, WorkspaceAction, WorkspaceProjectSelection, WorkspaceToolOperation,
 };
 pub use canonical_rust::CanonicalRustModuleKind;
 pub use catalog::{

@@ -13,7 +13,7 @@ Define what SDK-managed workspace commands actually guarantee.
 
 ## Exists Now
 
-- Vapor-managed Cargo commands write output under `$VAPOR_HOME/output/dev/<workspace>`.
+- Vapor-managed Cargo commands stage artifacts under `$VAPOR_HOME/output/debug/<workspace>/<target>` or `$VAPOR_HOME/output/release/<workspace>/<target>`. Cargo's own target cache remains separate under `targets/`.
 - Source repo `target/` directories are not the intended output location for Vapor-managed builds.
 - `RUSTC_WRAPPER` is removed in current workspace command handling.
 - Existing PATH is still preserved after Vapor path prefixes.

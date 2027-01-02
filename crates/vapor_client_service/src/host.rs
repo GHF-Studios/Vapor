@@ -37,14 +37,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_optional_environment_keeps_workspace_unset_and_uses_user_data_default() {
+    fn explicitly_selected_vapor_root_owns_the_client_state_directory() {
         let context = ClientHostContext::resolve(
             ClientHostArguments {
                 application_executable: PathBuf::from("/install/bin/vapor-gui"),
                 workspace_root: None,
                 state_directory: None,
             },
-            &env(&[("HOME", "/home/player")]),
+            &env(&[
+                ("HOME", "/home/player"),
+                ("XDG_DATA_HOME", "/home/player/.local/share"),
+                ("VAPOR_HOME", "/home/player/Vapor"),
+                ("VAPOR_ROOT", "/mnt/vapor-root"),
+            ]),
             HostPlatform::Linux,
         )
         .expect("host context resolves without optional values");
@@ -52,7 +57,7 @@ mod tests {
         assert_eq!(context.workspace_root, None);
         assert_eq!(
             context.state_directory,
-            PathBuf::from("/home/player/.local/share/vapor/studio")
+            PathBuf::from("/mnt/vapor-root/data/state/studio")
         );
     }
 
@@ -66,6 +71,7 @@ mod tests {
             },
             &env(&[
                 ("HOME", "/home/player"),
+                ("VAPOR_HOME", "/home/player/Vapor"),
                 ("STEAM_PASSWORD", "never-print-this-secret"),
                 ("VAPOR_STEAM_TOKEN", "also-secret"),
             ]),

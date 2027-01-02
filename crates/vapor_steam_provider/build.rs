@@ -9,9 +9,7 @@ fn main() {
         "macos" => ("libsteam_api.dylib", Some("-Wl,-rpath,@loader_path")),
         "windows" if target_arch == "x86" => ("steam_api.dll", None),
         "windows" => ("steam_api64.dll", None),
-        _ => panic!(
-            "Vapor Client service has no Steamworks runtime packaging rule for target OS {target_os}"
-        ),
+        _ => panic!("Vapor Steam provider has no runtime rule for target OS {target_os}"),
     };
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
@@ -19,21 +17,20 @@ fn main() {
         .ancestors()
         .find(|candidate| candidate.join("build").is_dir() && candidate.join("deps").is_dir())
         .expect("Cargo target profile directory exists");
-    let steamworks_build_dir = profile_dir.join("build");
-    let source = find_steamworks_redistributable(&steamworks_build_dir, library_name)
-        .unwrap_or_else(|| panic!("Steamworks redistributable {library_name} is missing from Cargo's target build outputs"));
+    let build_dir = profile_dir.join("build");
+    let source = find_steamworks_redistributable(&build_dir, library_name)
+        .unwrap_or_else(|| panic!("Steamworks redistributable {library_name} is missing"));
     let destination = profile_dir.join(library_name);
     fs::copy(&source, &destination).unwrap_or_else(|error| {
         panic!(
-            "could not stage {} beside the Vapor Client service executable at {}: {error}",
-            source.display(),
-            destination.display()
+            "could not stage {} beside the Steam provider: {error}",
+            source.display()
         )
     });
     println!("cargo:rerun-if-changed={}", source.display());
 
     if let Some(rpath) = rpath {
-        println!("cargo:rustc-link-arg-bin=vapor-client-service={rpath}");
+        println!("cargo:rustc-link-arg-bin=vapor-steam-provider={rpath}");
     }
 }
 
@@ -54,7 +51,6 @@ fn find_steamworks_redistributable(
         .map(|entry| entry.path())
         .collect::<Vec<_>>();
     directories.sort();
-
     directories
         .into_iter()
         .map(|directory| directory.join("out").join(file_name))

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+ring = "0.17.14"
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -13,4 +14,5 @@ toml_edit = "0.22.27"
 vapor_core = { path = "../vapor_core" }
 vapor_content = { path = "../vapor_content" }
 vapor_client_domain = { path = "../vapor_client_domain" }
+vapor_product_layout = { path = "../vapor_product_layout" }
 vapor_steam = { path = "../vapor_steam" }

@@ -47,7 +47,7 @@ pub struct PackagepackLaunchPlan {
     engine_root: PathBuf,
     game_id: String,
     game_root: PathBuf,
-    user_data_root: PathBuf,
+    vapor_root: PathBuf,
     runtime_target: String,
     binary: PathBuf,
     #[cfg(target_os = "linux")]
@@ -346,7 +346,7 @@ fn prepare_launch_from_graph(
         engine_root: graph.engine.installed_root().to_path_buf(),
         game_id: graph.game.artifact_id().to_owned(),
         game_root: graph.game.installed_root().to_path_buf(),
-        user_data_root: installation.user_data_root().to_path_buf(),
+        vapor_root: installation.vapor_root().to_path_buf(),
         runtime_target,
         binary,
         #[cfg(target_os = "linux")]
@@ -431,7 +431,7 @@ pub fn run_packagepack_launch_with_output(
         .env("VAPOR_RUNTIME_TARGET", &plan.runtime_target)
         .env("VAPOR_GAME_ID", &plan.game_id)
         .env("VAPOR_GAME_ROOT", &plan.game_root);
-    command.env("VAPOR_USER_DATA_ROOT", &plan.user_data_root);
+    command.env(vapor_product_layout::VAPOR_ROOT_ENV, &plan.vapor_root);
     let status = vapor_core::managed_process::run(&mut command, report_output)
         .map_err(|error| format!("failed to launch '{}': {error}", plan.binary.display()))?;
     if status.success() {
@@ -760,6 +760,10 @@ mod depot_tests {
         let target = "x86_64-unknown-linux-gnu";
         let command = root.join("bin").join(target).join("vapor");
         write(&command, "runtime");
+        write(
+            &root.join(vapor_core::installation::VAPOR_HOME_MANIFEST_FILE_NAME),
+            "schema = 1\n\n[home]\nproduct = \"ghf-studios/vapor\"\n",
+        );
         write(
             &root.join("App.vapor.toml"),
             "schema = 1\n[root]\nname = \"vapor-client\"\norganization = \"ghf-studios\"\nversion = \"1.0.0\"\n[[root.content]]\nid = \"ghf-studios/loo-cast/pack\"\nkind = \"packagepack\"\napp-id = 1\nworkshop-id = \"1\"\ndefault-launch = \"default\"\n",

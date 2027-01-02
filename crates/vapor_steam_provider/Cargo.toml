@@ -1,0 +1,15 @@
+[package]
+name = "vapor_steam_provider"
+version.workspace = true
+edition.workspace = true
+build = "build.rs"
+
+[[bin]]
+name = "vapor-steam-provider"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+steamworks = "0.13.1"
+vapor_core = { path = "../vapor_core" }
+vapor_steam = { path = "../vapor_steam" }
