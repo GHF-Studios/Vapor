@@ -22,6 +22,9 @@ fn main() {
     if let Some(target_root) = profile_dir.parent() {
         build_dirs.push(target_root.join(&target).join(&profile).join("build"));
         build_dirs.push(target_root.join(&profile).join(&target).join("build"));
+        if let Some(cargo_target_root) = target_root.parent() {
+            build_dirs.push(cargo_target_root.join(&profile).join("build"));
+        }
     }
     build_dirs.push(profile_dir.join(&target).join("build"));
     let source = find_steamworks_redistributable(&build_dirs, library_name)
