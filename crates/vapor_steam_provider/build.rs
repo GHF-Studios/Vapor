@@ -15,7 +15,7 @@ fn main() {
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo provides OUT_DIR"));
     let profile_dir = out_dir
         .ancestors()
-        .find(|candidate| candidate.join("build").is_dir() && candidate.join("deps").is_dir())
+        .find(|candidate| candidate.join("build").is_dir())
         .expect("Cargo target profile directory exists");
     let build_dir = profile_dir.join("build");
     let source = find_steamworks_redistributable(&build_dir, library_name)
